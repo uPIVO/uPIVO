@@ -40,9 +40,15 @@ def _make_png(color: str = "green") -> bytes:
 
 @pytest.fixture
 def db_session():
+    from sqlalchemy.exc import OperationalError
+
     settings = get_settings()
     engine = create_engine(settings.database_url.get_secret_value())
-    connection = engine.connect()
+    try:
+        connection = engine.connect()
+    except OperationalError:
+        engine.dispose()
+        pytest.skip("PostgreSQL недоступен для интеграционного теста")
     transaction = connection.begin()
     session_local = sessionmaker(bind=connection)
     session = session_local()

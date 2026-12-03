@@ -63,9 +63,11 @@ class FeedItem(Base):
     )
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False))
     comment_refresh_stage: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, server_default=text("0"), default=0
+        SmallInteger, nullable=False, server_default=text("0"), deferred=True
     )
-    last_comments_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_comments_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), deferred=True
+    )
 
     images = relationship(
         "FeedItemImage",

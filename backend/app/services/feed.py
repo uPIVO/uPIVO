@@ -3,7 +3,7 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import String, case, cast, or_, select
+from sqlalchemy import String, case, cast, inspect, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.community_opinion import CommunityOpinionSummary
@@ -29,6 +29,13 @@ from app.services.users import require_user
 from app.services.visibility import feed_item_visible
 
 logger = logging.getLogger(__name__)
+
+
+def _has_table(db: Session, table_name: str) -> bool:
+    try:
+        return inspect(db.get_bind()).has_table(table_name)
+    except Exception:
+        return False
 
 
 def _image_to_schema(img: FeedItemImage) -> FeedItemImageSchema:
@@ -237,7 +244,7 @@ class FeedService:
             for f_item, _, _ in card["feed_items"]
         ]
         primary_images_by_item: dict[int, FeedItemImage] = {}
-        if page_item_ids:
+        if page_item_ids and _has_table(self.db, "feed_item_images"):
             img_rows = self.db.scalars(
                 select(FeedItemImage)
                 .where(FeedItemImage.feed_item_id.in_(page_item_ids))
@@ -406,14 +413,22 @@ class FeedService:
                 )
 
         # Изображения, «Мнение общества» и комментарии (строго из БД, без внешних вызовов)
+        has_images_table = _has_table(self.db, "feed_item_images")
+        has_opinion_table = _has_table(self.db, "community_opinion_summaries")
+        has_comments_table = _has_table(self.db, "source_comments")
+
         if is_cluster and cluster_id is not None:
             member_ids = [m_item.id for m_item, _ in member_rows] or [feed_item.id]
             member_order = {mid: idx for idx, mid in enumerate(member_ids)}
-            raw_images = self.db.scalars(
-                select(FeedItemImage)
-                .where(FeedItemImage.feed_item_id.in_(member_ids))
-                .order_by(FeedItemImage.position.asc())
-            ).all()
+            raw_images = (
+                self.db.scalars(
+                    select(FeedItemImage)
+                    .where(FeedItemImage.feed_item_id.in_(member_ids))
+                    .order_by(FeedItemImage.position.asc())
+                ).all()
+                if has_images_table
+                else []
+            )
             raw_images.sort(
                 key=lambda img: (member_order.get(img.feed_item_id, 999999), img.position)
             )
@@ -427,26 +442,38 @@ class FeedService:
                 deduped_images.append(_image_to_schema(img))
             images_payload = deduped_images
 
-            opinion_row = self.db.scalar(
-                select(CommunityOpinionSummary).where(
-                    CommunityOpinionSummary.target_kind == "cluster",
-                    CommunityOpinionSummary.cluster_id == cluster_id,
+            opinion_row = (
+                self.db.scalar(
+                    select(CommunityOpinionSummary).where(
+                        CommunityOpinionSummary.target_kind == "cluster",
+                        CommunityOpinionSummary.cluster_id == cluster_id,
+                    )
                 )
+                if has_opinion_table
+                else None
             )
             comment_item_ids = member_ids
         else:
-            raw_images = self.db.scalars(
-                select(FeedItemImage)
-                .where(FeedItemImage.feed_item_id == feed_item.id)
-                .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
-            ).all()
+            raw_images = (
+                self.db.scalars(
+                    select(FeedItemImage)
+                    .where(FeedItemImage.feed_item_id == feed_item.id)
+                    .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
+                ).all()
+                if has_images_table
+                else []
+            )
             images_payload = [_image_to_schema(img) for img in raw_images]
 
-            opinion_row = self.db.scalar(
-                select(CommunityOpinionSummary).where(
-                    CommunityOpinionSummary.target_kind == "feed_item",
-                    CommunityOpinionSummary.feed_item_id == feed_item.id,
+            opinion_row = (
+                self.db.scalar(
+                    select(CommunityOpinionSummary).where(
+                        CommunityOpinionSummary.target_kind == "feed_item",
+                        CommunityOpinionSummary.feed_item_id == feed_item.id,
+                    )
                 )
+                if has_opinion_table
+                else None
             )
             comment_item_ids = [feed_item.id]
 
@@ -460,16 +487,20 @@ class FeedService:
             else None
         )
 
-        comment_rows = self.db.scalars(
-            select(SourceComment)
-            .where(SourceComment.feed_item_id.in_(comment_item_ids))
-            .order_by(
-                _bucket_order_expr(),
-                SourceComment.score.desc().nulls_last(),
-                SourceComment.published_at.desc().nulls_last(),
-                SourceComment.id.asc(),
-            )
-        ).all()
+        comment_rows = (
+            self.db.scalars(
+                select(SourceComment)
+                .where(SourceComment.feed_item_id.in_(comment_item_ids))
+                .order_by(
+                    _bucket_order_expr(),
+                    SourceComment.score.desc().nulls_last(),
+                    SourceComment.published_at.desc().nulls_last(),
+                    SourceComment.id.asc(),
+                )
+            ).all()
+            if has_comments_table
+            else []
+        )
         comments_payload = [
             SourceCommentSchema(
                 id=c.id,

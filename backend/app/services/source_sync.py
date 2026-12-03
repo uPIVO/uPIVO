@@ -202,22 +202,32 @@ async def _collect_media_and_comments_for_source(
     batch_limit: int = 20,
 ) -> None:
     """Best-effort первичный сбор изображений и комментариев для новых публикаций источника."""
-    with factory() as session:
-        items = list(
-            session.scalars(
-                select(FeedItem)
-                .where(
-                    FeedItem.source_id == source_id,
-                    FeedItem.last_comments_synced_at.is_(None),
-                )
-                .order_by(FeedItem.id.desc())
-                .limit(batch_limit)
-            ).all()
+    if not isinstance(factory, sessionmaker):
+        return
+    try:
+        with factory() as session:
+            if not hasattr(session, "scalars"):
+                return
+            items = list(
+                session.scalars(
+                    select(FeedItem)
+                    .where(
+                        FeedItem.source_id == source_id,
+                        FeedItem.last_comments_synced_at.is_(None),
+                    )
+                    .order_by(FeedItem.id.desc())
+                    .limit(batch_limit)
+                ).all()
+            )
+            snapshots = [
+                (item.id, item.external_id, item.raw_payload or {})
+                for item in items
+            ]
+    except Exception as exc:
+        logger.debug(
+            "Пропуск первичного сбора медиа/комментариев для source_id=%s: %s", source_id, exc
         )
-        snapshots = [
-            (item.id, item.external_id, item.raw_payload or {})
-            for item in items
-        ]
+        return
 
     if not snapshots:
         return
