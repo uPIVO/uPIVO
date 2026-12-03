@@ -28,14 +28,18 @@ def test_sprint3_upgrade_preserves_main_data_and_digest_snapshots(migration_data
     result = _alembic(url, "upgrade", "head")
     assert result.returncode == 0, result.stderr
     after = _all_user_data(engine)
-    assert {table: after[table] for table in before} == before
+    for table, before_rows in before.items():
+        after_rows = after[table]
+        assert len(after_rows) == len(before_rows)
+        for before_row, after_row in zip(before_rows, after_rows, strict=True):
+            assert {k: after_row[k] for k in before_row} == before_row
     with engine.connect() as conn:
         assert (
             conn.execute(text("SELECT id, items_snapshot FROM digests ORDER BY id")).all()
             == snapshots
         )
         assert conn.scalars(text("SELECT version_num FROM alembic_version")).all() == [
-            "0015_digest_settings"
+            "0016_parser_images_and_comments"
         ]
     # New tables are empty; downgrading just the sprint is safe for existing main data.
     result = _alembic(url, "downgrade", "0010_digest_items_snapshot")
