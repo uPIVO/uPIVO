@@ -128,3 +128,86 @@ def run_scheduled_pipeline_task() -> dict[str, Any]:
         payload["failed_sources"],
     )
     return payload
+
+
+@celery_app.task(name="comments.refresh_staged")
+def refresh_staged_comments_task(limit: int = 50) -> dict[str, int]:
+    """Поэтапное обновление комментариев (~1ч, ~6ч, ~24ч) с остановкой на stage == 3."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+    from sqlalchemy.orm import sessionmaker
+
+    from app.connectors.habr.client import HabrClient
+    from app.connectors.reddit.client import RedditClient
+    from app.connectors.youtube.parser import fetch_youtube_comments
+    from app.core.config import get_settings
+    from app.db.session import get_engine
+    from app.models.content_cluster import ClusterItem
+    from app.models.enums import SourceType
+    from app.models.feed_item import FeedItem
+    from app.models.source import Source
+    from app.services.comments import find_items_due_for_comment_refresh, upsert_item_comments
+    from app.services.community_opinion import CommunityOpinionService
+
+    factory = sessionmaker(bind=get_engine())
+    now = datetime.now(UTC)
+
+    with factory() as db:
+        due_items = find_items_due_for_comment_refresh(db, now=now, limit=limit)
+        work_list: list[tuple[int, int, str, SourceType, dict]] = []
+        for item, next_stage in due_items:
+            src = db.get(Source, item.source_id)
+            if src is None:
+                continue
+            work_list.append(
+                (item.id, next_stage, item.external_id, src.type, item.raw_payload or {})
+            )
+
+    if not work_list:
+        return {"checked": 0, "updated": 0}
+
+    settings = get_settings()
+    yt_key = settings.youtube_api_key.get_secret_value()
+    opinion_service = CommunityOpinionService(factory)
+    updated = 0
+
+    async def _run_batch() -> None:
+        nonlocal updated
+        for item_id, next_stage, ext_id, source_type, _payload in work_list:
+            raw_comments = []
+            try:
+                if source_type is SourceType.HABR:
+                    raw_comments = await HabrClient().get_article_comments(ext_id)
+                elif source_type is SourceType.REDDIT:
+                    with RedditClient() as rc:
+                        raw_comments = rc.fetch_post_comments(ext_id)
+                elif source_type is SourceType.YOUTUBE and yt_key:
+                    raw_comments = fetch_youtube_comments(ext_id, api_key=yt_key)
+            except Exception as exc:
+                logger.warning(
+                    "Ошибка поэтапного обновления комментариев для feed_item_id=%s: %s",
+                    item_id,
+                    exc,
+                )
+
+            with factory() as db:
+                if raw_comments:
+                    upsert_item_comments(db, feed_item_id=item_id, raw_comments=raw_comments)
+                    updated += 1
+                item_row = db.get(FeedItem, item_id)
+                if item_row is not None:
+                    item_row.comment_refresh_stage = next_stage
+                    item_row.last_comments_synced_at = datetime.now(UTC)
+                cluster_id = db.scalar(
+                    select(ClusterItem.cluster_id).where(ClusterItem.feed_item_id == item_id)
+                )
+                db.commit()
+
+            await opinion_service.refresh_for_feed_item(item_id)
+            if cluster_id is not None:
+                await opinion_service.refresh_for_cluster(cluster_id)
+
+    asyncio.run(_run_batch())
+    return {"checked": len(work_list), "updated": updated}

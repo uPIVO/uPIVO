@@ -125,17 +125,24 @@ def _item(
     session: Session, source: Source, status: ProcessingStatus = ProcessingStatus.NORMALIZED
 ) -> FeedItem:
     token = uuid4().hex
-    item = FeedItem(
-        source_id=source.id,
-        external_id=token,
-        title="Новость",
-        body_text="Текст публикации",
-        original_url=f"https://example.test/{token}",
-        processing_status=status,
-    )
-    session.add(item)
-    session.flush()
-    return item
+    item_id = session.execute(
+        text(
+            "INSERT INTO feed_items ("
+            "source_id, external_id, title, body_text, original_url, processing_status"
+            ") VALUES ("
+            ":source_id, :external_id, :title, :body_text, :original_url, :processing_status"
+            ") RETURNING id"
+        ),
+        {
+            "source_id": source.id,
+            "external_id": token,
+            "title": "Новость",
+            "body_text": "Текст публикации",
+            "original_url": f"https://example.test/{token}",
+            "processing_status": status.value,
+        },
+    ).scalar_one()
+    return session.get(FeedItem, item_id)  # type: ignore[return-value]
 
 
 def _cluster(session: Session, items: list[FeedItem]) -> ContentCluster:

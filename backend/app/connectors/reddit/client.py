@@ -1,3 +1,4 @@
+import html
 import json
 import re
 import time
@@ -8,8 +9,63 @@ from typing import Any
 
 import httpx
 
+from app.connectors.base import RawComment
 from app.connectors.reddit.errors import RedditRequestError, RedditSaturatedWindowError
 from app.connectors.reddit.models import RedditFetchBatch, RedditPost
+
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def extract_reddit_image_urls(payload: dict[str, Any] | None) -> list[str]:
+    """Извлекает URL изображений из Reddit post payload (url, gallery, preview)."""
+    if not isinstance(payload, dict):
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_url: Any) -> None:
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return
+        cleaned = html.unescape(raw_url.strip())
+        if not cleaned.startswith(("http://", "https://")):
+            return
+        if cleaned not in seen:
+            seen.add(cleaned)
+            urls.append(cleaned)
+
+    # 1. Галерея (gallery_data + media_metadata)
+    gallery_data = payload.get("gallery_data")
+    media_metadata = payload.get("media_metadata")
+    if isinstance(gallery_data, dict) and isinstance(media_metadata, dict):
+        for item in gallery_data.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            media_id = item.get("media_id")
+            meta = media_metadata.get(media_id) if media_id else None
+            if isinstance(meta, dict) and meta.get("e") == "Image":
+                source = meta.get("s")
+                if isinstance(source, dict):
+                    _add(source.get("u"))
+
+    # 2. Прямая ссылка на изображение
+    direct_url = payload.get("url")
+    if isinstance(direct_url, str):
+        lower_url = direct_url.lower().split("?", 1)[0]
+        if lower_url.endswith(_IMAGE_EXTENSIONS) or "i.redd.it/" in lower_url:
+            _add(direct_url)
+
+    # 3. Preview fallback
+    preview = payload.get("preview")
+    if isinstance(preview, dict):
+        images = preview.get("images")
+        if isinstance(images, list):
+            for img in images:
+                if isinstance(img, dict):
+                    source = img.get("source")
+                    if isinstance(source, dict):
+                        _add(source.get("url"))
+
+    return urls
 
 
 def _parse_post(row: dict[str, Any]) -> RedditPost:
@@ -104,6 +160,7 @@ def _retry_after_seconds(value: str | None, now: datetime) -> float | None:
 
 class RedditClient:
     URL = "https://arctic-shift.photon-reddit.com/api/posts/search"
+    COMMENTS_URL = "https://arctic-shift.photon-reddit.com/api/comments/search"
     PAGE_SIZE = 100
     MAX_ATTEMPTS = 3
 
@@ -351,3 +408,82 @@ class RedditClient:
             pending.append((midpoint - timedelta(microseconds=1), end))
             pending.append((start, midpoint + timedelta(microseconds=1)))
         return sorted(gathered.values(), key=lambda post: (post.created_utc, post.id))
+
+    def fetch_post_comments(self, link_id: str, *, limit: int = 100) -> list[RawComment]:
+        """Загружает публичные комментарии к посту через Arctic Shift /api/comments/search."""
+        normalized_link_id = link_id if link_id.startswith("t3_") else f"t3_{link_id}"
+        try:
+            resp = self.http_client.get(
+                self.COMMENTS_URL,
+                params={"link_id": normalized_link_id, "limit": min(limit, 100)},
+                timeout=self.timeout,
+            )
+            if not resp.is_success:
+                return []
+            payload = resp.json()
+        except Exception:
+            return []
+
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            return []
+
+        by_id: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if isinstance(row, dict) and row.get("id"):
+                by_id[f"t1_{row['id']}"] = row
+
+        depth_cache: dict[str, int] = {}
+
+        def _depth(full_id: str) -> int:
+            if full_id in depth_cache:
+                return depth_cache[full_id]
+            row = by_id.get(full_id)
+            if not row:
+                return 0
+            parent_id = str(row.get("parent_id") or "")
+            if not parent_id or parent_id.startswith("t3_") or parent_id not in by_id:
+                depth_cache[full_id] = 0
+                return 0
+            d = _depth(parent_id) + 1
+            depth_cache[full_id] = d
+            return d
+
+        results: list[RawComment] = []
+        for full_id, row in by_id.items():
+            body = str(row.get("body") or "").strip()
+            if not body or body in {"[deleted]", "[removed]"}:
+                continue
+            parent_id = row.get("parent_id")
+            parent_ext = (
+                str(parent_id)
+                if isinstance(parent_id, str) and parent_id.startswith("t1_")
+                else None
+            )
+            author = row.get("author")
+            author_label = (
+                str(author)
+                if isinstance(author, str) and author not in {"", "[deleted]", "[removed]"}
+                else None
+            )
+            score_raw = row.get("score")
+            score = int(score_raw) if isinstance(score_raw, (int, float)) else None
+            pub: datetime | None = None
+            created_utc = row.get("created_utc")
+            if isinstance(created_utc, (int, float)):
+                try:
+                    pub = datetime.fromtimestamp(created_utc, tz=UTC)
+                except (OverflowError, OSError, ValueError):
+                    pub = None
+            results.append(
+                RawComment(
+                    external_id=full_id,
+                    parent_external_id=parent_ext,
+                    reply_depth=_depth(full_id),
+                    author_label=author_label,
+                    body_text=body,
+                    score=score,
+                    published_at=pub,
+                )
+            )
+        return results

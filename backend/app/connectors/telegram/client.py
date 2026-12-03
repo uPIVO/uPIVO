@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.connectors.base import RawComment
 from app.connectors.telegram.credentials import TelegramSessionCredentials
 from app.connectors.telegram.errors import (
     TelegramAuthorizationError,
@@ -240,6 +241,98 @@ class TelegramConnector:
             self._log_channel_access_failure(exc)
             raise _channel_access_error() from None
 
+    async def download_post_photos(
+        self,
+        source: str | ResolvedTelegramChannel,
+        message_ids: list[int],
+        *,
+        max_images: int = 10,
+    ) -> list[bytes]:
+        """Скачивает байты MessageMediaPhoto для поста или альбома (игнорируя не-фото)."""
+        self._require_connected()
+        if not message_ids:
+            return []
+        channel = await self.resolve_channel(source)
+        try:
+            msgs = await self._client.get_messages(channel.entity, ids=message_ids)
+        except Exception as exc:
+            logger.warning(
+                "Не удалось получить сообщения Telegram для фото: %s", type(exc).__name__
+            )
+            return []
+        if not isinstance(msgs, list):
+            msgs = [msgs]
+        photos: list[bytes] = []
+        for msg in msgs:
+            if len(photos) >= max_images:
+                break
+            if msg is None or getattr(msg, "photo", None) is None:
+                continue
+            try:
+                data = await self._client.download_media(msg, file=bytes)
+                if isinstance(data, (bytes, bytearray)) and data:
+                    photos.append(bytes(data))
+            except Exception as exc:
+                logger.warning(
+                    "Ошибка скачивания фото Telegram msg=%s: %s", getattr(msg, "id", None), exc
+                )
+        return photos
+
+    async def fetch_post_comments(
+        self,
+        source: str | ResolvedTelegramChannel,
+        message_id: int,
+        *,
+        limit: int = 100,
+    ) -> list[RawComment]:
+        """Загружает комментарии из привязанного обсуждения Telegram-поста."""
+        self._require_connected()
+        channel = await self.resolve_channel(source)
+        comments: list[RawComment] = []
+        try:
+            async for msg in self._client.iter_messages(
+                channel.entity, reply_to=message_id, limit=limit
+            ):
+                body = (getattr(msg, "message", None) or getattr(msg, "text", None) or "").strip()
+                if not body:
+                    continue
+                reply_to = getattr(msg, "reply_to", None)
+                reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None) if reply_to else None
+                parent_ext = (
+                    str(reply_to_msg_id)
+                    if reply_to_msg_id and reply_to_msg_id != message_id
+                    else None
+                )
+                depth = 1 if parent_ext else 0
+                sender = getattr(msg, "sender", None)
+                author_label = (
+                    getattr(sender, "username", None)
+                    or getattr(sender, "first_name", None)
+                    or (str(getattr(msg, "sender_id", "")) or None)
+                )
+                score = _total_telegram_reactions(msg)
+                pub_date = getattr(msg, "date", None)
+                published_at = _as_utc(pub_date) if isinstance(pub_date, datetime) else None
+                comments.append(
+                    RawComment(
+                        external_id=str(getattr(msg, "id", "")),
+                        parent_external_id=parent_ext,
+                        reply_depth=depth,
+                        author_label=author_label,
+                        body_text=body,
+                        score=score,
+                        published_at=published_at,
+                    )
+                )
+        except Exception as exc:
+            logger.debug(
+                "Комментарии Telegram недоступны для post=%s (%s)",
+                message_id,
+                type(exc).__name__,
+            )
+            return []
+        return comments
+
     async def fetch_new_posts(
         self,
         source: str | ResolvedTelegramChannel,
@@ -396,6 +489,16 @@ def _make_post(messages: list[Any], grouped_id: int | None) -> TelegramPost:
         is_forward=any(getattr(message, "fwd_from", None) is not None for message in ordered),
         message_ids=message_ids,
     )
+
+
+def _total_telegram_reactions(msg: Any) -> int | None:
+    """Суммирует количество всех реакций на комментарии Telegram."""
+    reactions = getattr(msg, "reactions", None)
+    results = getattr(reactions, "results", None) if reactions else None
+    if not results:
+        return None
+    total = sum(int(getattr(r, "count", 0) or 0) for r in results)
+    return total if total > 0 else None
 
 
 def _as_utc(value: datetime) -> datetime:

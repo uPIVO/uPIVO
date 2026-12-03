@@ -1,0 +1,124 @@
+import io
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.api.media import router as media_router
+from app.connectors.base import RawImageCandidate
+from app.services.media import ingest_item_images
+from app.storage.base import (
+    MediaStorageError,
+    MediaValidationError,
+    detect_image_mime,
+    validate_image_bytes,
+)
+from app.storage.local import LocalMediaStorage
+
+
+def _make_image_bytes(
+    fmt: str = "PNG", size: tuple[int, int] = (16, 12), color: str = "red"
+) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color=color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def test_detect_and_validate_supported_formats():
+    for fmt, expected_mime, expected_ext in [
+        ("JPEG", "image/jpeg", "jpg"),
+        ("PNG", "image/png", "png"),
+        ("WEBP", "image/webp", "webp"),
+    ]:
+        raw = _make_image_bytes(fmt=fmt, size=(32, 24))
+        assert detect_image_mime(raw[:16]) == expected_mime
+        validated = validate_image_bytes(raw, max_bytes=10 * 1024 * 1024)
+        assert validated.mime_type == expected_mime
+        assert validated.extension == expected_ext
+        assert validated.width == 32
+        assert validated.height == 24
+        assert len(validated.sha256) == 64
+
+
+def test_validate_rejects_unsupported_and_oversized():
+    with pytest.raises(MediaValidationError):
+        validate_image_bytes(b"<svg></svg>", max_bytes=1024)
+
+    png_bytes = _make_image_bytes("PNG")
+    with pytest.raises(MediaValidationError):
+        validate_image_bytes(png_bytes, max_bytes=10)
+
+
+def test_local_media_storage_save_read_and_traversal(tmp_path: Path):
+    storage = LocalMediaStorage(tmp_path)
+    data = _make_image_bytes("PNG")
+    key = storage.save(data, extension="png")
+
+    assert key.endswith(".png")
+    assert storage.exists(key) is True
+    assert storage.read(key) == data
+
+    # Path traversal и невалидные ключи отклоняются
+    assert storage.read("../secret.png") is None
+    assert storage.read("not-a-uuid.png") is None
+    assert storage.exists("../../etc/passwd") is False
+
+
+def test_ingest_item_images_dedup_cap_and_storage_oserror(tmp_path: Path):
+    storage = LocalMediaStorage(tmp_path)
+    db = MagicMock()
+    db.scalars.return_value = []
+
+    img1 = _make_image_bytes("PNG", color="red")
+    img2 = _make_image_bytes("PNG", color="blue")
+    candidates = [
+        RawImageCandidate(source_url="https://example.com/1.png", raw_bytes=img1),
+        RawImageCandidate(source_url="https://example.com/dup.png", raw_bytes=img1),
+        RawImageCandidate(source_url="https://example.com/bad.svg", raw_bytes=b"<svg/>"),
+        RawImageCandidate(source_url="https://example.com/2.png", raw_bytes=img2),
+    ]
+
+    created = ingest_item_images(db, feed_item_id=42, candidates=candidates, storage=storage)
+    assert len(created) == 2
+    assert created[0].is_primary is True
+    assert created[0].position == 0
+    assert created[1].is_primary is False
+    assert created[1].position == 1
+
+    # Graceful degradation при OSError / ENOSPC
+    failing_storage = MagicMock()
+    failing_storage.save.side_effect = MediaStorageError("No space left on device")
+    db2 = MagicMock()
+    db2.scalars.return_value = []
+    created_fail = ingest_item_images(
+        db2,
+        feed_item_id=43,
+        candidates=[RawImageCandidate(raw_bytes=img1)],
+        storage=failing_storage,
+    )
+    assert created_fail == []
+
+
+def test_public_media_endpoint_serves_file_and_404s(tmp_path: Path, monkeypatch):
+    from fastapi import FastAPI
+
+    storage = LocalMediaStorage(tmp_path)
+    data = _make_image_bytes("PNG")
+    key = storage.save(data, extension="png")
+
+    monkeypatch.setattr("app.api.media.get_media_storage", lambda: storage)
+    app = FastAPI()
+    app.include_router(media_router)
+    client = TestClient(app)
+
+    resp = client.get(f"/media/{key}")
+    assert resp.status_code == 200
+    assert resp.content == data
+    assert resp.headers["content-type"] == "image/png"
+    assert "immutable" in resp.headers["cache-control"]
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+    assert client.get("/media/invalid-key.png").status_code == 404
+    assert client.get("/media/" + "0" * 32 + ".jpg").status_code == 404

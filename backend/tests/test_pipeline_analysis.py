@@ -40,7 +40,8 @@ _TABLES = (
     "raw_payload TEXT, extracted_entities TEXT, content_hash TEXT, summary TEXT, "
     "importance_score REAL, ai_metadata TEXT, "
     "processing_status TEXT NOT NULL DEFAULT 'pending', "
-    "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)",
+    "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME, "
+    "comment_refresh_stage INTEGER NOT NULL DEFAULT 0, last_comments_synced_at DATETIME)",
     "CREATE TABLE content_clusters (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, "
     "summary TEXT, importance_score REAL, ai_metadata TEXT, created_at DATETIME)",
     "CREATE TABLE cluster_items (id INTEGER PRIMARY KEY AUTOINCREMENT, "

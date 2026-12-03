@@ -12,7 +12,7 @@ from sqlalchemy import MetaData, Table, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app.models import ClusterItem, ContentCluster, FeedItem, Source, SourceType, User, UserSource
+from app.models import ClusterItem, ContentCluster, Source, SourceType, User, UserSource
 from app.models.digest import DigestItem
 from app.models.enums import ProcessingStatus
 from app.services.digest import DigestService
@@ -97,22 +97,34 @@ def _seed_legacy_digests(engine):
             for user in users
             for source in sources
         )
-        items = [
-            FeedItem(
-                source_id=sources[i % 2].id,
-                external_id=f"legacy-{i}",
-                title=f"Публикация {i}" if i != 2 else None,
-                body_text="Исходный текст",
-                original_url=f"https://example.test/post/{i}",
-                published_at=now - timedelta(hours=i),
-                processing_status=ProcessingStatus.NORMALIZED,
-                summary=long_summary if i == 2 else f"Выжимка {i}",
-                importance_score=9 - i if i != 1 else 10,
-            )
-            for i in range(3)
-        ]
+        item_ids: list[int] = []
+        for i in range(3):
+            item_id = session.execute(
+                text(
+                    "INSERT INTO feed_items ("
+                    "source_id, external_id, title, body_text, original_url, "
+                    "published_at, processing_status, summary, importance_score"
+                    ") VALUES ("
+                    ":source_id, :external_id, :title, :body_text, :original_url, "
+                    ":published_at, :processing_status, :summary, :importance_score"
+                    ") RETURNING id"
+                ),
+                {
+                    "source_id": sources[i % 2].id,
+                    "external_id": f"legacy-{i}",
+                    "title": f"Публикация {i}" if i != 2 else None,
+                    "body_text": "Исходный текст",
+                    "original_url": f"https://example.test/post/{i}",
+                    "published_at": now - timedelta(hours=i),
+                    "processing_status": ProcessingStatus.NORMALIZED.value,
+                    "summary": long_summary if i == 2 else f"Выжимка {i}",
+                    "importance_score": 9 - i if i != 1 else 10,
+                },
+            ).scalar_one()
+            item_ids.append(item_id)
+        items = [type("_LegacyItem", (), {"id": iid})() for iid in item_ids]
         cluster = ContentCluster(title=" Общий сюжет ", summary=" Общая сводка ")
-        session.add_all(items + [cluster])
+        session.add(cluster)
         session.flush()
         session.add_all(
             ClusterItem(cluster_id=cluster.id, feed_item_id=item.id, is_primary=i == 0)

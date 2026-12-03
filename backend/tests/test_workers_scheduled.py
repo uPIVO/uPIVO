@@ -83,7 +83,11 @@ def test_beat_schedule_uses_configured_interval_in_utc():
         "shared-pipeline": {
             "task": SCHEDULED_TASK_NAME,
             "schedule": 1800.0,
-        }
+        },
+        "comments-refresh-staged": {
+            "task": "comments.refresh_staged",
+            "schedule": 900.0,
+        },
     }
     assert build_beat_schedule(_settings(scheduled_pipeline_interval_seconds=120))[
         "shared-pipeline"

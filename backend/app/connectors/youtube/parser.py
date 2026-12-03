@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from app.connectors.base import (
     FetchResult,
     InvalidSourceError,
+    RawComment,
+    RawImageCandidate,
     RawPublication,
     SourceFetchError,
 )
@@ -170,6 +172,7 @@ def _entry_to_publication(entry: Any, channel_id: str) -> RawPublication | None:
     link = _text(entry.get("link")) or f"https://www.youtube.com/watch?v={video_id}"
     author = _text(entry.get("author"))
     published_at = _published_at(entry)
+    thumb_url = _thumbnail_url(entry)
     payload = {
         "kind": "youtube_rss_entry",
         "video_id": video_id,
@@ -179,8 +182,9 @@ def _entry_to_publication(entry: Any, channel_id: str) -> RawPublication | None:
         "published": entry.get("published"),
         "author": author,
         "description": description,
-        "thumbnail_url": _thumbnail_url(entry),
+        "thumbnail_url": thumb_url,
     }
+    image_candidates = [RawImageCandidate(source_url=thumb_url)] if thumb_url else []
     return RawPublication(
         external_id=video_id,
         original_url=link,
@@ -189,6 +193,7 @@ def _entry_to_publication(entry: Any, channel_id: str) -> RawPublication | None:
         published_at=published_at,
         author=author,
         raw_payload=payload,
+        image_candidates=image_candidates,
     )
 
 
@@ -212,6 +217,8 @@ def _with_transcript(
             published_at=item.published_at,
             author=item.author,
             raw_payload=payload,
+            image_candidates=item.image_candidates,
+            comments=item.comments,
         )
     caption = fetch_transcript(client, item.external_id)
     payload = dict(item.raw_payload)
@@ -226,6 +233,8 @@ def _with_transcript(
             published_at=item.published_at,
             author=item.author,
             raw_payload=payload,
+            image_candidates=item.image_candidates,
+            comments=item.comments,
         )
     payload["transcript"] = caption.text
     payload["transcript_lang"] = caption.lang
@@ -238,7 +247,97 @@ def _with_transcript(
         published_at=item.published_at,
         author=item.author,
         raw_payload=payload,
+        image_candidates=item.image_candidates,
+        comments=item.comments,
     )
+
+
+def fetch_youtube_comments(
+    video_id: str,
+    *,
+    api_key: str,
+    client: httpx.Client | None = None,
+    max_results: int = 100,
+) -> list[RawComment]:
+    """Опциональный сбор комментариев YouTube через Data API v3 (commentThreads.list)."""
+    if not api_key or not api_key.strip():
+        return []
+    own_client = client is None
+    http = client or httpx.Client(timeout=DEFAULT_TIMEOUT)
+    try:
+        resp = http.get(
+            "https://www.googleapis.com/youtube/v3/commentThreads",
+            params={
+                "part": "snippet,replies",
+                "videoId": video_id,
+                "maxResults": min(max_results, 100),
+                "order": "relevance",
+                "textFormat": "plainText",
+                "key": api_key.strip(),
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+    except Exception:
+        return []
+    finally:
+        if own_client:
+            http.close()
+
+    comments: list[RawComment] = []
+    for thread in data.get("items") or []:
+        top = (thread.get("snippet") or {}).get("topLevelComment") or {}
+        top_id = top.get("id")
+        top_snip = top.get("snippet") or {}
+        top_text = (top_snip.get("textDisplay") or "").strip()
+        if top_id and top_text:
+            pub = None
+            if top_snip.get("publishedAt"):
+                try:
+                    pub = datetime.fromisoformat(
+                        str(top_snip["publishedAt"]).replace("Z", "+00:00")
+                    )
+                except ValueError:
+                    pub = None
+            comments.append(
+                RawComment(
+                    external_id=str(top_id),
+                    parent_external_id=None,
+                    reply_depth=0,
+                    author_label=top_snip.get("authorDisplayName"),
+                    body_text=top_text,
+                    score=top_snip.get("likeCount"),
+                    published_at=pub,
+                )
+            )
+        replies_container = thread.get("replies") or {}
+        for reply in replies_container.get("comments") or []:
+            r_id = reply.get("id")
+            r_snip = reply.get("snippet") or {}
+            r_text = (r_snip.get("textDisplay") or "").strip()
+            if not r_id or not r_text:
+                continue
+            r_pub = None
+            if r_snip.get("publishedAt"):
+                try:
+                    r_pub = datetime.fromisoformat(
+                        str(r_snip["publishedAt"]).replace("Z", "+00:00")
+                    )
+                except ValueError:
+                    r_pub = None
+            comments.append(
+                RawComment(
+                    external_id=str(r_id),
+                    parent_external_id=str(top_id) if top_id else None,
+                    reply_depth=1,
+                    author_label=r_snip.get("authorDisplayName"),
+                    body_text=r_text,
+                    score=r_snip.get("likeCount"),
+                    published_at=r_pub,
+                )
+            )
+    return comments
 
 
 def _video_id(entry: Any) -> str | None:

@@ -16,6 +16,27 @@ class SourceFetchError(ConnectorError):
 
 
 @dataclass(frozen=True)
+class RawImageCandidate:
+    """Кандидат изображения из коннектора (внешний URL или уже скачанные байты)."""
+
+    source_url: str | None = None
+    raw_bytes: bytes | None = None
+
+
+@dataclass(frozen=True)
+class RawComment:
+    """Публичный комментарий, полученный из внешнего источника."""
+
+    external_id: str
+    body_text: str
+    parent_external_id: str | None = None
+    reply_depth: int = 0
+    author_label: str | None = None
+    score: int | None = None
+    published_at: datetime | None = None
+
+
+@dataclass(frozen=True)
 class RawPublication:
     """Raw record from a connector, before normalization / AI."""
 
@@ -26,6 +47,8 @@ class RawPublication:
     published_at: datetime | None
     author: str | None = None
     raw_payload: dict[str, Any] = field(default_factory=dict)
+    image_candidates: list[RawImageCandidate] = field(default_factory=list)
+    comments: list[RawComment] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

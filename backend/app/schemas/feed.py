@@ -14,6 +14,40 @@ class SourceBrief(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class FeedItemImageSchema(BaseModel):
+    id: int
+    url: str = Field(description="Публичный URL изображения в управляемом хранилище")
+    mime_type: str
+    width: int | None = None
+    height: int | None = None
+    is_primary: bool = False
+    position: int = 0
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CommunityOpinionSchema(BaseModel):
+    summary: str = Field(description="Синтезированная выжимка «Мнение общества»")
+    comment_count: int = Field(description="Количество учтённых содержательных комментариев")
+    generated_at: datetime = Field(description="Время генерации выжимки")
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SourceCommentSchema(BaseModel):
+    id: int
+    external_id: str
+    parent_external_id: str | None = None
+    reply_depth: int = 0
+    author_label: str | None = None
+    body_text: str
+    score: int | None = None
+    selection_bucket: str = "latest"
+    published_at: datetime | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class FeedItemListItem(BaseModel):
     id: int
     title: str = Field(description="Название поста с исходным регистром")
@@ -35,6 +69,9 @@ class FeedItemListItem(BaseModel):
     )
     related_sources: list[SourceBrief] = Field(
         default_factory=list, description="Источники всех публикаций, входящих в данный инфоповод"
+    )
+    preview_image: FeedItemImageSchema | None = Field(
+        default=None, description="Основное превью-изображение для свёрнутой карточки ленты"
     )
 
     model_config = ConfigDict(from_attributes=True)
@@ -58,6 +95,15 @@ class FeedItemDetail(BaseModel):
     items_count: int = Field(default=1, description="Количество публикаций события")
     related_items: list[FeedItemListItem] = Field(
         default_factory=list, description="Список всех публикаций, входящих в кластер события"
+    )
+    images: list[FeedItemImageSchema] = Field(
+        default_factory=list, description="Все изображения публикации или кластера"
+    )
+    community_opinion: CommunityOpinionSchema | None = Field(
+        default=None, description="Выжимка «Мнение общества» по комментариям"
+    )
+    comments: list[SourceCommentSchema] = Field(
+        default_factory=list, description="Сохранённые публичные комментарии"
     )
 
     model_config = ConfigDict(from_attributes=True)

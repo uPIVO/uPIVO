@@ -3,25 +3,60 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, case, cast, inspect, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.community_opinion import CommunityOpinionSummary
 from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.enums import SourceType
 from app.models.feed_item import FeedItem
+from app.models.feed_item_image import FeedItemImage
 from app.models.source import Source
+from app.models.source_comment import SourceComment
 from app.models.user_item_score import UserItemScore
 from app.schemas.feed import (
+    CommunityOpinionSchema,
     FeedItemDetail,
+    FeedItemImageSchema,
     FeedItemListItem,
     PaginatedFeedResponse,
     SourceBrief,
+    SourceCommentSchema,
 )
+from app.services.media import build_media_public_url
 from app.services.ranking import calculate_card_rank
 from app.services.users import require_user
 from app.services.visibility import feed_item_visible
 
 logger = logging.getLogger(__name__)
+
+
+def _has_table(db: Session, table_name: str) -> bool:
+    try:
+        return inspect(db.get_bind()).has_table(table_name)
+    except Exception:
+        return False
+
+
+def _image_to_schema(img: FeedItemImage) -> FeedItemImageSchema:
+    return FeedItemImageSchema(
+        id=img.id,
+        url=build_media_public_url(img.storage_key),
+        mime_type=img.mime_type,
+        width=img.width,
+        height=img.height,
+        is_primary=img.is_primary,
+        position=img.position,
+    )
+
+
+def _bucket_order_expr():
+    return case(
+        (SourceComment.selection_bucket == "top", 0),
+        (SourceComment.selection_bucket == "latest", 1),
+        (SourceComment.selection_bucket == "recent", 2),
+        else_=3,
+    )
 
 
 class FeedService:
@@ -202,6 +237,23 @@ class FeedService:
         total_cards = len(cards)
         paginated_cards = cards[offset : offset + limit]
 
+        # Загружаем превью-изображения для всех публикаций на текущей странице одним запросом
+        page_item_ids: list[int] = [
+            f_item.id
+            for card in paginated_cards
+            for f_item, _, _ in card["feed_items"]
+        ]
+        primary_images_by_item: dict[int, FeedItemImage] = {}
+        if page_item_ids and _has_table(self.db, "feed_item_images"):
+            img_rows = self.db.scalars(
+                select(FeedItemImage)
+                .where(FeedItemImage.feed_item_id.in_(page_item_ids))
+                .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
+            ).all()
+            for img in img_rows:
+                if img.feed_item_id not in primary_images_by_item:
+                    primary_images_by_item[img.feed_item_id] = img
+
         feed_items: list[FeedItemListItem] = []
         for card in paginated_cards:
             primary_item: FeedItem = card["primary_item"]
@@ -214,6 +266,16 @@ class FeedService:
                         primary_item = f_item
                         primary_source = src
                         break
+
+            # Превью-изображение: сначала от primary_item, иначе первое доступное в кластере
+            preview_img_model = primary_images_by_item.get(primary_item.id)
+            if preview_img_model is None and card["is_cluster"]:
+                for f_item, _, _ in card["feed_items"]:
+                    candidate_img = primary_images_by_item.get(f_item.id)
+                    if candidate_img is not None:
+                        preview_img_model = candidate_img
+                        break
+            preview_image = _image_to_schema(preview_img_model) if preview_img_model else None
 
             # Title
             if card["is_cluster"] and card["cluster_title"]:
@@ -263,6 +325,7 @@ class FeedService:
                     cluster_id=card["cluster_id"],
                     items_count=len(card["feed_items"]),
                     related_sources=related_sources,
+                    preview_image=preview_image,
                 )
             )
 
@@ -349,6 +412,110 @@ class FeedService:
                     )
                 )
 
+        # Изображения, «Мнение общества» и комментарии (строго из БД, без внешних вызовов)
+        has_images_table = _has_table(self.db, "feed_item_images")
+        has_opinion_table = _has_table(self.db, "community_opinion_summaries")
+        has_comments_table = _has_table(self.db, "source_comments")
+
+        if is_cluster and cluster_id is not None:
+            member_ids = [m_item.id for m_item, _ in member_rows] or [feed_item.id]
+            member_order = {mid: idx for idx, mid in enumerate(member_ids)}
+            raw_images = (
+                self.db.scalars(
+                    select(FeedItemImage)
+                    .where(FeedItemImage.feed_item_id.in_(member_ids))
+                    .order_by(FeedItemImage.position.asc())
+                ).all()
+                if has_images_table
+                else []
+            )
+            raw_images.sort(
+                key=lambda img: (member_order.get(img.feed_item_id, 999999), img.position)
+            )
+            seen_hashes: set[str] = set()
+            deduped_images: list[FeedItemImageSchema] = []
+            for img in raw_images:
+                if img.sha256:
+                    if img.sha256 in seen_hashes:
+                        continue
+                    seen_hashes.add(img.sha256)
+                deduped_images.append(_image_to_schema(img))
+            images_payload = deduped_images
+
+            opinion_row = (
+                self.db.scalar(
+                    select(CommunityOpinionSummary).where(
+                        CommunityOpinionSummary.target_kind == "cluster",
+                        CommunityOpinionSummary.cluster_id == cluster_id,
+                    )
+                )
+                if has_opinion_table
+                else None
+            )
+            comment_item_ids = member_ids
+        else:
+            raw_images = (
+                self.db.scalars(
+                    select(FeedItemImage)
+                    .where(FeedItemImage.feed_item_id == feed_item.id)
+                    .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
+                ).all()
+                if has_images_table
+                else []
+            )
+            images_payload = [_image_to_schema(img) for img in raw_images]
+
+            opinion_row = (
+                self.db.scalar(
+                    select(CommunityOpinionSummary).where(
+                        CommunityOpinionSummary.target_kind == "feed_item",
+                        CommunityOpinionSummary.feed_item_id == feed_item.id,
+                    )
+                )
+                if has_opinion_table
+                else None
+            )
+            comment_item_ids = [feed_item.id]
+
+        community_opinion = (
+            CommunityOpinionSchema(
+                summary=opinion_row.summary_text,
+                comment_count=opinion_row.comment_count,
+                generated_at=opinion_row.generated_at,
+            )
+            if opinion_row is not None
+            else None
+        )
+
+        comment_rows = (
+            self.db.scalars(
+                select(SourceComment)
+                .where(SourceComment.feed_item_id.in_(comment_item_ids))
+                .order_by(
+                    _bucket_order_expr(),
+                    SourceComment.score.desc().nulls_last(),
+                    SourceComment.published_at.desc().nulls_last(),
+                    SourceComment.id.asc(),
+                )
+            ).all()
+            if has_comments_table
+            else []
+        )
+        comments_payload = [
+            SourceCommentSchema(
+                id=c.id,
+                external_id=c.external_id,
+                parent_external_id=c.parent_external_id,
+                reply_depth=c.reply_depth,
+                author_label=c.author_label,
+                body_text=c.body_text,
+                score=c.score,
+                selection_bucket=c.selection_bucket,
+                published_at=c.published_at,
+            )
+            for c in comment_rows
+        ]
+
         return FeedItemDetail(
             id=feed_item.id,
             title=title,
@@ -368,4 +535,7 @@ class FeedService:
             cluster_id=cluster_id,
             items_count=items_count,
             related_items=related_items,
+            images=images_payload,
+            community_opinion=community_opinion,
+            comments=comments_payload,
         )

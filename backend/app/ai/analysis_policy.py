@@ -44,10 +44,18 @@ class ImportancePolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class CommunityOpinionPolicy:
+    prompt_version: str
+    system_prompt: str
+    user_prompt_prefix: str
+
+
+@dataclass(frozen=True, slots=True)
 class AnalysisPolicy:
     summary: SummaryPolicy
     relevance: RelevancePolicy
     importance: ImportancePolicy
+    community_opinion: CommunityOpinionPolicy | None = None
 
 
 def _configuration_error() -> LLMError:
@@ -154,6 +162,15 @@ def _parse_policy(raw: str) -> AnalysisPolicy:
         if not isinstance(question_data, list):
             raise ValueError
 
+        community_opinion_policy: CommunityOpinionPolicy | None = None
+        if "community_opinion" in document:
+            co_data = _required_mapping(document.get("community_opinion"))
+            community_opinion_policy = CommunityOpinionPolicy(
+                prompt_version=_required_text(co_data, "prompt_version"),
+                system_prompt=_required_text(co_data, "system_prompt"),
+                user_prompt_prefix=_required_text(co_data, "user_prompt_prefix"),
+            )
+
         policy = AnalysisPolicy(
             summary=SummaryPolicy(
                 prompt_version=_required_text(summary_data, "prompt_version"),
@@ -170,6 +187,7 @@ def _parse_policy(raw: str) -> AnalysisPolicy:
                 instructions=_required_text(importance_data, "instructions"),
                 questions=tuple(_parse_importance_question(question) for question in question_data),
             ),
+            community_opinion=community_opinion_policy,
         )
     except (KeyError, TypeError, ValueError, tomllib.TOMLDecodeError):
         raise _configuration_error() from None

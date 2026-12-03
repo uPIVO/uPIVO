@@ -9,7 +9,13 @@ import httpx
 
 from app.ai.analysis_policy import AnalysisPolicy, load_analysis_policy, validate_analysis_policy
 from app.ai.base import LLMError
-from app.ai.dto import ContentUnitInput, SummaryResult, SummaryUsage
+from app.ai.dto import (
+    CommunityOpinionInput,
+    CommunityOpinionResult,
+    ContentUnitInput,
+    SummaryResult,
+    SummaryUsage,
+)
 from app.core.config import Settings
 
 _PROVIDER = "openrouter"
@@ -216,3 +222,70 @@ class OpenRouterAdapter:
             if parsed_cost.is_finite() and parsed_cost >= 0:
                 cost = parsed_cost
         return usage, cost
+
+    def community_opinion_fingerprint_for(self, value: CommunityOpinionInput) -> str:
+        co_policy = self.policy.community_opinion
+        prompt_version = co_policy.prompt_version if co_policy else "community-opinion-v1"
+        material = {
+            "provider": self.provider,
+            "preset": self.preset,
+            "prompt_version": prompt_version,
+            "input": value.model_dump(mode="json", exclude_none=False),
+        }
+        encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    async def summarize_community_opinion(
+        self, value: CommunityOpinionInput
+    ) -> CommunityOpinionResult:
+        self.validate_configuration()
+        if self._client is not None:
+            return await self._request_community_opinion(self._client, value)
+        async with self._new_client() as client:
+            return await self._request_community_opinion(client, value)
+
+    async def _request_community_opinion(
+        self, client: httpx.AsyncClient, value: CommunityOpinionInput
+    ) -> CommunityOpinionResult:
+        co_policy = self.policy.community_opinion
+        if co_policy is None:
+            raise LLMError("В analysis_policy.toml отсутствует раздел [community_opinion].")
+        serialized = json.dumps(
+            value.model_dump(mode="json", exclude_none=False),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        request_body = {
+            "model": self.preset,
+            "messages": [
+                {"role": "system", "content": co_policy.system_prompt},
+                {"role": "user", "content": co_policy.user_prompt_prefix + serialized},
+            ],
+        }
+        try:
+            response = await client.post(
+                f"{self.base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self._api_key.get_secret_value().strip()}",
+                    "Content-Type": "application/json",
+                },
+                json=request_body,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except Exception as exc:
+            raise LLMError(
+                f"Ошибка запроса OpenRouter для «Мнение общества»: {type(exc).__name__}"
+            ) from None
+
+        summary = self._read_summary(payload)
+        usage, cost = self._read_usage(payload)
+        return CommunityOpinionResult(
+            summary=summary,
+            fingerprint=self.community_opinion_fingerprint_for(value),
+            provider=self.provider,
+            model=self.preset,
+            usage=usage,
+            cost_usd=cost,
+        )
