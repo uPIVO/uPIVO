@@ -70,6 +70,37 @@ class SummaryResult(BaseModel):
     cost_usd: Decimal | None = Field(default=None, ge=0)
 
 
+class CommunityOpinionCommentInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    body_text: str = Field(min_length=1)
+    score: int | None = None
+    selection_bucket: str = "latest"
+    reply_depth: int = 0
+    author_label: str | None = None
+
+
+class CommunityOpinionInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    target_kind: Literal["feed_item", "cluster"]
+    target_id: int = Field(gt=0, strict=True)
+    title: str | None = None
+    news_summary: str | None = None
+    comments: list[CommunityOpinionCommentInput] = Field(min_length=1)
+
+
+class CommunityOpinionResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    summary: str = Field(min_length=1)
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    usage: SummaryUsage | None = None
+    cost_usd: Decimal | None = Field(default=None, ge=0)
+
+
 class RelevanceInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

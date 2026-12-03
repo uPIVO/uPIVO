@@ -14,6 +14,8 @@ import app.ai.importance as importance_config
 from app.ai.analysis_policy import AnalysisPolicy, load_analysis_policy, validate_analysis_policy
 from app.ai.base import LLMError
 from app.ai.dto import (
+    CommunityOpinionInput,
+    CommunityOpinionResult,
     ContentUnitInput,
     ImportanceComponents,
     ImportanceInput,
@@ -198,6 +200,51 @@ class OpenAISummaryAdapter(_OpenAIResponsesAdapter):
                 self.policy.summary,
                 unit.model_dump(mode="json", exclude_none=False),
             )
+        )
+
+    def community_opinion_fingerprint_for(self, value: CommunityOpinionInput) -> str:
+        co_policy = self.policy.community_opinion
+        prompt_version = co_policy.prompt_version if co_policy else "community-opinion-v1"
+        material = {
+            "provider": self.provider,
+            "model": self.model,
+            "prompt_version": prompt_version,
+            "input": value.model_dump(mode="json", exclude_none=False),
+        }
+        encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    async def summarize_community_opinion(
+        self, value: CommunityOpinionInput
+    ) -> CommunityOpinionResult:
+        co_policy = self.policy.community_opinion
+        if co_policy is None:
+            raise LLMError("В analysis_policy.toml отсутствует раздел [community_opinion].")
+        serialized = json.dumps(
+            value.model_dump(mode="json", exclude_none=False),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        summary_text, raw_usage = await self._response(
+            co_policy.system_prompt,
+            co_policy.user_prompt_prefix + serialized,
+        )
+        usage = (
+            SummaryUsage(
+                prompt_tokens=raw_usage.get("input_tokens"),
+                completion_tokens=raw_usage.get("output_tokens"),
+                total_tokens=raw_usage.get("total_tokens"),
+            )
+            if raw_usage
+            else None
+        )
+        return CommunityOpinionResult(
+            summary=summary_text,
+            fingerprint=self.community_opinion_fingerprint_for(value),
+            provider=self.provider,
+            model=self.model,
+            usage=usage,
         )
 
     async def summarize(self, unit: ContentUnitInput) -> SummaryResult:

@@ -547,3 +547,18 @@ def _dispatch_relevance(kind: str, unit_id: int) -> Any:
     from app.workers.tasks import score_content_unit_for_eligible_users_task
 
     return score_content_unit_for_eligible_users_task.delay(kind, unit_id)
+
+
+async def refresh_community_opinion_for_unit(
+    session_factory: SessionFactory,
+    *,
+    kind: UnitKind,
+    unit_id: int,
+) -> str:
+    """Best-effort генерация/обновление «Мнения общества» для единицы контента."""
+    from app.services.community_opinion import CommunityOpinionService
+
+    service = CommunityOpinionService(session_factory)  # type: ignore[arg-type]
+    if kind == "cluster":
+        return await service.refresh_for_cluster(unit_id)
+    return await service.refresh_for_feed_item(unit_id)

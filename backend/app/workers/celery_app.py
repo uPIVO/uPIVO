@@ -10,16 +10,13 @@ from app.core.config import Settings, get_settings
 
 SCHEDULED_TASK_NAME = "pipeline.run_scheduled"
 SCHEDULED_TASK_KEY = "shared-pipeline"
+COMMENTS_REFRESH_TASK_NAME = "comments.refresh_staged"
+COMMENTS_REFRESH_TASK_KEY = "comments-refresh-staged"
+COMMENTS_REFRESH_INTERVAL_SECONDS = 900.0
 
 
 def build_beat_schedule(settings: Settings | None = None) -> dict[str, dict[str, Any]]:
-    """Расписание Beat: один общий проход с настраиваемым интервалом.
-
-    Пустое расписание при ``SCHEDULED_PIPELINE_ENABLED=false``: Beat ничего не
-    ставит, ручной CLI и персональные relevance-задачи работают как раньше.
-    Часовой пояс Celery — UTC. Beat только отправляет задачу брокеру, исполняет
-    её Worker; один экземпляр Beat на расписание, иначе постановки дублируются.
-    """
+    """Расписание Beat: общий сбор и поэтапное обновление комментариев (~1ч, ~6ч, ~24ч)."""
     conf = settings if settings is not None else get_settings()
     if not conf.scheduled_pipeline_enabled:
         return {}
@@ -27,7 +24,11 @@ def build_beat_schedule(settings: Settings | None = None) -> dict[str, dict[str,
         SCHEDULED_TASK_KEY: {
             "task": SCHEDULED_TASK_NAME,
             "schedule": float(conf.scheduled_pipeline_interval_seconds),
-        }
+        },
+        COMMENTS_REFRESH_TASK_KEY: {
+            "task": COMMENTS_REFRESH_TASK_NAME,
+            "schedule": COMMENTS_REFRESH_INTERVAL_SECONDS,
+        },
     }
 
 

@@ -7,6 +7,7 @@ x-backend: &backend
     REDIS_URL: redis://redis:6379/0
     APP_HOST: 0.0.0.0
     APP_PORT: 8000
+    MEDIA_STORAGE_DIR: /var/lib/upivo/media
   depends_on:
     postgres:
       condition: service_healthy
@@ -43,6 +44,8 @@ services:
     <<: *backend
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"
+    volumes:
+      - media-data:/var/lib/upivo/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,6 +63,8 @@ services:
     profiles: ["workers"]
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=INFO"]
     restart: unless-stopped
+    volumes:
+      - media-data:/var/lib/upivo/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,3 +88,4 @@ services:
         condition: service_completed_successfully
 volumes:
   postgres-data:
+  media-data:

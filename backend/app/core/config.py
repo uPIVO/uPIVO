@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     auth_token_secret: SecretStr = SecretStr("")
     auth_token_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, gt=0)
+    # Хранилище изображений и сбор комментариев (001-parser-images-comments).
+    media_storage_dir: str = "/var/lib/upivo/media"
+    media_public_base_url: str = "/media"
+    media_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    media_max_images_per_item: int = Field(default=10, gt=0, le=50)
+    community_opinion_min_comments: int = Field(default=3, ge=1)
+    youtube_api_key: SecretStr = SecretStr("")
 
 
 @lru_cache

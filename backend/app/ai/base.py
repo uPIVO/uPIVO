@@ -1,6 +1,8 @@
 from typing import Protocol
 
 from app.ai.dto import (
+    CommunityOpinionInput,
+    CommunityOpinionResult,
     ContentUnitInput,
     ImportanceComponents,
     ImportanceInput,
@@ -20,6 +22,12 @@ class LLMAdapter(Protocol):
     def fingerprint_for(self, unit: ContentUnitInput) -> str: ...
 
     async def summarize(self, unit: ContentUnitInput) -> SummaryResult: ...
+
+    def community_opinion_fingerprint_for(self, value: CommunityOpinionInput) -> str: ...
+
+    async def summarize_community_opinion(
+        self, value: CommunityOpinionInput
+    ) -> CommunityOpinionResult: ...
 
 
 class RelevanceAdapter(Protocol):

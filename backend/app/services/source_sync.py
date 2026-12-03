@@ -5,20 +5,28 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.connectors.base import RawComment, RawImageCandidate
 from app.connectors.habr.client import HabrClient
+from app.connectors.reddit.client import RedditClient, extract_reddit_image_urls
 from app.connectors.telegram.client import TelegramConnector
 from app.connectors.youtube import DEFAULT_LIMIT, YouTubeConnector
+from app.connectors.youtube.parser import fetch_youtube_comments
 from app.connectors.youtube.persist import persist_fetch
+from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.enums import SourceType
+from app.models.feed_item import FeedItem
 from app.models.source import Source
 from app.models.user_source import UserSource
 from app.processing.telegram import map_channel
+from app.services.comments import upsert_item_comments
 from app.services.habr import HabrService
+from app.services.media import ingest_item_images
 from app.services.reddit import sync_reddit
 from app.services.telegram import sync_telegram_channel
 
@@ -70,6 +78,9 @@ async def sync_source(
                 source = session.get(Source, source_id)
                 stats = persist_fetch(session, fetch, source=source)
                 session.commit()
+            await _collect_media_and_comments_for_source(
+                factory, source_id=source_id, source_type=source_type
+            )
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if fetch.items else "empty",
                 fetched=len(fetch.items), saved=stats.inserted + stats.updated,
@@ -83,6 +94,9 @@ async def sync_source(
                 )
             with factory() as session:
                 stats = await HabrService(session).sync_publications(limit=limit)
+            await _collect_media_and_comments_for_source(
+                factory, source_id=source_id, source_type=source_type
+            )
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if stats.fetched else "empty",
                 fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
@@ -94,6 +108,9 @@ async def sync_source(
                     source_id, source_type.value, "skipped", reason="missing subreddit"
                 )
             stats = sync_reddit(factory, external_id, limit=limit)
+            await _collect_media_and_comments_for_source(
+                factory, source_id=source_id, source_type=source_type
+            )
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if stats.fetched else "empty",
                 fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
@@ -117,6 +134,13 @@ async def sync_source(
                     )
                 fetched, _cursor = await sync_telegram_channel(
                     channel, connector, factory, limit=limit
+                )
+                await _collect_media_and_comments_for_source(
+                    factory,
+                    source_id=source_id,
+                    source_type=source_type,
+                    telegram_connector=connector,
+                    telegram_channel=channel,
                 )
             # Telegram's existing service returns upsert count, not an insert/update split.
             return SourceSyncResult(
@@ -166,3 +190,103 @@ async def sync_sources(
         await sync_source(source_id, session_factory=factory, limit=limit)
         for source_id in sorted(set(source_ids))
     ]
+
+
+async def _collect_media_and_comments_for_source(
+    factory: sessionmaker[Session],
+    *,
+    source_id: int,
+    source_type: SourceType,
+    telegram_connector: TelegramConnector | None = None,
+    telegram_channel: object | None = None,
+    batch_limit: int = 20,
+) -> None:
+    """Best-effort первичный сбор изображений и комментариев для новых публикаций источника."""
+    with factory() as session:
+        items = list(
+            session.scalars(
+                select(FeedItem)
+                .where(
+                    FeedItem.source_id == source_id,
+                    FeedItem.last_comments_synced_at.is_(None),
+                )
+                .order_by(FeedItem.id.desc())
+                .limit(batch_limit)
+            ).all()
+        )
+        snapshots = [
+            (item.id, item.external_id, item.raw_payload or {})
+            for item in items
+        ]
+
+    if not snapshots:
+        return
+
+    settings = get_settings()
+    yt_api_key = settings.youtube_api_key.get_secret_value()
+
+    for item_id, ext_id, payload in snapshots:
+        image_candidates: list[RawImageCandidate] = []
+        raw_comments: list[RawComment] = []
+
+        try:
+            if source_type is SourceType.YOUTUBE:
+                thumb = payload.get("thumbnail_url") if isinstance(payload, dict) else None
+                if isinstance(thumb, str) and thumb:
+                    image_candidates = [RawImageCandidate(source_url=thumb)]
+                if yt_api_key:
+                    raw_comments = fetch_youtube_comments(ext_id, api_key=yt_api_key)
+
+            elif source_type is SourceType.HABR:
+                urls = HabrClient.extract_image_urls(payload if isinstance(payload, dict) else None)
+                image_candidates = [RawImageCandidate(source_url=u) for u in urls]
+                raw_comments = await HabrClient().get_article_comments(ext_id)
+
+            elif source_type is SourceType.REDDIT:
+                urls = extract_reddit_image_urls(payload if isinstance(payload, dict) else None)
+                image_candidates = [RawImageCandidate(source_url=u) for u in urls]
+                with RedditClient() as rc:
+                    raw_comments = rc.fetch_post_comments(ext_id)
+
+            elif (
+                source_type is SourceType.TELEGRAM
+                and telegram_connector is not None
+                and telegram_channel is not None
+            ):
+                msg_ids = payload.get("message_ids") if isinstance(payload, dict) else None
+                if not msg_ids and isinstance(payload, dict) and payload.get("message_id"):
+                    msg_ids = [payload["message_id"]]
+                if isinstance(msg_ids, list) and msg_ids:
+                    photos = await telegram_connector.download_post_photos(
+                        telegram_channel,  # type: ignore[arg-type]
+                        [int(m) for m in msg_ids],
+                    )
+                    image_candidates = [RawImageCandidate(raw_bytes=b) for b in photos]
+                    raw_comments = await telegram_connector.fetch_post_comments(
+                        telegram_channel,  # type: ignore[arg-type]
+                        int(msg_ids[-1]),
+                    )
+        except Exception as exc:
+            logger.warning(
+                "Ошибка первичного сбора медиа/комментариев для feed_item_id=%s (%s): %s",
+                item_id,
+                source_type.value,
+                exc,
+            )
+
+        try:
+            with factory() as session:
+                if image_candidates:
+                    ingest_item_images(session, feed_item_id=item_id, candidates=image_candidates)
+                if raw_comments:
+                    upsert_item_comments(session, feed_item_id=item_id, raw_comments=raw_comments)
+                item_row = session.get(FeedItem, item_id)
+                if item_row is not None:
+                    item_row.last_comments_synced_at = datetime.now(UTC)
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "Ошибка сохранения медиа/комментариев для feed_item_id=%s: %s",
+                item_id,
+                exc,
+            )

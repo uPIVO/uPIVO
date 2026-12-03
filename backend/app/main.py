@@ -11,6 +11,7 @@ from app.api.feedback import router as feedback_router
 from app.api.habr import router as habr_router
 from app.api.health import router as health_router
 from app.api.interests import router as interests_router
+from app.api.media import router as media_router
 from app.api.users import sources_router, topics_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -32,6 +33,7 @@ app = FastAPI(
 )
 
 app.include_router(health_router)
+app.include_router(media_router)
 app.include_router(auth_router, prefix="/api")
 app.include_router(habr_router, prefix="/api")
 app.include_router(sources_router, prefix="/api")

@@ -8,6 +8,8 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
+from app.connectors.base import RawComment
+
 logger = logging.getLogger(__name__)
 
 
@@ -151,3 +153,109 @@ class HabrClient:
             logger.warning("Habr article page failed for %s", article_id, exc_info=True)
 
         return ""
+
+    @staticmethod
+    def extract_image_urls(
+        article_ref: dict[str, Any] | None = None,
+        raw_html: str | None = None,
+    ) -> list[str]:
+        """Извлекает URL изображений из leadData.imageUrl и <img src> до очистки HTML."""
+        urls: list[str] = []
+        seen: set[str] = set()
+
+        def _add(url: str | None) -> None:
+            if not url or not isinstance(url, str):
+                return
+            cleaned = url.strip()
+            if not cleaned.startswith(("http://", "https://")):
+                return
+            if cleaned not in seen:
+                seen.add(cleaned)
+                urls.append(cleaned)
+
+        if isinstance(article_ref, dict):
+            lead = article_ref.get("leadData")
+            if isinstance(lead, dict):
+                _add(lead.get("imageUrl"))
+            html_candidates = [article_ref.get("textHtml"), raw_html]
+        else:
+            html_candidates = [raw_html]
+
+        for html_block in html_candidates:
+            if not html_block or not isinstance(html_block, str):
+                continue
+            soup = BeautifulSoup(html_block, "html.parser")
+            for img in soup.find_all("img"):
+                _add(img.get("data-src") or img.get("src"))
+
+        return urls
+
+    async def get_article_comments(self, article_id: str) -> list[RawComment]:
+        """Загружает публичные комментарии статьи через Habr kek/v2 API."""
+        url = f"{self.BASE_URL}/articles/{article_id}/comments"
+        try:
+            async with httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as client:
+                resp = await client.get(url)
+                if resp.status_code != 200:
+                    return []
+                payload = resp.json()
+        except Exception:
+            logger.warning("Habr comments API failed for %s", article_id, exc_info=True)
+            return []
+
+        raw_comments = payload.get("comments")
+        if not isinstance(raw_comments, dict):
+            return []
+
+        depth_cache: dict[str, int] = {}
+
+        def _depth(cid: str) -> int:
+            if cid in depth_cache:
+                return depth_cache[cid]
+            node = raw_comments.get(cid)
+            if not isinstance(node, dict):
+                return 0
+            parent_id = node.get("parentId")
+            if not parent_id or str(parent_id) not in raw_comments:
+                depth_cache[cid] = 0
+                return 0
+            d = _depth(str(parent_id)) + 1
+            depth_cache[cid] = d
+            return d
+
+        results: list[RawComment] = []
+        for cid, node in raw_comments.items():
+            if not isinstance(node, dict):
+                continue
+            body = self.clean_html(node.get("message"))
+            if not body:
+                continue
+            parent_id = node.get("parentId")
+            author_obj = node.get("author")
+            author_label = (
+                author_obj.get("alias")
+                if isinstance(author_obj, dict) and author_obj.get("alias")
+                else None
+            )
+            score_val = node.get("score")
+            score = int(score_val) if isinstance(score_val, (int, float)) else None
+            published_at: datetime | None = None
+            raw_time = node.get("timePublished")
+            if isinstance(raw_time, str) and raw_time:
+                try:
+                    published_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                except ValueError:
+                    published_at = None
+
+            results.append(
+                RawComment(
+                    external_id=str(cid),
+                    parent_external_id=str(parent_id) if parent_id else None,
+                    reply_depth=_depth(str(cid)),
+                    author_label=author_label,
+                    body_text=body,
+                    score=score,
+                    published_at=published_at,
+                )
+            )
+        return results
