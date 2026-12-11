@@ -1,6 +1,8 @@
 import { Sparkles } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { BookmarkButton } from '../../components/BookmarkButton/BookmarkButton';
 import { MobileShell } from '../../components/MobileShell/MobileShell';
+import { ReactionBar } from '../../components/ReactionBar/ReactionBar';
 import { SourceBadge } from '../../components/SourceBadge/SourceBadge';
 import { useAppDispatch } from '../../store';
 import { showToast } from '../../store/uiSlice';
@@ -14,6 +16,8 @@ export function WelcomePage() {
     dispatch(showToast('Регистрация скоро появится'));
   };
 
+  const noop = () => {};
+
   return (
     <MobileShell>
       <main className={styles.page}>
@@ -26,29 +30,34 @@ export function WelcomePage() {
           </div>
 
           <h1 className={styles.headline}>
-            Ваши источники — в{'\u00A0'}одной ленте
+            Все ваши каналы и{'\u00A0'}блоги
+            <br />
+            в{'\u00A0'}одной ленте
           </h1>
 
           <p className={styles.subtitle}>
-            Собираем публикации из{'\u00A0'}Telegram, Habr, Reddit и{'\u00A0'}YouTube,
-            группируем дубли и{'\u00A0'}делаем короткие выжимки.
+            Telegram, Habr, Reddit и{'\u00A0'}YouTube без дубликатов и{'\u00A0'}шума.
+            ИИ объединяет похожие посты и{'\u00A0'}собирает вечерний дайджест.
           </p>
 
           <div className={styles.previewCard} aria-label="Пример карточки ленты">
-            <div>
-              <SourceBadge isCluster itemsCount={3} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 }}>
+              <SourceBadge isCluster itemsCount={4} />
+              <BookmarkButton active={false} onToggle={noop} />
             </div>
             <p className={styles.previewTitle}>
-              Вышел React 19.1 с{'\u00A0'}улучшенной диагностикой серверных
-              компонентов
+              Вышел релиз новой модели с{'\u00A0'}локальным инференсом на{'\u00A0'}ноутбуке
             </p>
             <p className={styles.previewSummary}>
-              Команда обновила стек ошибок, ускорила гидратацию и{'\u00A0'}упростила
-              отладку асинхронных переходов.
+              Собрали главное из{'\u00A0'}Telegram, Reddit и{'\u00A0'}YouTube: бенчмарки
+              и{'\u00A0'}требования к{'\u00A0'}памяти.
             </p>
-            <span className={styles.previewMeta}>
-              Habr · Telegram · Reddit · 14 мин назад
-            </span>
+            <div style={{ borderTop: '1px solid #e4e4e7', paddingTop: 12 }}>
+              <ReactionBar
+                leftSlot={<span className={styles.previewMeta}>Вчера</span>}
+                onReact={noop}
+              />
+            </div>
           </div>
         </section>
 
@@ -56,16 +65,16 @@ export function WelcomePage() {
           <button
             type="button"
             className={styles.primaryBtn}
-            onClick={() => navigate('/login')}
+            onClick={handleRegisterStub}
           >
-            Войти
+            Создать аккаунт
           </button>
           <button
             type="button"
             className={styles.secondaryBtn}
-            onClick={handleRegisterStub}
+            onClick={() => navigate('/login')}
           >
-            Создать аккаунт
+            Войти
           </button>
         </div>
       </main>
