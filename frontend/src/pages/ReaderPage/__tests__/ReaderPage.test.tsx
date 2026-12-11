@@ -125,4 +125,23 @@ describe('ReaderPage', () => {
       'https://t.me/channel/31',
     );
   });
+
+  it('shows not-found state for invalid item id without infinite skeleton', () => {
+    const store = createAppStore();
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/item/abc/source_reader']}>
+          <Routes>
+            <Route path="/item/:id/source_reader" element={<ReaderPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(screen.getByText('Материал не найден')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Вернуться в ленту' }),
+    ).toBeInTheDocument();
+  });
 });

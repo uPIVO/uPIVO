@@ -15,6 +15,7 @@ import {
 } from '../../store/feedSlice';
 import { showToast } from '../../store/uiSlice';
 import { getTargetRef, type FeedItemDetail } from '../../types/api';
+import { getSafeExternalUrl } from '../../utils/formatDomain';
 import { formatFullDate, formatRelativeTime } from '../../utils/formatTime';
 import styles from './BreakdownPage.module.scss';
 
@@ -233,26 +234,31 @@ export function BreakdownPage() {
               Источники ({sourcesCount})
             </h2>
 
-            {detail.related_items.map((sourceItem) => (
-              <div key={sourceItem.id} className={styles.sourceCard}>
-                <div className={styles.sourceInfo}>
-                  <span className={styles.sourceMeta}>
-                    {sourceItem.source.name} ·{' '}
-                    {formatRelativeTime(sourceItem.published_at)}
-                  </span>
-                  <p className={styles.sourceTitle}>{sourceItem.title}</p>
+            {detail.related_items.map((sourceItem) => {
+              const safeUrl = getSafeExternalUrl(sourceItem.original_url);
+              return (
+                <div key={sourceItem.id} className={styles.sourceCard}>
+                  <div className={styles.sourceInfo}>
+                    <span className={styles.sourceMeta}>
+                      {sourceItem.source.name} ·{' '}
+                      {formatRelativeTime(sourceItem.published_at)}
+                    </span>
+                    <p className={styles.sourceTitle}>{sourceItem.title}</p>
+                  </div>
+                  {safeUrl && (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={styles.iconBtn}
+                      aria-label={`Открыть ${sourceItem.source.name}`}
+                    >
+                      <ExternalLink size={18} strokeWidth={1.8} />
+                    </a>
+                  )}
                 </div>
-                <a
-                  href={sourceItem.original_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={styles.iconBtn}
-                  aria-label={`Открыть ${sourceItem.source.name}`}
-                >
-                  <ExternalLink size={18} strokeWidth={1.8} />
-                </a>
-              </div>
-            ))}
+              );
+            })}
           </section>
         </main>
       </MobileShell>

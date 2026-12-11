@@ -48,6 +48,39 @@ describe('BreakdownPage', () => {
           related_items: [],
           images: [],
         }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          items: [
+            {
+              id: 101,
+              user_id: 1,
+              target_type: 'feed_item',
+              target_id: 15,
+              feed_item_id: 15,
+              cluster_id: null,
+              note: null,
+              created_at: '2026-12-11T10:01:00Z',
+              card: {},
+            },
+          ],
+          total: 1,
+          limit: 100,
+          offset: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse([
+          {
+            id: 55,
+            user_id: 1,
+            kind: 'feed_item',
+            unit_id: 15,
+            reaction: 'interested',
+            created_at: '2026-12-11T10:02:00Z',
+            updated_at: null,
+          },
+        ]),
       );
 
     const store = createAppStore();
@@ -65,6 +98,12 @@ describe('BreakdownPage', () => {
 
     expect(await screen.findByText('Ключевые выводы ИИ')).toBeInTheDocument();
     expect(screen.getByText('Первый вывод')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Убрать из избранного' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      screen.getByRole('button', { name: 'Интересно' }),
+    ).toHaveAttribute('aria-pressed', 'true');
     expect(
       screen.getByRole('button', { name: 'Открыть первоисточник' }),
     ).toBeInTheDocument();

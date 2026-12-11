@@ -24,6 +24,9 @@ export function FeedCard({
   onReact,
 }: FeedCardProps) {
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) {
+      return;
+    }
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       onOpen(item.id);

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
+import { getSafeExternalUrl } from '../../utils/formatDomain';
 import styles from './TopBar.module.scss';
 
 export interface TopBarProps {
@@ -29,6 +30,7 @@ export function TopBar({
   }
 
   if (variant === 'reader') {
+    const safeUrl = getSafeExternalUrl(externalUrl);
     return (
       <header className={`${styles.topBar} ${styles.compactLeft}`}>
         <button
@@ -42,9 +44,9 @@ export function TopBar({
         <span className={styles.domain} title={title}>
           {title}
         </span>
-        {externalUrl ? (
+        {safeUrl ? (
           <a
-            href={externalUrl}
+            href={safeUrl}
             target="_blank"
             rel="noopener noreferrer"
             className={styles.iconBtn}

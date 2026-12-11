@@ -138,16 +138,47 @@ export const loadFeedPage = createAsyncThunk<
 });
 
 export const loadItemDetail = createAsyncThunk<
-  FeedItemDetail,
+  {
+    detail: FeedItemDetail;
+    bookmarkedKeys?: Record<string, boolean>;
+    reactionsByKey: Record<string, FeedbackType>;
+  },
   number,
   { state: RootState; rejectValue: string }
 >('feed/loadItemDetail', async (itemId, { getState, rejectWithValue }) => {
-  const userId = getState().auth.session?.userId;
+  const state = getState();
+  const userId = state.auth.session?.userId;
   if (!userId) {
     return rejectWithValue('Требуется авторизация');
   }
   try {
-    return await fetchFeedItemDetail(itemId, userId);
+    const detail = await fetchFeedItemDetail(itemId, userId);
+    const ref = getTargetRef(detail);
+    const shouldHydrateFavorites = !state.feed.favoritesHydrated;
+
+    const [favoritesRes, feedbacks] = await Promise.all([
+      shouldHydrateFavorites
+        ? fetchFavorites(100, 0).catch(() => null)
+        : Promise.resolve(null),
+      fetchFeedbackBatch(userId, ref.targetType, [ref.targetId]).catch(
+        () => [],
+      ),
+    ]);
+
+    let bookmarkedKeys: Record<string, boolean> | undefined;
+    if (favoritesRes) {
+      bookmarkedKeys = {};
+      for (const fav of favoritesRes.items) {
+        bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+      }
+    }
+
+    const reactionsByKey: Record<string, FeedbackType> = {};
+    for (const fb of feedbacks) {
+      reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
+    }
+
+    return { detail, bookmarkedKeys, reactionsByKey };
   } catch (err) {
     if (err instanceof ApiError) {
       if (err.status === 404) {
@@ -273,10 +304,18 @@ const feedSlice = createSlice({
         state.detailError[id] = null;
       })
       .addCase(loadItemDetail.fulfilled, (state, action) => {
-        const detail = action.payload;
+        const { detail, bookmarkedKeys, reactionsByKey } = action.payload;
         state.detailsById[detail.id] = detail;
         state.detailStatus[detail.id] = 'succeeded';
         state.detailError[detail.id] = null;
+
+        if (bookmarkedKeys) {
+          state.bookmarkedKeys = bookmarkedKeys;
+          state.favoritesHydrated = true;
+        }
+        for (const [key, reaction] of Object.entries(reactionsByKey)) {
+          state.reactionsByKey[key] = reaction;
+        }
       })
       .addCase(loadItemDetail.rejected, (state, action) => {
         const id = action.meta.arg;

@@ -1,3 +1,20 @@
+export function getSafeExternalUrl(
+  url: string | null | undefined,
+): string | null {
+  if (!url) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function formatDomain(url: string | null | undefined): string {
   if (!url) {
     return 'Первоисточник';

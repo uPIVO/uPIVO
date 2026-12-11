@@ -7,7 +7,7 @@ import { SourceBadge } from '../../components/SourceBadge/SourceBadge';
 import { TopBar } from '../../components/TopBar/TopBar';
 import { useAppDispatch, useAppSelector } from '../../store';
 import { loadItemDetail } from '../../store/feedSlice';
-import { formatDomain } from '../../utils/formatDomain';
+import { formatDomain, getSafeExternalUrl } from '../../utils/formatDomain';
 import { formatFullDate } from '../../utils/formatTime';
 import styles from './ReaderPage.module.scss';
 
@@ -35,6 +35,30 @@ export function ReaderPage() {
   const handleBack = () => {
     navigate(`/item/${itemId}`);
   };
+
+  if (!Number.isFinite(itemId) || itemId < 1) {
+    return (
+      <MobileShell>
+        <TopBar
+          variant="reader"
+          title="Первоисточник"
+          onBack={() => navigate('/feed')}
+        />
+        <main className={styles.content}>
+          <div className={styles.errorBox}>
+            <p className={styles.fallbackText}>Материал не найден</p>
+            <button
+              type="button"
+              className={styles.retryBtn}
+              onClick={() => navigate('/feed')}
+            >
+              Вернуться в ленту
+            </button>
+          </div>
+        </main>
+      </MobileShell>
+    );
+  }
 
   if (!detail && (status === 'loading' || status === 'idle')) {
     return (
@@ -82,13 +106,15 @@ export function ReaderPage() {
     Boolean,
   );
 
+  const safeExternalUrl = getSafeExternalUrl(detail.original_url);
+
   return (
     <MobileShell>
       <TopBar
         variant="reader"
         title={formatDomain(detail.original_url)}
         onBack={handleBack}
-        externalUrl={detail.original_url}
+        externalUrl={safeExternalUrl ?? undefined}
       />
 
       <article className={styles.content}>
@@ -124,15 +150,17 @@ export function ReaderPage() {
               Полный текст статьи не сохранён в{'\u00A0'}приложении. Откройте
               оригинал в{'\u00A0'}браузере.
             </p>
-            <a
-              href={detail.original_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.externalCta}
-            >
-              <ExternalLink size={18} strokeWidth={2} />
-              <span>Открыть в браузере</span>
-            </a>
+            {safeExternalUrl && (
+              <a
+                href={safeExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.externalCta}
+              >
+                <ExternalLink size={18} strokeWidth={2} />
+                <span>Открыть в браузере</span>
+              </a>
+            )}
           </div>
         )}
 

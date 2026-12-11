@@ -37,9 +37,11 @@ describe('FeedCard', () => {
 
     expect(screen.getByText('Кластер · 3 источника')).toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole('button', { name: 'Сохранить в избранное' }),
-    );
+    const bookmarkBtn = screen.getByRole('button', {
+      name: 'Сохранить в избранное',
+    });
+    bookmarkBtn.focus();
+    await user.keyboard('{Enter}');
     expect(onToggleBookmark).toHaveBeenCalledTimes(1);
     expect(onOpen).not.toHaveBeenCalled();
 
