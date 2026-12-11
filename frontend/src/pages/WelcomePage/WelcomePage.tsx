@@ -1,3 +1,4 @@
+import { Sparkles } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { MobileShell } from '../../components/MobileShell/MobileShell';
 import { SourceBadge } from '../../components/SourceBadge/SourceBadge';
@@ -19,7 +20,7 @@ export function WelcomePage() {
         <section className={styles.hero}>
           <div className={styles.brand}>
             <span className={styles.brandMark} aria-hidden="true">
-              U
+              <Sparkles size={18} strokeWidth={1.8} />
             </span>
             <span>UPIVO</span>
           </div>

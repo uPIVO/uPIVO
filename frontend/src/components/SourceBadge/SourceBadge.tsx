@@ -30,7 +30,7 @@ export function SourceBadge({
   if (isCluster) {
     return (
       <span className={`${styles.badge} ${styles.cluster}`}>
-        <Layers size={13} strokeWidth={2} aria-hidden="true" />
+        <Layers size={12} strokeWidth={1.8} aria-hidden="true" />
         <span className={styles.label}>
           {clusterPrefix} · {pluralizeSources(itemsCount)}
         </span>

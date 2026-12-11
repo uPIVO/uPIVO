@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ArrowLeft, ExternalLink } from 'lucide-react';
+import { ChevronLeft, ExternalLink } from 'lucide-react';
 import { getSafeExternalUrl } from '../../utils/formatDomain';
 import styles from './TopBar.module.scss';
 
@@ -49,13 +49,13 @@ export function TopBar({
             href={safeUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={styles.iconBtn}
+            className={styles.readerIconBtn}
             aria-label="Открыть в браузере"
           >
-            <ExternalLink size={20} strokeWidth={1.8} />
+            <ExternalLink size={16} strokeWidth={1.8} />
           </a>
         ) : (
-          <span className={styles.iconBtn} aria-hidden="true" />
+          <span className={styles.readerIconBtn} aria-hidden="true" />
         )}
       </header>
     );
@@ -71,7 +71,7 @@ export function TopBar({
             onClick={onBack}
             aria-label="Назад"
           >
-            <ArrowLeft size={20} strokeWidth={1.8} />
+            <ChevronLeft size={16} strokeWidth={1.8} />
           </button>
         )}
         {title && <h1 className={styles.titleSecondary}>{title}</h1>}

@@ -8,12 +8,13 @@
   align-items: center;
   justify-content: center;
   border-radius: $radius-md;
-  color: $color-text-muted;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  color: $color-text-primary;
   transition: background-color 0.15s ease, color 0.15s ease;
 
   &:hover {
     background-color: $color-bg-subtle;
-    color: $color-text-primary;
   }
 }
 

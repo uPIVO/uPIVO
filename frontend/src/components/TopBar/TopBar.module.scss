@@ -5,24 +5,23 @@
   top: 0;
   z-index: 20;
   height: $topbar-height;
-  padding: 0 8px 0 16px;
+  padding: 6px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background-color: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(8px);
+  background-color: $color-bg-page;
   border-bottom: 1px solid $color-border;
 }
 
 .compactLeft {
-  padding-left: 6px;
+  padding: 6px 12px;
 }
 
 .left {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 12px;
   min-width: 0;
   flex: 1;
 }
@@ -30,15 +29,18 @@
 .titleMain {
   margin: 0;
   font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
   color: $color-text-primary;
 }
 
 .titleSecondary {
   margin: 0;
   font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
+  letter-spacing: 0;
   color: $color-text-primary;
   white-space: nowrap;
   overflow: hidden;
@@ -53,6 +55,8 @@
   align-items: center;
   justify-content: center;
   border-radius: $radius-md;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
   color: $color-text-primary;
   transition: background-color 0.15s ease;
 
@@ -65,17 +69,33 @@
   }
 }
 
-.doneBtn {
-  min-height: $touch-target;
-  min-width: $touch-target;
-  padding: 0 10px;
+.readerIconBtn {
+  width: $touch-target;
+  height: $touch-target;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
+  border-radius: $radius-sm;
+  color: $color-text-primary;
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+  }
+}
+
+.doneBtn {
+  height: $touch-target;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 600;
   color: $color-text-primary;
-  border-radius: $radius-md;
+  border-radius: $radius-sm;
   flex-shrink: 0;
 
   &:hover {
@@ -86,10 +106,17 @@
 .domain {
   flex: 1;
   min-width: 0;
-  text-align: center;
-  font-size: 13px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: $radius-sm;
+  background-color: $color-bg-subtle;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 16px;
   font-weight: 500;
-  color: $color-text-muted;
+  color: $color-text-secondary;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -98,6 +125,6 @@
 .actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex-shrink: 0;
 }

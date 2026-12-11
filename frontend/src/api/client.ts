@@ -1,12 +1,14 @@
 export class ApiError extends Error {
   status: number;
   detail: string;
+  rawDetail?: unknown;
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, rawDetail?: unknown) {
     super(detail);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail;
+    this.rawDetail = rawDetail;
   }
 }
 
@@ -31,22 +33,25 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-async function extractErrorDetail(response: Response): Promise<string> {
+async function extractErrorDetail(
+  response: Response,
+): Promise<{ detail: string; rawDetail?: unknown }> {
   try {
     const data = (await response.json()) as { detail?: unknown };
     if (typeof data.detail === 'string' && data.detail.trim()) {
-      return data.detail;
+      return { detail: data.detail, rawDetail: data.detail };
     }
     if (Array.isArray(data.detail) && data.detail.length > 0) {
       const first = data.detail[0] as { msg?: string };
       if (first?.msg) {
-        return first.msg;
+        return { detail: first.msg, rawDetail: data.detail };
       }
+      return { detail: `Ошибка запроса (${response.status})`, rawDetail: data.detail };
     }
   } catch {
     // Ignore JSON parse errors on non-JSON error responses
   }
-  return `Ошибка запроса (${response.status})`;
+  return { detail: `Ошибка запроса (${response.status})` };
 }
 
 export async function apiRequest<T>(
@@ -87,8 +92,8 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    const detail = await extractErrorDetail(response);
-    throw new ApiError(response.status, detail);
+    const { detail, rawDetail } = await extractErrorDetail(response);
+    throw new ApiError(response.status, detail, rawDetail);
   }
 
   if (response.status === 204) {

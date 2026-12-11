@@ -4,6 +4,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-height: $touch-target;
   gap: 8px;
 }
 
@@ -12,8 +13,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  color: $color-text-muted;
-  font-size: 13px;
+  color: $color-text-secondary;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .actions {
@@ -30,7 +32,9 @@
   align-items: center;
   justify-content: center;
   border-radius: $radius-md;
-  color: $color-text-muted;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  color: $color-text-secondary;
   transition: background-color 0.15s ease, color 0.15s ease;
 
   &:hover {

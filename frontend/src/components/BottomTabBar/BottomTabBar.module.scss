@@ -4,27 +4,28 @@
   position: sticky;
   bottom: 0;
   z-index: 20;
-  height: $tabbar-height;
-  padding: 4px 8px env(safe-area-inset-bottom, 0px);
+  padding: 8px 12px calc(6px + env(safe-area-inset-bottom, 0px));
   background-color: $color-bg-page;
   border-top: 1px solid $color-border;
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  display: flex;
   align-items: center;
+  gap: 4px;
 }
 
 .tab {
-  min-height: $touch-target;
+  flex: 1;
+  height: 48px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  color: $color-text-muted;
-  font-size: 11px;
+  gap: 4px;
+  color: $color-text-secondary;
+  font-size: 12px;
+  line-height: 16px;
   font-weight: 500;
-  border-radius: $radius-md;
-  transition: color 0.15s ease;
+  border-radius: $radius-sm;
+  transition: color 0.15s ease, background-color 0.15s ease;
 
   &:hover {
     color: $color-text-primary;
@@ -32,6 +33,7 @@
 }
 
 .active {
+  background-color: $color-bg-subtle;
   color: $color-text-primary;
   font-weight: 600;
 }

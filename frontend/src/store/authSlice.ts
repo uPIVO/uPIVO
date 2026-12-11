@@ -1,7 +1,11 @@
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
 import { login as loginRequest } from '../api/authApi';
-import { ApiError } from '../api/client';
 import type { LoginRequest, UserSession } from '../types/api';
+import {
+  mapLoginError,
+  type LoginErrorPayload,
+  type LoginField,
+} from '../utils/authErrors';
 
 export const SESSION_STORAGE_KEY = 'upivo_session';
 
@@ -50,6 +54,7 @@ export interface AuthState {
   session: UserSession | null;
   status: 'idle' | 'loading' | 'error';
   error: string | null;
+  errorField: LoginField | null;
   sessionNotice: string | null;
 }
 
@@ -57,13 +62,14 @@ const initialState: AuthState = {
   session: loadStoredSession(),
   status: 'idle',
   error: null,
+  errorField: null,
   sessionNotice: null,
 };
 
 export const loginThunk = createAsyncThunk<
   UserSession,
   LoginRequest,
-  { rejectValue: string }
+  { rejectValue: LoginErrorPayload }
 >('auth/login', async (credentials, { rejectWithValue }) => {
   try {
     const response = await loginRequest(credentials);
@@ -75,13 +81,7 @@ export const loginThunk = createAsyncThunk<
     saveStoredSession(session);
     return session;
   } catch (err) {
-    if (err instanceof ApiError) {
-      if (err.status === 401) {
-        return rejectWithValue('Неверная почта или пароль');
-      }
-      return rejectWithValue(err.detail);
-    }
-    return rejectWithValue('Не удалось войти. Попробуйте ещё раз.');
+    return rejectWithValue(mapLoginError(err));
   }
 });
 
@@ -94,6 +94,7 @@ const authSlice = createSlice({
       state.session = null;
       state.status = 'idle';
       state.error = null;
+      state.errorField = null;
       state.sessionNotice = 'Сессия истекла, войдите снова';
     },
     logout(state) {
@@ -101,10 +102,12 @@ const authSlice = createSlice({
       state.session = null;
       state.status = 'idle';
       state.error = null;
+      state.errorField = null;
       state.sessionNotice = null;
     },
     clearAuthError(state) {
       state.error = null;
+      state.errorField = null;
     },
     clearSessionNotice(state) {
       state.sessionNotice = null;
@@ -115,18 +118,21 @@ const authSlice = createSlice({
       .addCase(loginThunk.pending, (state) => {
         state.status = 'loading';
         state.error = null;
+        state.errorField = null;
         state.sessionNotice = null;
       })
       .addCase(loginThunk.fulfilled, (state, action) => {
         state.status = 'idle';
         state.session = action.payload;
         state.error = null;
+        state.errorField = null;
         state.sessionNotice = null;
       })
       .addCase(loginThunk.rejected, (state, action) => {
         state.status = 'error';
         state.error =
-          action.payload ?? 'Не удалось войти. Попробуйте ещё раз.';
+          action.payload?.message ?? 'Не удалось войти. Попробуйте ещё раз.';
+        state.errorField = action.payload?.field ?? null;
       });
   },
 });

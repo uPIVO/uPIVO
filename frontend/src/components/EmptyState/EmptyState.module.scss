@@ -1,20 +1,32 @@
 @use '../../styles/tokens' as *;
 
 .card {
-  background-color: $color-bg-subtle;
+  background-color: $color-bg-surface;
   border: 1px solid $color-border;
   border-radius: $radius-card;
-  padding: 20px 16px;
+  padding: 24px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+}
+
+.iconBox {
+  width: $touch-target;
+  height: $touch-target;
+  border-radius: 10px;
+  background-color: $color-bg-subtle;
+  color: $color-text-secondary;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .title {
   margin: 0;
   font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
   color: $color-text-primary;
 }
@@ -22,20 +34,22 @@
 .description {
   margin: 0;
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 20px;
+  font-weight: 400;
   color: $color-text-secondary;
   max-width: 280px;
 }
 
 .action {
-  margin-top: 8px;
-  min-height: $button-height;
-  padding: 0 20px;
+  width: 100%;
+  height: $button-height;
+  padding: 12px 24px;
   border-radius: $radius-button;
-  background-color: $color-bg-surface;
-  border: 1px solid $color-border-strong;
-  color: $color-text-primary;
+  background-color: $color-primary;
+  border: none;
+  color: $color-text-inverse;
   font-size: 14px;
+  line-height: 20px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -44,6 +58,6 @@
   transition: background-color 0.15s ease;
 
   &:hover {
-    background-color: $color-bg-muted;
+    background-color: $color-primary-hover;
   }
 }

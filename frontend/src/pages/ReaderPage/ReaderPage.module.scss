@@ -2,18 +2,18 @@
 
 .content {
   flex: 1;
-  padding: 16px 16px 36px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .title {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.28;
-  letter-spacing: -0.02em;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: 0;
   color: $color-text-primary;
   word-break: break-word;
 }
@@ -77,11 +77,13 @@
 
 .externalCta {
   width: 100%;
-  min-height: $button-height;
+  height: $button-height;
+  padding: 12px 24px;
   border-radius: $radius-button;
   background-color: $color-primary;
   color: $color-text-inverse;
-  font-size: 15px;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;

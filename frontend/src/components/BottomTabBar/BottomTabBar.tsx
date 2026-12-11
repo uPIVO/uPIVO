@@ -17,7 +17,7 @@ export function BottomTabBar() {
         className={`${styles.tab} ${styles.active}`}
         aria-current="page"
       >
-        <Newspaper size={20} strokeWidth={2} />
+        <Newspaper size={18} strokeWidth={1.8} />
         <span>Лента</span>
       </button>
 
@@ -26,7 +26,7 @@ export function BottomTabBar() {
         className={styles.tab}
         onClick={() => handleStubClick('Дайджест')}
       >
-        <Sparkles size={20} strokeWidth={1.8} />
+        <Sparkles size={18} strokeWidth={1.8} />
         <span>Дайджест</span>
       </button>
 
@@ -35,7 +35,7 @@ export function BottomTabBar() {
         className={styles.tab}
         onClick={() => handleStubClick('Избранное')}
       >
-        <Bookmark size={20} strokeWidth={1.8} />
+        <Bookmark size={18} strokeWidth={1.8} />
         <span>Избранное</span>
       </button>
 
@@ -44,7 +44,7 @@ export function BottomTabBar() {
         className={styles.tab}
         onClick={() => handleStubClick('Ещё')}
       >
-        <MoreHorizontal size={20} strokeWidth={1.8} />
+        <MoreHorizontal size={18} strokeWidth={1.8} />
         <span>Ещё</span>
       </button>
     </nav>
