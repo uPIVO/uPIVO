@@ -21,7 +21,9 @@ export function formatDomain(url: string | null | undefined): string {
   }
   try {
     const parsed = new URL(url);
-    return parsed.hostname.replace(/^www\./, '');
+    const hostname = parsed.hostname.replace(/^www\./, '');
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${hostname}${pathname}`;
   } catch {
     return url;
   }

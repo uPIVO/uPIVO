@@ -310,15 +310,7 @@ export function BreakdownPage() {
         <div className={styles.actionBar}>
           <ReactionBar
             leftSlot={
-              <div className={styles.bookmarkInline}>
-                <BookmarkButton
-                  active={bookmarked}
-                  onToggle={onToggleBookmark}
-                />
-                <span className={styles.bookmarkLabel}>
-                  {bookmarked ? 'Сохранено' : 'Сохранить'}
-                </span>
-              </div>
+              <BookmarkButton active={bookmarked} onToggle={onToggleBookmark} />
             }
             reaction={reaction}
             onReact={onReact}

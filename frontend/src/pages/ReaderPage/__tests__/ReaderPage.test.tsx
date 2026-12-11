@@ -63,7 +63,9 @@ describe('ReaderPage', () => {
       </Provider>,
     );
 
-    expect(await screen.findByText('habr.com')).toBeInTheDocument();
+    expect(
+      await screen.findByText('habr.com/ru/articles/30'),
+    ).toBeInTheDocument();
     expect(screen.getByText('Первый абзац текста.')).toBeInTheDocument();
     expect(screen.getByText('Второй абзац текста.')).toBeInTheDocument();
     expect(
