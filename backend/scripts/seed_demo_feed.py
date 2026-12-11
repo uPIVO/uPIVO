@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import FeedItem, Source, SourceType, User, UserSource
+from app.models.enums import ProcessingStatus
 from app.services.auth import DuplicateEmailError, register_user
 
 DEMO_EMAIL = "demo@upivo.ru"
@@ -81,16 +82,23 @@ def main() -> None:
                 if row.get("published_at")
                 else datetime.now(UTC)
             )
+            body_text = row.get("body_text") or ""
+            summary = row.get("summary")
+            if not summary and body_text:
+                clean = " ".join(body_text.split())
+                summary = (clean[:220].rstrip() + "…") if len(clean) > 220 else clean
+
             db.add(
                 FeedItem(
                     source_id=source.id,
                     external_id=row["external_id"],
                     title=row["title"],
-                    summary=row.get("summary"),
-                    body_text=row.get("body_text"),
+                    summary=summary,
+                    body_text=body_text or None,
                     original_url=row["original_url"],
                     author=row.get("author"),
                     published_at=published_at,
+                    processing_status=ProcessingStatus.PROCESSED,
                     raw_payload={},
                 )
             )
