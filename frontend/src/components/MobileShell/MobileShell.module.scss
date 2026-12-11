@@ -1,0 +1,16 @@
+@use '../../styles/tokens' as *;
+
+.shell {
+  width: 100%;
+  max-width: $mobile-width;
+  min-height: 100dvh;
+  background-color: $color-bg-page;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow-x: clip;
+
+  @media (min-width: 440px) {
+    box-shadow: $shadow-shell;
+  }
+}

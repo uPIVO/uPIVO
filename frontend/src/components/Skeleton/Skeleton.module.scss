@@ -1,0 +1,63 @@
+@use '../../styles/tokens' as *;
+
+@keyframes shimmer {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+.card {
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.line {
+  height: 14px;
+  border-radius: 6px;
+  background-color: $color-bg-subtle;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+.badge {
+  width: 110px;
+  height: 24px;
+  border-radius: $radius-pill;
+}
+
+.title {
+  width: 92%;
+  height: 18px;
+}
+
+.titleShort {
+  width: 68%;
+  height: 18px;
+}
+
+.body {
+  width: 100%;
+  height: 14px;
+}
+
+.bodyShort {
+  width: 78%;
+  height: 14px;
+}
+
+.detailWrap {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}

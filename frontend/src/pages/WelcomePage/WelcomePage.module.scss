@@ -1,0 +1,129 @@
+@use '../../styles/tokens' as *;
+
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 32px 20px 28px;
+  gap: 24px;
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: $color-text-primary;
+}
+
+.brandMark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.headline {
+  margin: 8px 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  color: $color-text-primary;
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: $color-text-secondary;
+}
+
+.previewCard {
+  margin-top: 12px;
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.previewTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: $color-text-primary;
+}
+
+.previewSummary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: $color-text-secondary;
+}
+
+.previewMeta {
+  font-size: 12px;
+  color: $color-text-muted;
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.primaryBtn {
+  width: 100%;
+  min-height: 50px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background-color: $color-primary-hover;
+  }
+}
+
+.secondaryBtn {
+  width: 100%;
+  min-height: 50px;
+  border-radius: $radius-button;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border-strong;
+  color: $color-text-primary;
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+  }
+}

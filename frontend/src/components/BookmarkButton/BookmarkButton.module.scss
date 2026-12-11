@@ -1,0 +1,22 @@
+@use '../../styles/tokens' as *;
+
+.btn {
+  width: $touch-target;
+  height: $touch-target;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: $radius-md;
+  color: $color-text-muted;
+  transition: background-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+    color: $color-text-primary;
+  }
+}
+
+.active {
+  color: $color-text-primary;
+}

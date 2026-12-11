@@ -1,0 +1,37 @@
+@use '../../styles/tokens' as *;
+
+.tabBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  height: $tabbar-height;
+  padding: 4px 8px env(safe-area-inset-bottom, 0px);
+  background-color: $color-bg-page;
+  border-top: 1px solid $color-border;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+}
+
+.tab {
+  min-height: $touch-target;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: $color-text-muted;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: $radius-md;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: $color-text-primary;
+  }
+}
+
+.active {
+  color: $color-text-primary;
+  font-weight: 600;
+}

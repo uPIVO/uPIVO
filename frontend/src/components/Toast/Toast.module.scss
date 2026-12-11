@@ -1,0 +1,28 @@
+@use '../../styles/tokens' as *;
+
+.toastWrap {
+  position: fixed;
+  left: 50%;
+  bottom: 80px;
+  transform: translateX(-50%);
+  width: calc(100% - 32px);
+  max-width: 358px;
+  z-index: 100;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+}
+
+.toast {
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 12px 16px;
+  border-radius: $radius-button;
+  box-shadow: $shadow-toast;
+  text-align: center;
+  max-width: 100%;
+  word-break: break-word;
+}

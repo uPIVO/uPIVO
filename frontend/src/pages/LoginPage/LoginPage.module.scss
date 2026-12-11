@@ -1,0 +1,186 @@
+@use '../../styles/tokens' as *;
+
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  gap: 20px;
+}
+
+.heading {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: $color-text-primary;
+}
+
+.notice {
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border-strong;
+  border-radius: $radius-md;
+  padding: 12px 14px;
+  font-size: 14px;
+  color: $color-text-primary;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-size: 14px;
+  font-weight: 500;
+  color: $color-text-primary;
+}
+
+.inputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input {
+  width: 100%;
+  min-height: $button-height;
+  padding: 0 14px;
+  border-radius: $radius-button;
+  border: 1px solid $color-border-strong;
+  background-color: $color-bg-surface;
+  font-size: 15px;
+  color: $color-text-primary;
+  transition: border-color 0.15s ease;
+
+  &::placeholder {
+    color: $color-text-muted;
+  }
+
+  &:focus {
+    outline: none;
+    border-color: $color-primary;
+  }
+}
+
+.inputWithIcon {
+  padding-right: 48px;
+}
+
+.inputError {
+  border-color: $color-destructive;
+}
+
+.eyeBtn {
+  position: absolute;
+  right: 2px;
+  width: $touch-target;
+  height: $touch-target;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: $color-text-muted;
+  border-radius: $radius-md;
+
+  &:hover {
+    color: $color-text-primary;
+  }
+}
+
+.forgotRow {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -6px;
+}
+
+.forgotBtn {
+  min-height: $touch-target;
+  padding: 0 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: $color-text-secondary;
+
+  &:hover {
+    color: $color-text-primary;
+  }
+}
+
+.errorBox {
+  background-color: $color-destructive-bg;
+  border: 1px solid $color-destructive-border;
+  border-radius: $radius-md;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: $color-destructive;
+}
+
+.submitBtn {
+  width: 100%;
+  min-height: 50px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background-color: $color-primary-hover;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: $color-text-muted;
+  font-size: 13px;
+
+  &::before,
+  &::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background-color: $color-border;
+  }
+}
+
+.oauthRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.oauthBtn {
+  min-height: $button-height;
+  border-radius: $radius-button;
+  border: 1px solid $color-border-strong;
+  background-color: $color-bg-surface;
+  font-size: 14px;
+  font-weight: 600;
+  color: $color-text-primary;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+  }
+}
