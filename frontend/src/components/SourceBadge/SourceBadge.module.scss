@@ -1,0 +1,30 @@
+@use '../../styles/tokens' as *;
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: $radius-sm;
+  border: 1px solid $color-border;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  max-width: 100%;
+  background-color: $color-bg-subtle;
+  color: $color-text-secondary;
+}
+
+.cluster {
+  background-color: $color-cluster-bg;
+  border: 1px solid $color-border;
+  font-weight: 400;
+  color: $color-cluster-text;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

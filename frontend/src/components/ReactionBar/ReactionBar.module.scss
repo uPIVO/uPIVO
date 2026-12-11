@@ -1,0 +1,64 @@
+@use '../../styles/tokens' as *;
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: $touch-target;
+  gap: 8px;
+}
+
+.left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: $color-text-secondary;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.reactionBtn {
+  width: $touch-target;
+  height: $touch-target;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: $radius-md;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  color: $color-text-secondary;
+  transition: background-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+    color: $color-text-primary;
+  }
+}
+
+.positiveActive {
+  background-color: $color-positive-bg;
+  color: $color-positive;
+
+  &:hover {
+    background-color: $color-positive-bg;
+    color: $color-positive;
+  }
+}
+
+.negativeActive {
+  background-color: $color-destructive-bg;
+  color: $color-destructive;
+
+  &:hover {
+    background-color: $color-destructive-bg;
+    color: $color-destructive;
+  }
+}

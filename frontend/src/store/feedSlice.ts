@@ -1,0 +1,361 @@
+import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import { ApiError } from '../api/client';
+import {
+  addFavorite,
+  fetchFavorites,
+  removeFavoriteByTarget,
+} from '../api/favoritesApi';
+import { fetchFeed, fetchFeedItemDetail } from '../api/feedApi';
+import {
+  deleteFeedback,
+  fetchFeedbackBatch,
+  putFeedback,
+} from '../api/feedbackApi';
+import {
+  getTargetRef,
+  type FeedItemDetail,
+  type FeedItemListItem,
+  type FeedbackType,
+  type TargetType,
+} from '../types/api';
+import { logout, sessionExpired } from './authSlice';
+import { showToast } from './uiSlice';
+import type { RootState } from './index';
+
+export interface FeedState {
+  items: FeedItemListItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  status: 'idle' | 'loading' | 'loadingMore' | 'succeeded' | 'failed';
+  error: string | null;
+  scrollY: number;
+  detailsById: Record<number, FeedItemDetail>;
+  detailStatus: Record<number, 'idle' | 'loading' | 'succeeded' | 'failed'>;
+  detailError: Record<number, string | null>;
+  bookmarkedKeys: Record<string, boolean>;
+  favoritesHydrated: boolean;
+  reactionsByKey: Record<string, FeedbackType | undefined>;
+  pendingPreviousReactions: Record<string, FeedbackType | undefined>;
+}
+
+const initialState: FeedState = {
+  items: [],
+  total: 0,
+  limit: 20,
+  offset: 0,
+  hasMore: true,
+  status: 'idle',
+  error: null,
+  scrollY: 0,
+  detailsById: {},
+  detailStatus: {},
+  detailError: {},
+  bookmarkedKeys: {},
+  favoritesHydrated: false,
+  reactionsByKey: {},
+  pendingPreviousReactions: {},
+};
+
+function makeKey(targetType: TargetType, targetId: number): string {
+  return `${targetType}:${targetId}`;
+}
+
+export const loadFeedPage = createAsyncThunk<
+  {
+    items: FeedItemListItem[];
+    total: number;
+    offset: number;
+    reset: boolean;
+    bookmarkedKeys?: Record<string, boolean>;
+    reactionsByKey: Record<string, FeedbackType>;
+  },
+  { reset?: boolean } | undefined,
+  { state: RootState; rejectValue: string }
+>('feed/loadPage', async (arg, { getState, rejectWithValue }) => {
+  const reset = arg?.reset ?? false;
+  const state = getState();
+  const userId = state.auth.session?.userId;
+  if (!userId) {
+    return rejectWithValue('Требуется авторизация');
+  }
+
+  const limit = state.feed.limit;
+  const offset = reset ? 0 : state.feed.offset;
+
+  try {
+    const response = await fetchFeed({ userId, limit, offset });
+
+    const feedItemIds: number[] = [];
+    const clusterIds: number[] = [];
+    for (const item of response.items) {
+      const ref = getTargetRef(item);
+      if (ref.targetType === 'cluster') {
+        clusterIds.push(ref.targetId);
+      } else {
+        feedItemIds.push(ref.targetId);
+      }
+    }
+
+    const shouldHydrateFavorites = reset || !state.feed.favoritesHydrated;
+
+    const [favoritesRes, itemFeedbacks, clusterFeedbacks] = await Promise.all([
+      shouldHydrateFavorites
+        ? fetchFavorites(100, 0).catch(() => null)
+        : Promise.resolve(null),
+      fetchFeedbackBatch(userId, 'feed_item', feedItemIds).catch(() => []),
+      fetchFeedbackBatch(userId, 'cluster', clusterIds).catch(() => []),
+    ]);
+
+    let bookmarkedKeys: Record<string, boolean> | undefined;
+    if (favoritesRes) {
+      bookmarkedKeys = {};
+      for (const fav of favoritesRes.items) {
+        bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+      }
+    }
+
+    const reactionsByKey: Record<string, FeedbackType> = {};
+    for (const fb of [...itemFeedbacks, ...clusterFeedbacks]) {
+      reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
+    }
+
+    return {
+      items: response.items,
+      total: response.total,
+      offset: offset + response.items.length,
+      reset,
+      bookmarkedKeys,
+      reactionsByKey,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return rejectWithValue(err.detail);
+    }
+    return rejectWithValue('Не удалось загрузить ленту');
+  }
+});
+
+export const loadItemDetail = createAsyncThunk<
+  {
+    detail: FeedItemDetail;
+    bookmarkedKeys?: Record<string, boolean>;
+    reactionsByKey: Record<string, FeedbackType>;
+  },
+  number,
+  { state: RootState; rejectValue: string }
+>('feed/loadItemDetail', async (itemId, { getState, rejectWithValue }) => {
+  const state = getState();
+  const userId = state.auth.session?.userId;
+  if (!userId) {
+    return rejectWithValue('Требуется авторизация');
+  }
+  try {
+    const detail = await fetchFeedItemDetail(itemId, userId);
+    const ref = getTargetRef(detail);
+    const shouldHydrateFavorites = !state.feed.favoritesHydrated;
+
+    const [favoritesRes, feedbacks] = await Promise.all([
+      shouldHydrateFavorites
+        ? fetchFavorites(100, 0).catch(() => null)
+        : Promise.resolve(null),
+      fetchFeedbackBatch(userId, ref.targetType, [ref.targetId]).catch(
+        () => [],
+      ),
+    ]);
+
+    let bookmarkedKeys: Record<string, boolean> | undefined;
+    if (favoritesRes) {
+      bookmarkedKeys = {};
+      for (const fav of favoritesRes.items) {
+        bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+      }
+    }
+
+    const reactionsByKey: Record<string, FeedbackType> = {};
+    for (const fb of feedbacks) {
+      reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
+    }
+
+    return { detail, bookmarkedKeys, reactionsByKey };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 404) {
+        return rejectWithValue('Материал не найден');
+      }
+      return rejectWithValue(err.detail);
+    }
+    return rejectWithValue('Не удалось загрузить разбор');
+  }
+});
+
+export const toggleBookmark = createAsyncThunk<
+  { key: string; nextValue: boolean },
+  { targetType: TargetType; targetId: number },
+  { state: RootState; rejectValue: { key: string; previousValue: boolean } }
+>(
+  'feed/toggleBookmark',
+  async ({ targetType, targetId }, { getState, dispatch, rejectWithValue }) => {
+    const key = makeKey(targetType, targetId);
+    // Note: pending reducer has already flipped the optimistic value
+    const nextValue = Boolean(getState().feed.bookmarkedKeys[key]);
+    const previousValue = !nextValue;
+
+    try {
+      if (nextValue) {
+        await addFavorite({ target_type: targetType, target_id: targetId });
+      } else {
+        await removeFavoriteByTarget(targetType, targetId);
+      }
+      return { key, nextValue };
+    } catch {
+      dispatch(showToast('Не удалось обновить избранное'));
+      return rejectWithValue({ key, previousValue });
+    }
+  },
+);
+
+export const toggleReaction = createAsyncThunk<
+  { key: string; nextReaction: FeedbackType | undefined },
+  { targetType: TargetType; targetId: number; reaction: FeedbackType },
+  {
+    state: RootState;
+    rejectValue: { key: string; previousReaction: FeedbackType | undefined };
+  }
+>(
+  'feed/toggleReaction',
+  async (
+    { targetType, targetId },
+    { getState, dispatch, rejectWithValue },
+  ) => {
+    const state = getState();
+    const userId = state.auth.session?.userId;
+    const key = makeKey(targetType, targetId);
+    // pending reducer already applied the optimistic state; previous is tracked in state
+    const nextReaction = state.feed.reactionsByKey[key];
+    const previousReaction = state.feed.pendingPreviousReactions[key];
+
+    if (!userId) {
+      return rejectWithValue({ key, previousReaction });
+    }
+
+    try {
+      if (nextReaction === undefined) {
+        await deleteFeedback(userId, targetType, targetId);
+      } else {
+        await putFeedback(userId, targetType, targetId, nextReaction);
+      }
+      return { key, nextReaction };
+    } catch {
+      dispatch(showToast('Не удалось сохранить реакцию'));
+      return rejectWithValue({ key, previousReaction });
+    }
+  },
+);
+
+const feedSlice = createSlice({
+  name: 'feed',
+  initialState,
+  reducers: {
+    setScrollY(state, action: PayloadAction<number>) {
+      state.scrollY = action.payload;
+    },
+  },
+  extraReducers: (builder) => {
+    builder
+      .addCase(loadFeedPage.pending, (state, action) => {
+        const reset = action.meta.arg?.reset ?? false;
+        state.status =
+          reset || state.items.length === 0 ? 'loading' : 'loadingMore';
+        state.error = null;
+      })
+      .addCase(loadFeedPage.fulfilled, (state, action) => {
+        const { items, total, offset, reset, bookmarkedKeys, reactionsByKey } =
+          action.payload;
+        if (reset) {
+          state.items = items;
+        } else {
+          const existingIds = new Set(state.items.map((item) => item.id));
+          const uniqueNew = items.filter((item) => !existingIds.has(item.id));
+          state.items.push(...uniqueNew);
+        }
+        state.total = total;
+        state.offset = offset;
+        state.hasMore = state.items.length < total && items.length > 0;
+        state.status = 'succeeded';
+        state.error = null;
+
+        if (bookmarkedKeys) {
+          state.bookmarkedKeys = bookmarkedKeys;
+          state.favoritesHydrated = true;
+        }
+        for (const [key, reaction] of Object.entries(reactionsByKey)) {
+          state.reactionsByKey[key] = reaction;
+        }
+      })
+      .addCase(loadFeedPage.rejected, (state, action) => {
+        state.status = 'failed';
+        state.error = action.payload ?? 'Не удалось загрузить ленту';
+      })
+      .addCase(loadItemDetail.pending, (state, action) => {
+        const id = action.meta.arg;
+        state.detailStatus[id] = 'loading';
+        state.detailError[id] = null;
+      })
+      .addCase(loadItemDetail.fulfilled, (state, action) => {
+        const { detail, bookmarkedKeys, reactionsByKey } = action.payload;
+        state.detailsById[detail.id] = detail;
+        state.detailStatus[detail.id] = 'succeeded';
+        state.detailError[detail.id] = null;
+
+        if (bookmarkedKeys) {
+          state.bookmarkedKeys = bookmarkedKeys;
+          state.favoritesHydrated = true;
+        }
+        for (const [key, reaction] of Object.entries(reactionsByKey)) {
+          state.reactionsByKey[key] = reaction;
+        }
+      })
+      .addCase(loadItemDetail.rejected, (state, action) => {
+        const id = action.meta.arg;
+        state.detailStatus[id] = 'failed';
+        state.detailError[id] = action.payload ?? 'Не удалось загрузить разбор';
+      })
+      .addCase(toggleBookmark.pending, (state, action) => {
+        const key = makeKey(
+          action.meta.arg.targetType,
+          action.meta.arg.targetId,
+        );
+        state.bookmarkedKeys[key] = !state.bookmarkedKeys[key];
+      })
+      .addCase(toggleBookmark.rejected, (state, action) => {
+        if (action.payload) {
+          state.bookmarkedKeys[action.payload.key] =
+            action.payload.previousValue;
+        }
+      })
+      .addCase(toggleReaction.pending, (state, action) => {
+        const { targetType, targetId, reaction } = action.meta.arg;
+        const key = makeKey(targetType, targetId);
+        const current = state.reactionsByKey[key];
+        state.pendingPreviousReactions[key] = current;
+        state.reactionsByKey[key] = current === reaction ? undefined : reaction;
+      })
+      .addCase(toggleReaction.fulfilled, (state, action) => {
+        delete state.pendingPreviousReactions[action.payload.key];
+      })
+      .addCase(toggleReaction.rejected, (state, action) => {
+        if (action.payload) {
+          state.reactionsByKey[action.payload.key] =
+            action.payload.previousReaction;
+          delete state.pendingPreviousReactions[action.payload.key];
+        }
+      })
+      .addCase(sessionExpired, () => initialState)
+      .addCase(logout, () => initialState);
+  },
+});
+
+export const { setScrollY } = feedSlice.actions;
+export default feedSlice.reducer;

@@ -85,10 +85,11 @@ and strict scope keep the codebase maintainable and defensible.
 - **Backend**: Python 3.12, `uv`, FastAPI, PostgreSQL, SQLAlchemy 2, Alembic, Redis,
   Celery / Celery Beat, Docker Compose. Python commands run from `backend/`; Compose
   commands run from the repository root.
-- **Frontend**: Next.js + TypeScript in `frontend/`. The frontend MUST interact with data
-  strictly through the FastAPI backend REST API (no direct database access). Detailed UI,
-  styling, and component library conventions are deferred until established in the frontend
-  module and will be added via a MINOR constitution amendment.
+- **Frontend**: React + TypeScript + Redux Toolkit + SCSS (Node.js / Vite) in `frontend/`.
+  The frontend MUST interact with data strictly through the FastAPI backend REST API (no
+  direct database access). Visual tokens and mobile ergonomics (`390px` viewport, `Inter`
+  typography, `shadcn/ui` Zinc Light palette) follow the project Figma prototype and
+  `docs/DESIGN.md`.
 - **Module Placement**: Follow the documented module boundaries in `docs/ARCHITECTURE.md`
   (`api`, `auth`, `core`, `db`, `models`, `schemas`, `services`, `connectors`, `processing`,
   `clustering`, `pipeline`, `ai`, `workers`). Component documentation belongs in `docs/`,
@@ -125,4 +126,4 @@ and strict scope keep the codebase maintainable and defensible.
 - Every implementation plan and PR review MUST verify compliance with these principles;
   any intentional exception MUST be documented with explicit justification in the plan or PR.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-02
+**Version**: 1.1.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-11

@@ -1,0 +1,220 @@
+@use '../../styles/tokens' as *;
+
+.content {
+  flex: 1;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 24px;
+  gap: 8px;
+}
+
+.metaText {
+  font-size: 12px;
+  line-height: 16px;
+  color: $color-text-secondary;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: 0;
+  color: $color-text-primary;
+  word-break: break-word;
+}
+
+.summaryCard {
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summaryHeading {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: $color-text-primary;
+}
+
+.bulletList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: $color-text-primary;
+}
+
+.summaryText {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: $color-text-primary;
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  padding: 5px 10px;
+  border-radius: $radius-pill;
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  font-size: 12px;
+  font-weight: 500;
+  color: $color-text-secondary;
+}
+
+.actionBar {
+  padding: 0;
+}
+
+.bookmarkInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bookmarkLabel {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: $color-text-secondary;
+}
+
+.primaryCta {
+  width: 100%;
+  height: $button-height;
+  padding: 12px 24px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background-color: $color-primary-hover;
+  }
+}
+
+.sourcesSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sourcesHeading {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: $color-text-primary;
+}
+
+.sourceCard {
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 12px 12px 12px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  background-color: $color-bg-surface;
+}
+
+.sourceInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sourceMeta {
+  font-size: 12px;
+  font-weight: 600;
+  color: $color-text-muted;
+}
+
+.sourceTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: $color-text-primary;
+  word-break: break-word;
+}
+
+.iconBtn {
+  width: $touch-target;
+  height: $touch-target;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: $radius-md;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  color: $color-text-primary;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+  }
+}
+
+.errorBox {
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 20px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.errorText {
+  margin: 0;
+  font-size: 14px;
+  color: $color-text-secondary;
+}
+
+.retryBtn {
+  min-height: $button-height;
+  padding: 0 20px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 14px;
+  font-weight: 600;
+}

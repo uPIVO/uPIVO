@@ -1,0 +1,30 @@
+@use '../../styles/tokens' as *;
+
+.btn {
+  width: $touch-target;
+  height: $touch-target;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: $radius-md;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  color: $color-text-primary;
+  transition: background-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+  }
+}
+
+.active {
+  background-color: $color-primary;
+  border-color: $color-primary;
+  color: $color-text-inverse;
+
+  &:hover {
+    background-color: $color-primary-hover;
+    border-color: $color-primary-hover;
+  }
+}

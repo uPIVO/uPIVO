@@ -1,0 +1,114 @@
+@use '../../styles/tokens' as *;
+
+.content {
+  flex: 1;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: 0;
+  color: $color-text-primary;
+  word-break: break-word;
+}
+
+.meta {
+  font-size: 13px;
+  color: $color-text-muted;
+}
+
+.divider {
+  height: 1px;
+  background-color: $color-border;
+  border: none;
+  margin: 2px 0;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.paragraph {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.65;
+  color: $color-text-primary;
+  word-break: break-word;
+}
+
+.images {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.image {
+  width: 100%;
+  border-radius: $radius-md;
+  border: 1px solid $color-border;
+  object-fit: cover;
+}
+
+.fallbackCard {
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fallbackText {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: $color-text-secondary;
+}
+
+.externalCta {
+  width: 100%;
+  height: $button-height;
+  padding: 12px 24px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.errorBox {
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 20px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.retryBtn {
+  min-height: $button-height;
+  padding: 0 20px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 14px;
+  font-weight: 600;
+}

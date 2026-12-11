@@ -1,0 +1,65 @@
+@use '../../styles/tokens' as *;
+
+.content {
+  flex: 1;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.iconBtn {
+  width: $touch-target;
+  height: $touch-target;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: $radius-md;
+  background-color: $color-bg-surface;
+  border: 1px solid $color-border;
+  color: $color-text-primary;
+
+  &:hover {
+    background-color: $color-bg-subtle;
+  }
+}
+
+.errorCard {
+  background-color: $color-bg-subtle;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  padding: 20px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.errorText {
+  margin: 0;
+  font-size: 14px;
+  color: $color-text-secondary;
+}
+
+.retryBtn {
+  min-height: $button-height;
+  padding: 0 20px;
+  border-radius: $radius-button;
+  background-color: $color-primary;
+  color: $color-text-inverse;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sentinel {
+  height: 1px;
+  width: 100%;
+}
+
+.loadingMore {
+  text-align: center;
+  font-size: 13px;
+  color: $color-text-muted;
+  padding: 8px 0;
+}

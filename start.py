@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BACKEND = ROOT / "backend"
+FRONTEND = ROOT / "frontend"
 BIN = "Scripts" if os.name == "nt" else "bin"
 PYTHON = BACKEND / ".venv" / BIN / ("python.exe" if os.name == "nt" else "python")
 
@@ -55,11 +57,45 @@ def require_uv():
     return uv
 
 
+def ensure_auth_token_secret(env_path: Path):
+    """Заполняет AUTH_TOKEN_SECRET в .env, если ключ отсутствует или пустой."""
+    content = env_path.read_text(encoding="utf-8")
+    lines = content.splitlines(keepends=True)
+    found = False
+    updated = False
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, raw_value = stripped.split("=", 1)
+        if key.strip() != "AUTH_TOKEN_SECRET":
+            continue
+        found = True
+        value = raw_value.strip().strip("\"'")
+        if not value or value == "dev-only-change-me":
+            newline = "\r\n" if line.endswith("\r\n") else "\n"
+            lines[index] = f"AUTH_TOKEN_SECRET={secrets.token_urlsafe(48)}{newline}"
+            updated = True
+        break
+
+    if not found:
+        if lines and not lines[-1].endswith(("\n", "\r\n")):
+            lines[-1] += "\n"
+        lines.append(f"AUTH_TOKEN_SECRET={secrets.token_urlsafe(48)}\n")
+        updated = True
+
+    if updated:
+        env_path.write_text("".join(lines), encoding="utf-8")
+        print("Сгенерирован AUTH_TOKEN_SECRET в .env.", flush=True)
+
+
 def ensure_env():
     env = ROOT / ".env"
     if not env.exists():
         shutil.copyfile(ROOT / ".env.example", env)
         print("Создан .env из .env.example.", flush=True)
+    ensure_auth_token_secret(env)
 
 
 def sync_dependencies(uv):
@@ -110,7 +146,18 @@ def compose_command(uv=None):
     )
 
 
-def serve():
+def find_npm():
+    if not (FRONTEND / "package.json").exists():
+        return None
+    return shutil.which("npm")
+
+
+def ensure_frontend_dependencies(npm):
+    if not (FRONTEND / "node_modules").exists():
+        run([npm, "install"], cwd=FRONTEND)
+
+
+def serve(*, with_frontend=True):
     # Достаём настройки тем же способом, что и приложение (env процесса имеет приоритет).
     result = subprocess.run(
         [
@@ -124,23 +171,52 @@ def serve():
         check=True,
     )
     port = result.stdout.strip()
-    print(f"\nSwagger: http://localhost:{port}/docs", flush=True)
-    print("Пишите код в backend/app. Остановка API: Ctrl+C.", flush=True)
+    npm = find_npm() if with_frontend else None
+    if with_frontend and (FRONTEND / "package.json").exists() and not npm:
+        print(
+            "\nnpm не найден — запускаю только API. Для фронтенда установите Node.js.",
+            flush=True,
+        )
+
+    if npm:
+        ensure_frontend_dependencies(npm)
+
+    print(f"\nSwagger:  http://localhost:{port}/docs", flush=True)
+    if npm:
+        print("Frontend: http://localhost:5173", flush=True)
+    print("Остановка сервисов: Ctrl+C.", flush=True)
     print("Остановка БД и Redis: python start.py --stop", flush=True)
-    run(
-        [
-            PYTHON,
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--reload",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            port,
-        ],
-        cwd=BACKEND,
-    )
+
+    api_cmd = [
+        str(PYTHON),
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--reload",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        port,
+    ]
+    if not npm:
+        run(api_cmd, cwd=BACKEND)
+        return
+
+    print(f"\n> {shlex.join(api_cmd)}", flush=True)
+    print(f"> {shlex.join([npm, 'run', 'dev'])}", flush=True)
+    api_proc = subprocess.Popen(api_cmd, cwd=BACKEND)
+    fe_proc = subprocess.Popen([npm, "run", "dev"], cwd=FRONTEND)
+    try:
+        api_proc.wait()
+    finally:
+        for proc in (fe_proc, api_proc):
+            if proc.poll() is None:
+                proc.terminate()
+        for proc in (fe_proc, api_proc):
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 def main():
@@ -149,7 +225,14 @@ def main():
     mode.add_argument("--setup", action="store_true", help="Подготовить окружение без запуска API")
     mode.add_argument("--api-only", action="store_true", help="Запустить API без БД и Redis")
     mode.add_argument(
-        "--check", action="store_true", help="Запустить ruff и pytest без контейнеров"
+        "--backend-only",
+        action="store_true",
+        help="Запустить БД, Redis и API без фронтенда",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="Запустить ruff, pytest и проверки фронта без контейнеров",
     )
     mode.add_argument(
         "--stop", action="store_true", help="Остановить БД и Redis, сохранив данные"
@@ -180,6 +263,11 @@ def main():
                 cwd=BACKEND,
             )
             run([PYTHON, "-m", "pytest"], cwd=BACKEND)
+            npm = find_npm()
+            if npm and (FRONTEND / "node_modules").exists():
+                run([npm, "run", "lint"], cwd=FRONTEND)
+                run([npm, "run", "typecheck"], cwd=FRONTEND)
+                run([npm, "run", "test"], cwd=FRONTEND)
             return 0
 
         if args.api_only:
@@ -201,7 +289,7 @@ def main():
         if args.setup:
             print("\nОкружение готово. Запуск API: python start.py", flush=True)
             return 0
-        serve()
+        serve(with_frontend=not (args.api_only or args.backend_only))
         return 0
     except KeyboardInterrupt:
         print("\nAPI остановлен. Остановка контейнеров: python start.py --stop")
