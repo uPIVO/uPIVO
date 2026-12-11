@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -56,11 +57,45 @@ def require_uv():
     return uv
 
 
+def ensure_auth_token_secret(env_path: Path):
+    """Заполняет AUTH_TOKEN_SECRET в .env, если ключ отсутствует или пустой."""
+    content = env_path.read_text(encoding="utf-8")
+    lines = content.splitlines(keepends=True)
+    found = False
+    updated = False
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, raw_value = stripped.split("=", 1)
+        if key.strip() != "AUTH_TOKEN_SECRET":
+            continue
+        found = True
+        value = raw_value.strip().strip("\"'")
+        if not value or value == "dev-only-change-me":
+            newline = "\r\n" if line.endswith("\r\n") else "\n"
+            lines[index] = f"AUTH_TOKEN_SECRET={secrets.token_urlsafe(48)}{newline}"
+            updated = True
+        break
+
+    if not found:
+        if lines and not lines[-1].endswith(("\n", "\r\n")):
+            lines[-1] += "\n"
+        lines.append(f"AUTH_TOKEN_SECRET={secrets.token_urlsafe(48)}\n")
+        updated = True
+
+    if updated:
+        env_path.write_text("".join(lines), encoding="utf-8")
+        print("Сгенерирован AUTH_TOKEN_SECRET в .env.", flush=True)
+
+
 def ensure_env():
     env = ROOT / ".env"
     if not env.exists():
         shutil.copyfile(ROOT / ".env.example", env)
         print("Создан .env из .env.example.", flush=True)
+    ensure_auth_token_secret(env)
 
 
 def sync_dependencies(uv):
