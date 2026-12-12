@@ -20,6 +20,7 @@ from app.core.config import get_settings
 from app.models import FeedItem, Source, SourceType, User, UserSource
 from app.models.enums import ProcessingStatus
 from app.services.auth import DuplicateEmailError, register_user
+from app.utils.text import clean_plain_text, truncate_complete_sentences
 
 DEMO_EMAIL = "demo@upivo.ru"
 DEMO_PASSWORD = "demo12345"
@@ -85,8 +86,8 @@ def main() -> None:
             body_text = row.get("body_text") or ""
             summary = row.get("summary")
             if not summary and body_text:
-                clean = " ".join(body_text.split())
-                summary = (clean[:220].rstrip() + "…") if len(clean) > 220 else clean
+                clean = clean_plain_text(body_text)
+                summary = truncate_complete_sentences(clean, 220)
 
             db.add(
                 FeedItem(

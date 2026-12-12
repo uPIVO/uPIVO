@@ -3,6 +3,7 @@ import type { FeedItemListItem, FeedbackType } from '../../types/api';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { BookmarkButton } from '../BookmarkButton/BookmarkButton';
 import { ReactionBar } from '../ReactionBar/ReactionBar';
+import { SafeMarkdownText } from '../SafeMarkdownText/SafeMarkdownText';
 import { SourceBadge } from '../SourceBadge/SourceBadge';
 import styles from './FeedCard.module.scss';
 
@@ -60,11 +61,25 @@ export function FeedCard({
 
       <h2 className={styles.title}>{item.title}</h2>
 
-      {item.summary && <p className={styles.summary}>{item.summary}</p>}
+      {item.summary && (
+        <p className={styles.summary}>
+          <SafeMarkdownText text={item.summary} inline />
+        </p>
+      )}
 
       <div className={styles.footer}>
         <ReactionBar
-          leftSlot={<span>{formatRelativeTime(item.published_at)}</span>}
+          leftSlot={
+            <span className={styles.metaLine}>
+              <span className={styles.timeText}>
+                {formatRelativeTime(item.published_at)}
+              </span>
+              <span className={styles.metaDot} aria-hidden="true">
+                ·
+              </span>
+              <span className={styles.readHint}>Читать разбор →</span>
+            </span>
+          }
           reaction={reaction}
           onReact={onReact}
         />

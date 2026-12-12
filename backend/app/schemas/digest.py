@@ -44,6 +44,23 @@ class DigestSettingsUpdateRequest(BaseModel):
     )
 
 
+class DigestSourceLink(BaseModel):
+    """Ссылка на первоисточник в блоке дайджеста."""
+
+    name: str
+    url: str
+
+
+class DigestStoryBlock(BaseModel):
+    """Структурированный пункт дайджеста (главная история или одна из остальных тем)."""
+
+    order: int = 0
+    title: str
+    body: str
+    sources: list[DigestSourceLink] = Field(default_factory=list)
+    item_id: int | None = None
+
+
 class DigestListItem(BaseModel):
     """Карточка/плашка дайджеста для вкладки дайджестов."""
 
@@ -53,8 +70,19 @@ class DigestListItem(BaseModel):
     title: str = Field(
         description="Заголовок дайджеста, напр. 'Общий дайджест за 18.10.2026 19:30'"
     )
+    display_title: str = Field(
+        default="",
+        description="Человекопонятный заголовок выпуска (Утренний дайджест и т.п.)",
+    )
     topic: str | None = None
-    preview: str = Field(description="Краткое превью дайджеста (первые 200 символов)")
+    preview: str = Field(description="Краткое превью дайджеста без обрыва на полуслове")
+    teaser: str = Field(
+        default="",
+        description="Тизер выпуска в формате 'Главное: тема 1, тема 2'",
+    )
+    reading_time_minutes: int = Field(
+        default=1, description="Оценочное время чтения выпуска в минутах"
+    )
     period_start: datetime
     period_end: datetime
     items_count: int = Field(description="Количество публикаций в дайджесте")
@@ -71,8 +99,12 @@ class DigestDetailResponse(BaseModel):
     user_id: int
     type: DigestType
     title: str
+    display_title: str = ""
     topic: str | None = None
     summary_text: str = Field(description="Полный текст сводки дайджеста")
+    reading_time_minutes: int = 1
+    main_story: DigestStoryBlock | None = None
+    other_stories: list[DigestStoryBlock] = Field(default_factory=list)
     period_start: datetime
     period_end: datetime
     items_count: int

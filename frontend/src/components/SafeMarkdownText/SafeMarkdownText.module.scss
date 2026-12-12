@@ -1,0 +1,39 @@
+@use '../../styles/tokens' as *;
+
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paragraph {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: inherit;
+  color: inherit;
+  word-break: break-word;
+}
+
+.strong {
+  font-weight: 600;
+}
+
+.inlineCode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+  background-color: $color-bg-muted;
+  color: $color-text-primary;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.link {
+  color: $color-primary;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+
+  &:hover {
+    color: $color-primary-hover;
+  }
+}

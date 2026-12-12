@@ -32,6 +32,11 @@ class FavoriteCreateRequest(BaseModel):
         default=None,
         description="Пользовательская текстовая заметка к материалу",
     )
+    folder_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="ID пользовательской папки, в которую сохраняется материал",
+    )
 
     @model_validator(mode="after")
     def validate_targets(self) -> "FavoriteCreateRequest":
@@ -103,10 +108,16 @@ class FavoriteCreateRequest(BaseModel):
 
 
 class FavoriteUpdateRequest(BaseModel):
-    """Payload to update favorite item note."""
+    """Payload to update favorite item note and/or folder."""
 
     note: str | None = Field(
-        description="Новая заметка (null очищает заметку, пустая строка допустима)"
+        default=None,
+        description="Новая заметка (null очищает заметку, пустая строка допустима)",
+    )
+    folder_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="ID пользовательской папки (null убирает привязку к папке)",
     )
 
 
@@ -121,6 +132,8 @@ class FavoriteItemResponse(BaseModel):
     cluster_id: int | None = Field(
         default=None, description="ID ContentCluster, если это инфоповод"
     )
+    folder_id: int | None = Field(default=None, description="ID папки, если задана")
+    folder_name: str | None = Field(default=None, description="Название папки, если задана")
     note: str | None = Field(default=None, description="Пользовательская заметка")
     created_at: datetime = Field(description="Дата и время сохранения в избранное")
     card: FeedItemListItem = Field(description="Карточка материала в формате ленты Feed")

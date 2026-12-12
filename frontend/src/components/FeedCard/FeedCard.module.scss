@@ -67,3 +67,31 @@
   border-top: 1px solid $color-border;
   padding-top: 12px;
 }
+
+.metaLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 16px;
+  color: $color-text-secondary;
+}
+
+.timeText {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.metaDot {
+  flex-shrink: 0;
+}
+
+.readHint {
+  color: $color-text-secondary;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

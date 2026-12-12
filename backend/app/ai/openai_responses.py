@@ -26,6 +26,7 @@ from app.ai.dto import (
     SummaryResult,
     SummaryUsage,
 )
+from app.ai.summary_parser import parse_dual_summary_output
 from app.core.config import Settings
 
 
@@ -258,12 +259,14 @@ class OpenAISummaryAdapter(_OpenAIResponsesAdapter):
             )
         except (TypeError, ValueError):
             raise LLMError("Не удалось сериализовать данные единицы контента.") from None
-        summary, tokens = await self._response(
+        raw_summary, tokens = await self._response(
             self.policy.summary.system_prompt,
             self.policy.summary.user_prompt_prefix + serialized,
         )
+        lead, deep_summary = parse_dual_summary_output(raw_summary)
         return SummaryResult(
-            summary=summary,
+            summary=lead,
+            deep_summary=deep_summary,
             fingerprint=self.fingerprint_for(unit),
             provider=self.provider,
             preset=self.model,
