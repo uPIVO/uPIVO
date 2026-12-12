@@ -1,6 +1,7 @@
 """Service for generating, retrieving, cleaning up, and favoriting user digests."""
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import String, cast, delete, func, or_, select
@@ -21,12 +22,151 @@ from app.schemas.digest import (
     DigestListItem,
     DigestSettingsResponse,
     DigestSettingsUpdateRequest,
+    DigestSourceLink,
+    DigestStoryBlock,
 )
 from app.schemas.feed import FeedItemListItem, SourceBrief
 from app.services.ranking import calculate_card_rank
 from app.services.users import require_user
+from app.utils.text import (
+    clean_plain_text,
+    estimate_reading_time_minutes,
+    truncate_complete_sentences,
+)
 
 logger = logging.getLogger(__name__)
+
+_FOOTNOTE_LINE_RE = re.compile(r"^\*Источники?:\s*(.+)\*$", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_OTHER_STORY_SPLIT_RE = re.compile(r"(?m)^\*\*(\d+)\.\s+")
+
+
+def _format_display_title(
+    digest_type: DigestType | str,
+    topic: str | None,
+    created_at: datetime | None,
+) -> str:
+    """Формирует человекопонятный заголовок выпуска дайджеста без штампа даты/времени."""
+    if str(digest_type) == DigestType.TOPIC.value and topic and topic.strip():
+        return f"Дайджест: {topic.strip()}"
+    hour = created_at.hour if created_at is not None else 12
+    if 5 <= hour <= 11:
+        return "Утренний дайджест"
+    if 12 <= hour <= 17:
+        return "Дневной дайджест"
+    return "Вечерний дайджест"
+
+
+def _build_digest_teaser(items_snapshot: list | None, summary_text: str) -> str:
+    """Формирует цельный тизер вида 'Главное: тема 1, тема 2' без обрыва на полуслове."""
+    titles: list[str] = []
+    if isinstance(items_snapshot, list):
+        for item in items_snapshot:
+            if isinstance(item, dict):
+                raw_title = item.get("title")
+                if isinstance(raw_title, str):
+                    cleaned = clean_plain_text(raw_title)
+                    if cleaned:
+                        titles.append(cleaned)
+
+    if titles:
+        prefix = "Главное: "
+        max_total = 220
+        available = max_total - len(prefix)
+        selected: list[str] = []
+        current_len = 0
+        for title in titles[:4]:
+            sep_len = 2 if selected else 0
+            if current_len + sep_len + len(title) <= available:
+                selected.append(title)
+                current_len += sep_len + len(title)
+            elif not selected:
+                selected.append(truncate_complete_sentences(title, available))
+                break
+            else:
+                break
+        return prefix + ", ".join(selected)
+
+    cleaned_fallback = re.sub(r"^\s*#{1,6}\s+", "", summary_text, flags=re.MULTILINE)
+    return truncate_complete_sentences(clean_plain_text(cleaned_fallback), 200)
+
+
+def _extract_story_footnotes(summary_text: str | None) -> dict[int, list[DigestSourceLink]]:
+    """Извлекает ссылки источников из сносок `*Источник(и): ...*` документа Карточки 4."""
+    if not summary_text or "#### Главное в подборке" not in summary_text:
+        return {}
+
+    footnotes: dict[int, list[DigestSourceLink]] = {}
+
+    def _parse_block_links(block: str) -> list[DigestSourceLink]:
+        match = _FOOTNOTE_LINE_RE.search(block)
+        if not match:
+            return []
+        return [
+            DigestSourceLink(name=name, url=url)
+            for name, url in _MD_LINK_RE.findall(match.group(1))
+            if url
+        ]
+
+    _, after_main = summary_text.split("#### Главное в подборке", 1)
+    if "#### Остальные темы" in after_main:
+        main_part, others_part = after_main.split("#### Остальные темы", 1)
+    else:
+        main_part, others_part = after_main, ""
+
+    main_links = _parse_block_links(main_part)
+    if main_links:
+        footnotes[0] = main_links
+
+    if others_part:
+        parts = _OTHER_STORY_SPLIT_RE.split(others_part)
+        for i in range(1, len(parts), 2):
+            if i + 1 < len(parts):
+                order_idx = int(parts[i])
+                block_links = _parse_block_links(parts[i + 1])
+                if block_links:
+                    footnotes[order_idx] = block_links
+
+    return footnotes
+
+
+def _build_story_blocks(
+    items: list[FeedItemListItem],
+    summary_text: str | None,
+) -> tuple[DigestStoryBlock | None, list[DigestStoryBlock]]:
+    """Собирает `main_story` и `other_stories` из снимка карточек и текста сводки."""
+    if not items:
+        return None, []
+
+    footnotes = _extract_story_footnotes(summary_text)
+
+    def _sources_for(order_idx: int, item: FeedItemListItem) -> list[DigestSourceLink]:
+        parsed = footnotes.get(order_idx)
+        if parsed:
+            return parsed
+        if item.original_url:
+            return [DigestSourceLink(name=item.source.name, url=item.original_url)]
+        return []
+
+    first = items[0]
+    main_story = DigestStoryBlock(
+        order=0,
+        title=first.title,
+        body=truncate_complete_sentences(first.summary or "", 450),
+        sources=_sources_for(0, first),
+        item_id=first.id,
+    )
+    other_stories = [
+        DigestStoryBlock(
+            order=idx,
+            title=item.title,
+            body=truncate_complete_sentences(item.summary or "", 450),
+            sources=_sources_for(idx, item),
+            item_id=item.id,
+        )
+        for idx, item in enumerate(items[1:], 1)
+    ]
+    return main_story, other_stories
 
 
 class DigestService:
@@ -285,9 +425,8 @@ class DigestService:
             else:
                 summary_text = primary_item.summary
                 if not summary_text:
-                    raw_body = (primary_item.body_text or "").strip()
-                    summary_text = (
-                        raw_body[:250].rstrip() + "..." if len(raw_body) > 250 else raw_body
+                    summary_text = truncate_complete_sentences(
+                        primary_item.body_text or "", 450
                     )
 
             # Related sources
@@ -330,10 +469,11 @@ class DigestService:
             title = f"Дайджест: {request.topic.strip()} ({time_str})"
         else:
             title = f"Общий дайджест за {time_str}"
+        display_title = _format_display_title(request.type, request.topic, now)
 
         # Генерация сводки
         summary_text = self._build_digest_summary_from_cards(
-            title=title,
+            title=display_title,
             cards=story_cards,
             topic=request.topic,
         )
@@ -367,14 +507,21 @@ class DigestService:
 
         self.db.commit()
 
+        main_story, other_stories = _build_story_blocks(selected_card_items, digest.summary_text)
+        reading_time_minutes = estimate_reading_time_minutes(digest.summary_text)
+
         # Формируем ответ
         return DigestDetailResponse(
             id=digest.id,
             user_id=digest.user_id,
             type=digest.type,
             title=digest.title,
+            display_title=display_title,
             topic=digest.topic,
             summary_text=digest.summary_text,
+            reading_time_minutes=reading_time_minutes,
+            main_story=main_story,
+            other_stories=other_stories,
             period_start=digest.period_start,
             period_end=digest.period_end,
             items_count=digest.items_count,
@@ -403,9 +550,9 @@ class DigestService:
 
         results: list[DigestListItem] = []
         for d in digests:
-            preview = (d.summary_text or "").strip()
-            if len(preview) > 200:
-                preview = preview[:200].rstrip() + "..."
+            display_title = _format_display_title(d.type, d.topic, d.created_at)
+            teaser = _build_digest_teaser(d.items_snapshot, d.summary_text)
+            reading_time_minutes = estimate_reading_time_minutes(d.summary_text)
 
             results.append(
                 DigestListItem(
@@ -413,8 +560,11 @@ class DigestService:
                     user_id=d.user_id,
                     type=d.type,
                     title=d.title,
+                    display_title=display_title,
                     topic=d.topic,
-                    preview=preview,
+                    preview=teaser,
+                    teaser=teaser,
+                    reading_time_minutes=reading_time_minutes,
                     period_start=d.period_start,
                     period_end=d.period_end,
                     items_count=d.items_count,
@@ -431,19 +581,28 @@ class DigestService:
         if digest is None or digest.user_id != user_id:
             return None
 
+        items = [FeedItemListItem.model_validate(item) for item in (digest.items_snapshot or [])]
+        display_title = _format_display_title(digest.type, digest.topic, digest.created_at)
+        reading_time_minutes = estimate_reading_time_minutes(digest.summary_text)
+        main_story, other_stories = _build_story_blocks(items, digest.summary_text)
+
         return DigestDetailResponse(
             id=digest.id,
             user_id=digest.user_id,
             type=digest.type,
             title=digest.title,
+            display_title=display_title,
             topic=digest.topic,
             summary_text=digest.summary_text,
+            reading_time_minutes=reading_time_minutes,
+            main_story=main_story,
+            other_stories=other_stories,
             period_start=digest.period_start,
             period_end=digest.period_end,
             items_count=digest.items_count,
             is_favorite=digest.is_favorite,
             created_at=digest.created_at,
-            items=[FeedItemListItem.model_validate(item) for item in digest.items_snapshot],
+            items=items,
         )
 
     def toggle_favorite(self, user_id: int, digest_id: int) -> bool | None:
@@ -473,26 +632,22 @@ class DigestService:
         cards: list[dict],
         topic: str | None,
     ) -> str:
-        """Сборка структурированного текста дайджеста из сгруппированных историй/кластеров."""
+        """Сборка единого документа дайджеста формата Карточки 4 («мини-газета»)."""
         if not cards:
-            topic_hint = f" по теме «{topic}»" if topic else ""
+            topic_hint = f" по теме «{topic.strip()}»" if topic and topic.strip() else ""
             return (
-                f"{title}\n\nЗа прошедший период новых значимых публикаций{topic_hint} "
+                f"### {title}\n\nЗа прошедший период новых значимых публикаций{topic_hint} "
                 "в ваших источниках не обнаружено."
             )
 
-        lines = [
-            f"### {title}",
-            f"**Отобрано ключевых инфоповодов:** {len(cards)}\n",
-            "#### Главные события и темы:",
-        ]
-
-        for idx, card in enumerate(cards, 1):
+        def _extract_card_parts(card: dict) -> tuple[str, str, list[tuple[str, str]]]:
             primary_item: FeedItem = card["primary_item"]
+            primary_source: Source = card["primary_source"]
             if card["is_cluster"]:
-                for f_item, _, is_prim in card["feed_items"]:
+                for f_item, src, is_prim in card["feed_items"]:
                     if is_prim:
                         primary_item = f_item
+                        primary_source = src
                         break
 
             if card["is_cluster"] and card["cluster_title"]:
@@ -501,30 +656,58 @@ class DigestService:
                 post_title = (primary_item.title or "Без названия").strip()
 
             if card["is_cluster"] and card["cluster_summary"]:
-                summary = card["cluster_summary"].strip()
+                raw_body = card["cluster_summary"].strip()
             else:
-                raw_summary = primary_item.summary or (primary_item.body_text[:180] + "...")
-                summary = raw_summary.strip()
+                raw_body = (primary_item.summary or "").strip() or (
+                    primary_item.body_text or ""
+                ).strip()
+            body = truncate_complete_sentences(raw_body, 450)
 
-            score_val = card.get("importance_score") or primary_item.importance_score
-            score_badge = f" [Важность: {score_val:.1f}]" if score_val is not None else ""
+            source_links: list[tuple[str, str]] = []
+            seen_names: set[str] = set()
+            if primary_item.original_url:
+                seen_names.add(primary_source.name)
+                source_links.append((primary_source.name, primary_item.original_url))
+            for f_item, src, _ in card["feed_items"]:
+                if src.name not in seen_names and f_item.original_url:
+                    seen_names.add(src.name)
+                    source_links.append((src.name, f_item.original_url))
 
-            # Источники
-            sources_names = []
-            seen = set()
-            for _, s, _ in card["feed_items"]:
-                if s.name not in seen:
-                    seen.add(s.name)
-                    sources_names.append(s.name)
-            sources_str = ", ".join(sources_names)
+            return post_title, body, source_links
 
-            cluster_badge = f" ({sources_str})"
-            lines.append(
-                f"{idx}. **{post_title}**{cluster_badge}{score_badge}\n"
-                f"   {summary}\n   [Читать далее]({primary_item.original_url})"
-            )
+        def _format_footnote(source_links: list[tuple[str, str]]) -> str:
+            links_md = ", ".join(f"[{name}]({url})" for name, url in source_links)
+            if len(source_links) > 1:
+                return f"*Источники: {links_md}*"
+            if links_md:
+                return f"*Источник: {links_md}*"
+            return ""
 
-        return "\n\n".join(lines)
+        main_title, main_body, main_sources = _extract_card_parts(cards[0])
+        main_footnote = _format_footnote(main_sources)
+
+        sections: list[str] = ["#### Главное в подборке"]
+        main_parts = [f"**{main_title}**"]
+        if main_body:
+            main_parts.append(main_body)
+        if main_footnote:
+            main_parts.append(main_footnote)
+        sections.append("\n\n".join(main_parts))
+
+        if len(cards) > 1:
+            sections.append("---")
+            sections.append("#### Остальные темы")
+            for idx, card in enumerate(cards[1:], 1):
+                post_title, body, source_links = _extract_card_parts(card)
+                footnote = _format_footnote(source_links)
+                item_parts = [f"**{idx}. {post_title}**"]
+                if body:
+                    item_parts.append(body)
+                if footnote:
+                    item_parts.append(footnote)
+                sections.append("\n\n".join(item_parts))
+
+        return "\n\n".join(sections)
 
     def get_or_create_settings(self, user_id: int) -> UserDigestSetting:
         """Получить настройки или безопасно создать их при первом обращении."""

@@ -63,6 +63,7 @@ class SummaryResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
     summary: str = Field(min_length=1)
+    deep_summary: str | None = None
     fingerprint: str = Field(pattern=r"^v1:[0-9a-f]{64}$")
     provider: str = Field(min_length=1)
     preset: str = Field(min_length=1)

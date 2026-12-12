@@ -2,14 +2,16 @@
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
+from app.db.introspect import has_column, has_table
 from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.enums import FavoriteTargetType, ProcessingStatus
 from app.models.favorite import Favorite
 from app.models.feed_item import FeedItem
+from app.models.folder import Folder
 from app.models.source import Source
 from app.models.user_source import UserSource
 from app.schemas.favorites import (
@@ -20,12 +22,17 @@ from app.schemas.favorites import (
 )
 from app.schemas.feed import FeedItemListItem, SourceBrief
 from app.services.users import require_user
+from app.utils.text import truncate_complete_sentences
 
 logger = logging.getLogger(__name__)
 
 
 class FavoriteItemNotFoundError(LookupError):
     """The favorite record does not exist for the specified user."""
+
+
+class FavoriteFolderNotFoundError(LookupError):
+    """The requested folder does not exist or does not belong to the user."""
 
 
 class TargetContentUnavailableError(LookupError):
@@ -35,6 +42,33 @@ class TargetContentUnavailableError(LookupError):
 class FavoritesService:
     def __init__(self, db: Session):
         self.db = db
+
+    def _has_folder_column(self) -> bool:
+        return has_column(self.db, "favorites", "folder_id")
+
+    def _resolve_folder_id(
+        self, user_id: int, folder_id: int | None, has_folder_col: bool
+    ) -> int | None:
+        if folder_id is None:
+            return None
+        if not has_folder_col or not has_table(self.db, "folders"):
+            raise FavoriteFolderNotFoundError(
+                f"Folder {folder_id} not found for user {user_id}"
+            )
+        folder = self.db.scalar(
+            select(Folder).where(Folder.id == folder_id, Folder.user_id == user_id)
+        )
+        if folder is None:
+            raise FavoriteFolderNotFoundError(
+                f"Folder {folder_id} not found for user {user_id}"
+            )
+        return folder.id
+
+    def _reload_favorite(self, favorite_id: int, has_folder_col: bool) -> Favorite | None:
+        stmt = select(Favorite).where(Favorite.id == favorite_id)
+        if has_folder_col:
+            stmt = stmt.options(undefer(Favorite.folder_id))
+        return self.db.scalar(stmt)
 
     def check_feed_item_available(self, user_id: int, feed_item_id: int) -> FeedItem:
         """
@@ -108,6 +142,8 @@ class FavoritesService:
                 Favorite.target_type == FavoriteTargetType.CLUSTER,
                 Favorite.cluster_id == target_id,
             )
+        if self._has_folder_column():
+            stmt = stmt.options(undefer(Favorite.folder_id))
         return self.db.execute(stmt).scalar_one_or_none()
 
     def add_favorite(
@@ -161,10 +197,17 @@ class FavoritesService:
         else:
             self.check_cluster_available(user_id, target_id)
 
+        has_folder_col = self._has_folder_column()
+        resolved_folder_id = (
+            self._resolve_folder_id(user_id, payload.folder_id, has_folder_col)
+            if payload.folder_id is not None
+            else None
+        )
+
         existing = self._find_favorite(user_id, target_type, target_id)
         if existing:
             # Idempotent: return existing without modifying note
-            return self._build_favorite_response(existing), False
+            return self._build_favorite_response(existing, has_folder_col=has_folder_col), False
 
         # Support native ON CONFLICT for PostgreSQL if applicable
         dialect_name = getattr(getattr(self.db, "bind", None), "dialect", None)
@@ -178,15 +221,18 @@ class FavoritesService:
                 if target_type == FavoriteTargetType.FEED_ITEM
                 else [Favorite.user_id, Favorite.target_type, Favorite.cluster_id]
             )
+            values_dict: dict = {
+                "user_id": user_id,
+                "target_type": target_type,
+                "feed_item_id": target_id if target_type == FavoriteTargetType.FEED_ITEM else None,
+                "cluster_id": target_id if target_type == FavoriteTargetType.CLUSTER else None,
+                "note": payload.note,
+            }
+            if has_folder_col:
+                values_dict["folder_id"] = resolved_folder_id
             stmt = (
                 pg_insert(Favorite)
-                .values(
-                    user_id=user_id,
-                    target_type=target_type,
-                    feed_item_id=target_id if target_type == FavoriteTargetType.FEED_ITEM else None,
-                    cluster_id=target_id if target_type == FavoriteTargetType.CLUSTER else None,
-                    note=payload.note,
-                )
+                .values(**values_dict)
                 .on_conflict_do_nothing(index_elements=index_elements)
                 .returning(Favorite.id)
             )
@@ -200,24 +246,35 @@ class FavoritesService:
                         raise IntegrityError(
                             "Failed to retrieve existing favorite after conflict", None, None
                         )
-                    return self._build_favorite_response(existing), False
-                fav = self.db.get(Favorite, inserted_id)
-                return self._build_favorite_response(fav), True
+                    return (
+                        self._build_favorite_response(existing, has_folder_col=has_folder_col),
+                        False,
+                    )
+                fav = self._reload_favorite(inserted_id, has_folder_col)
+                if fav is None:
+                    raise FavoriteItemNotFoundError(f"Favorite {inserted_id} not found")
+                return self._build_favorite_response(fav, has_folder_col=has_folder_col), True
             except IntegrityError:
                 self.db.rollback()
                 existing = self._find_favorite(user_id, target_type, target_id)
                 if existing:
-                    return self._build_favorite_response(existing), False
+                    return (
+                        self._build_favorite_response(existing, has_folder_col=has_folder_col),
+                        False,
+                    )
                 raise
 
         # Cross-dialect fallback (SQLite in tests, etc.) with savepoint concurrency guard
-        fav = Favorite(
-            user_id=user_id,
-            target_type=target_type,
-            feed_item_id=target_id if target_type == FavoriteTargetType.FEED_ITEM else None,
-            cluster_id=target_id if target_type == FavoriteTargetType.CLUSTER else None,
-            note=payload.note,
-        )
+        fav_kwargs: dict = {
+            "user_id": user_id,
+            "target_type": target_type,
+            "feed_item_id": target_id if target_type == FavoriteTargetType.FEED_ITEM else None,
+            "cluster_id": target_id if target_type == FavoriteTargetType.CLUSTER else None,
+            "note": payload.note,
+        }
+        if has_folder_col:
+            fav_kwargs["folder_id"] = resolved_folder_id
+        fav = Favorite(**fav_kwargs)
         try:
             with self.db.begin_nested():
                 self.db.add(fav)
@@ -233,8 +290,13 @@ class FavoritesService:
             is_new = False
 
         self.db.commit()
-        self.db.refresh(fav)
-        return self._build_favorite_response(fav), is_new
+        if has_folder_col:
+            reloaded = self._reload_favorite(fav.id, has_folder_col)
+            if reloaded is not None:
+                fav = reloaded
+        else:
+            self.db.refresh(fav)
+        return self._build_favorite_response(fav, has_folder_col=has_folder_col), is_new
 
     def get_user_favorites(
         self,
@@ -245,6 +307,7 @@ class FavoritesService:
         """List user's favorites in reverse chronological order (created_at DESC)."""
         require_user(self.db, user_id)
 
+        has_folder_col = self._has_folder_column()
         base_query = select(Favorite).where(Favorite.user_id == user_id)
         # Total count
         total = len(self.db.execute(base_query).scalars().all())
@@ -254,9 +317,27 @@ class FavoritesService:
             .offset(offset)
             .limit(limit)
         )
+        if has_folder_col:
+            ordered_query = ordered_query.options(undefer(Favorite.folder_id))
         rows = self.db.execute(ordered_query).scalars().all()
 
-        items = [self._build_favorite_response(fav) for fav in rows]
+        folder_names: dict[int, str] = {}
+        if has_folder_col and has_table(self.db, "folders"):
+            folder_ids = {fav.folder_id for fav in rows if fav.folder_id is not None}
+            if folder_ids:
+                folder_rows = self.db.execute(
+                    select(Folder.id, Folder.name).where(
+                        Folder.id.in_(folder_ids), Folder.user_id == user_id
+                    )
+                ).all()
+                folder_names = {fid: fname for fid, fname in folder_rows}
+
+        items = [
+            self._build_favorite_response(
+                fav, has_folder_col=has_folder_col, folder_names=folder_names
+            )
+            for fav in rows
+        ]
         return PaginatedFavoritesResponse(
             items=items,
             total=total,
@@ -270,23 +351,42 @@ class FavoritesService:
         favorite_id: int,
         payload: FavoriteUpdateRequest,
     ) -> FavoriteItemResponse:
-        """Update note of existing favorite record."""
+        """Update note and/or folder_id of existing favorite record."""
         require_user(self.db, user_id)
 
-        fav = self.db.execute(
-            select(Favorite).where(
-                Favorite.id == favorite_id,
-                Favorite.user_id == user_id,
-            )
-        ).scalar_one_or_none()
+        has_folder_col = self._has_folder_column()
+        stmt = select(Favorite).where(
+            Favorite.id == favorite_id,
+            Favorite.user_id == user_id,
+        )
+        if has_folder_col:
+            stmt = stmt.options(undefer(Favorite.folder_id))
+        fav = self.db.execute(stmt).scalar_one_or_none()
 
         if not fav:
             raise FavoriteItemNotFoundError(f"Favorite {favorite_id} not found for user {user_id}")
 
-        fav.note = payload.note
+        fields_set = payload.model_fields_set
+        resolved_folder_id: int | None = None
+        should_update_folder = "folder_id" in fields_set
+        if should_update_folder and payload.folder_id is not None:
+            resolved_folder_id = self._resolve_folder_id(
+                user_id, payload.folder_id, has_folder_col
+            )
+
+        if "note" in fields_set:
+            fav.note = payload.note
+        if should_update_folder and has_folder_col:
+            fav.folder_id = resolved_folder_id if payload.folder_id is not None else None
+
         self.db.commit()
-        self.db.refresh(fav)
-        return self._build_favorite_response(fav)
+        if has_folder_col:
+            reloaded = self._reload_favorite(fav.id, has_folder_col)
+            if reloaded is not None:
+                fav = reloaded
+        else:
+            self.db.refresh(fav)
+        return self._build_favorite_response(fav, has_folder_col=has_folder_col)
 
     def delete_favorite(self, user_id: int, favorite_id: int) -> None:
         """
@@ -296,16 +396,13 @@ class FavoritesService:
         """
         require_user(self.db, user_id)
 
-        fav = self.db.execute(
-            select(Favorite).where(
+        self.db.execute(
+            delete(Favorite).where(
                 Favorite.id == favorite_id,
                 Favorite.user_id == user_id,
             )
-        ).scalar_one_or_none()
-
-        if fav:
-            self.db.delete(fav)
-            self.db.commit()
+        )
+        self.db.commit()
 
     def delete_favorite_by_target(
         self,
@@ -317,28 +414,40 @@ class FavoritesService:
         require_user(self.db, user_id)
 
         if target_type == FavoriteTargetType.FEED_ITEM:
-            fav = self.db.execute(
-                select(Favorite).where(
-                    Favorite.user_id == user_id,
-                    Favorite.target_type == FavoriteTargetType.FEED_ITEM,
-                    Favorite.feed_item_id == target_id,
-                )
-            ).scalar_one_or_none()
+            stmt = delete(Favorite).where(
+                Favorite.user_id == user_id,
+                Favorite.target_type == FavoriteTargetType.FEED_ITEM,
+                Favorite.feed_item_id == target_id,
+            )
         else:
-            fav = self.db.execute(
-                select(Favorite).where(
-                    Favorite.user_id == user_id,
-                    Favorite.target_type == FavoriteTargetType.CLUSTER,
-                    Favorite.cluster_id == target_id,
-                )
-            ).scalar_one_or_none()
+            stmt = delete(Favorite).where(
+                Favorite.user_id == user_id,
+                Favorite.target_type == FavoriteTargetType.CLUSTER,
+                Favorite.cluster_id == target_id,
+            )
+        self.db.execute(stmt)
+        self.db.commit()
 
-        if fav:
-            self.db.delete(fav)
-            self.db.commit()
-
-    def _build_favorite_response(self, fav: Favorite) -> FavoriteItemResponse:
+    def _build_favorite_response(
+        self,
+        fav: Favorite,
+        *,
+        has_folder_col: bool | None = None,
+        folder_names: dict[int, str] | None = None,
+    ) -> FavoriteItemResponse:
         """Construct a response with a card matching FeedItemListItem representation."""
+        if has_folder_col is None:
+            has_folder_col = self._has_folder_column()
+        folder_id = fav.folder_id if has_folder_col else None
+        folder_name: str | None = None
+        if folder_id is not None:
+            if folder_names is not None:
+                folder_name = folder_names.get(folder_id)
+            elif has_table(self.db, "folders"):
+                folder_name = self.db.scalar(
+                    select(Folder.name).where(Folder.id == folder_id, Folder.user_id == fav.user_id)
+                )
+
         if fav.target_type == FavoriteTargetType.CLUSTER and fav.cluster_id:
             cluster = fav.cluster or self.db.get(ContentCluster, fav.cluster_id)
             # Find primary item and related sources
@@ -399,6 +508,8 @@ class FavoritesService:
                 target_id=fav.cluster_id,
                 feed_item_id=None,
                 cluster_id=fav.cluster_id,
+                folder_id=folder_id,
+                folder_name=folder_name,
                 note=fav.note,
                 created_at=fav.created_at,
                 card=card,
@@ -414,11 +525,7 @@ class FavoritesService:
         summary = (
             feed_item.summary
             if feed_item and feed_item.summary
-            else (
-                (feed_item.body_text[:250].rstrip() + "...")
-                if feed_item and len(feed_item.body_text or "") > 250
-                else (feed_item.body_text if feed_item else "")
-            )
+            else (truncate_complete_sentences(feed_item.body_text, 250) if feed_item else "")
         )
 
         source_brief = SourceBrief(
@@ -447,6 +554,8 @@ class FavoritesService:
             target_id=fav.feed_item_id or 0,
             feed_item_id=fav.feed_item_id,
             cluster_id=None,
+            folder_id=folder_id,
+            folder_name=folder_name,
             note=fav.note,
             created_at=fav.created_at,
             card=card,

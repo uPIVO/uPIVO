@@ -219,6 +219,7 @@ class ContentUnitAnalysisRepository:
             or previous.input_fingerprint != loaded.input_fingerprint
             or previous.result.fingerprint != validated_result.fingerprint
             or previous.result.summary != validated_result.summary
+            or previous.result.deep_summary != validated_result.deep_summary
             or loaded.row.summary != validated_result.summary
         )
         if changed:
