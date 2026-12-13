@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 import { Bookmark } from 'lucide-react';
-import styles from './BookmarkButton.module.scss';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 export interface BookmarkButtonProps {
   active: boolean;
@@ -11,7 +12,7 @@ export interface BookmarkButtonProps {
 export function BookmarkButton({
   active,
   onToggle,
-  className = '',
+  className,
 }: BookmarkButtonProps) {
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -19,18 +20,26 @@ export function BookmarkButton({
   };
 
   return (
-    <button
+    <Button
       type="button"
-      className={`${styles.btn} ${active ? styles.active : ''} ${className}`}
+      variant={active ? 'default' : 'outline'}
+      size="icon"
+      className={cn(
+        'size-11 shrink-0 rounded-xl shadow-none',
+        active
+          ? 'border border-primary bg-primary text-primary-foreground hover:border-primary/90 hover:bg-primary/90'
+          : 'border-border bg-card text-foreground hover:bg-secondary',
+        className,
+      )}
       onClick={handleClick}
       aria-pressed={active}
       aria-label={active ? 'Убрать из избранного' : 'Сохранить в избранное'}
     >
       <Bookmark
-        size={20}
+        className="size-5"
         strokeWidth={1.8}
         fill={active ? 'currentColor' : 'none'}
       />
-    </button>
+    </Button>
   );
 }

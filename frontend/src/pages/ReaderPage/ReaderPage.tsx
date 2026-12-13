@@ -1,20 +1,22 @@
 import { useEffect, useRef } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { MobileShell } from '../../components/MobileShell/MobileShell';
-import { DetailSkeleton } from '../../components/Skeleton/Skeleton';
-import { SourceBadge } from '../../components/SourceBadge/SourceBadge';
-import { TopBar } from '../../components/TopBar/TopBar';
-import { useAppDispatch, useAppSelector } from '../../store';
-import { loadItemDetail } from '../../store/feedSlice';
+import { MobileShell } from '@/components/MobileShell/MobileShell';
+import { DetailSkeleton } from '@/components/Skeleton/Skeleton';
+import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
+import { TopBar } from '@/components/TopBar/TopBar';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+import { useAppDispatch, useAppSelector } from '@/store';
+import { loadItemDetail } from '@/store/feedSlice';
 import {
   selectFeedItemDetail,
   selectFeedItemDetailError,
   selectFeedItemDetailStatus,
-} from '../../store/selectors';
-import { formatDomain, getSafeExternalUrl } from '../../utils/formatDomain';
-import { formatFullDate } from '../../utils/formatTime';
-import styles from './ReaderPage.module.scss';
+} from '@/store/selectors';
+import { formatDomain, getSafeExternalUrl } from '@/utils/formatDomain';
+import { formatFullDate } from '@/utils/formatTime';
 
 export function ReaderPage() {
   const { id } = useParams<{ id: string }>();
@@ -60,17 +62,19 @@ export function ReaderPage() {
           title="Первоисточник"
           onBack={() => navigate('/feed')}
         />
-        <main className={styles.content}>
-          <div className={styles.errorBox}>
-            <p className={styles.fallbackText}>Материал не найден</p>
-            <button
+        <main className="flex flex-1 flex-col gap-4 p-4">
+          <Card className="items-center gap-3 rounded-card border-border bg-secondary px-4 py-5 text-center shadow-none">
+            <p className="m-0 text-sm leading-normal text-zinc-600">
+              Материал не найден
+            </p>
+            <Button
               type="button"
-              className={styles.retryBtn}
+              className="h-[52px] rounded-button px-5 text-sm font-semibold"
               onClick={() => navigate('/feed')}
             >
               Вернуться в ленту
-            </button>
-          </div>
+            </Button>
+          </Card>
         </main>
       </MobileShell>
     );
@@ -89,21 +93,24 @@ export function ReaderPage() {
     return (
       <MobileShell>
         <TopBar variant="reader" title="Первоисточник" onBack={handleBack} />
-        <main className={styles.content}>
-          <div className={styles.errorBox} role="alert">
-            <p className={styles.fallbackText}>
+        <main className="flex flex-1 flex-col gap-4 p-4">
+          <Card
+            className="items-center gap-3 rounded-card border-border bg-secondary px-4 py-5 text-center shadow-none"
+            role="alert"
+          >
+            <p className="m-0 text-sm leading-normal text-zinc-600">
               {error ?? 'Не удалось загрузить статью'}
             </p>
-            <button
+            <Button
               type="button"
-              className={styles.retryBtn}
+              className="h-[52px] rounded-button px-5 text-sm font-semibold"
               onClick={() => {
                 activeRequestRef.current = dispatch(loadItemDetail(itemId));
               }}
             >
               Повторить
-            </button>
-          </div>
+            </Button>
+          </Card>
         </main>
       </MobileShell>
     );
@@ -135,7 +142,7 @@ export function ReaderPage() {
         externalUrl={safeExternalUrl ?? undefined}
       />
 
-      <article className={styles.content}>
+      <article className="flex flex-1 flex-col gap-4 p-4">
         <div>
           <SourceBadge
             sourceName={detail.source.name}
@@ -143,53 +150,66 @@ export function ReaderPage() {
           />
         </div>
 
-        <h1 className={styles.title}>{detail.title}</h1>
+        <h1 className="m-0 break-words text-xl leading-6 font-semibold tracking-normal text-foreground">
+          {detail.title}
+        </h1>
 
         {metaParts.length > 0 && (
-          <div className={styles.meta}>{metaParts.join(' · ')}</div>
+          <div className="text-[13px] text-muted-foreground">
+            {metaParts.join(' · ')}
+          </div>
         )}
 
-        <hr className={styles.divider} />
+        <Separator className="my-0.5" />
 
         {paragraphs.length > 0 ? (
-          <div className={styles.body}>
+          <div className="flex flex-col gap-3.5">
             {paragraphs.map((text, index) => (
-              <p key={index} className={styles.paragraph}>
+              <p
+                key={index}
+                className="m-0 break-words text-base leading-[1.65] text-foreground"
+              >
                 {text}
               </p>
             ))}
           </div>
         ) : (
-          <div className={styles.fallbackCard}>
+          <Card className="gap-3 rounded-card border-border bg-secondary p-4 shadow-none">
             {detail.summary && (
-              <p className={styles.paragraph}>{detail.summary}</p>
+              <p className="m-0 break-words text-base leading-[1.65] text-foreground">
+                {detail.summary}
+              </p>
             )}
-            <p className={styles.fallbackText}>
+            <p className="m-0 text-sm leading-normal text-zinc-600">
               Полный текст статьи не сохранён в{'\u00A0'}приложении. Откройте
               оригинал в{'\u00A0'}браузере.
             </p>
             {safeExternalUrl && (
-              <a
-                href={safeExternalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={styles.externalCta}
+              <Button
+                asChild
+                className="h-[52px] w-full rounded-button px-6 text-sm leading-5 font-semibold"
               >
-                <ExternalLink size={18} strokeWidth={2} />
-                <span>Открыть в браузере</span>
-              </a>
+                <a
+                  href={safeExternalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink className="size-[18px]" strokeWidth={2} />
+                  <span>Открыть в браузере</span>
+                </a>
+              </Button>
             )}
-          </div>
+          </Card>
         )}
 
         {detail.images.length > 0 && (
-          <div className={styles.images}>
+          <div className="mt-1 flex flex-col gap-3">
             {detail.images.map((img) => (
               <img
                 key={img.id}
                 src={img.url}
                 alt={detail.title}
-                className={styles.image}
+                className="w-full rounded-xl border border-border object-cover"
                 loading="lazy"
               />
             ))}

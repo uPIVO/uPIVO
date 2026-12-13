@@ -1,28 +1,29 @@
 import { useEffect, useRef } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { BottomTabBar } from '../../components/BottomTabBar/BottomTabBar';
-import { EmptyState } from '../../components/EmptyState/EmptyState';
-import { FeedCard } from '../../components/FeedCard/FeedCard';
-import { MobileShell } from '../../components/MobileShell/MobileShell';
-import { FeedSkeleton } from '../../components/Skeleton/Skeleton';
-import { TopBar } from '../../components/TopBar/TopBar';
-import { useAppDispatch, useAppSelector } from '../../store';
+import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
+import { EmptyState } from '@/components/EmptyState/EmptyState';
+import { FeedCard } from '@/components/FeedCard/FeedCard';
+import { MobileShell } from '@/components/MobileShell/MobileShell';
+import { FeedSkeleton } from '@/components/Skeleton/Skeleton';
+import { TopBar } from '@/components/TopBar/TopBar';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { useAppDispatch, useAppSelector } from '@/store';
 import {
   loadFeedPage,
   setScrollY,
   toggleBookmark,
   toggleReaction,
-} from '../../store/feedSlice';
+} from '@/store/feedSlice';
 import {
   selectFeedCardItems,
   selectFeedError,
   selectFeedHasMore,
   selectFeedScrollY,
   selectFeedStatus,
-} from '../../store/selectors';
-import { showToast } from '../../store/uiSlice';
-import styles from './FeedPage.module.scss';
+} from '@/store/selectors';
+import { showToast } from '@/store/uiSlice';
 
 export function FeedPage() {
   const navigate = useNavigate();
@@ -93,46 +94,53 @@ export function FeedPage() {
         title="Лента"
         rightSlot={
           <>
-            <button
+            <Button
               type="button"
-              className={styles.iconBtn}
+              variant="outline"
+              size="icon"
+              className="size-11 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary"
               onClick={() => handleStub('Поиск')}
               aria-label="Поиск"
             >
-              <Search size={20} strokeWidth={1.8} />
-            </button>
-            <button
+              <Search className="size-5" strokeWidth={1.8} />
+            </Button>
+            <Button
               type="button"
-              className={styles.iconBtn}
+              variant="outline"
+              size="icon"
+              className="size-11 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary"
               onClick={() => handleStub('Фильтры')}
               aria-label="Фильтры"
             >
-              <SlidersHorizontal size={20} strokeWidth={1.8} />
-            </button>
+              <SlidersHorizontal className="size-5" strokeWidth={1.8} />
+            </Button>
           </>
         }
       />
 
-      <main className={styles.content}>
+      <main className="flex flex-1 flex-col gap-4 p-4">
         {status === 'loading' && cardItems.length === 0 && (
           <FeedSkeleton count={4} />
         )}
 
         {status === 'failed' && cardItems.length === 0 && (
-          <div className={styles.errorCard} role="alert">
-            <p className={styles.errorText}>
+          <Card
+            className="items-center gap-3 rounded-card border-border bg-secondary px-4 py-5 text-center shadow-none"
+            role="alert"
+          >
+            <p className="m-0 text-sm text-zinc-600">
               {error ?? 'Не удалось загрузить ленту'}
             </p>
-            <button
+            <Button
               type="button"
-              className={styles.retryBtn}
+              className="h-[52px] rounded-button px-5 text-sm font-semibold"
               onClick={() => {
                 activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
               }}
             >
               Повторить
-            </button>
-          </div>
+            </Button>
+          </Card>
         )}
 
         {cardItems.map(({ item, targetRef, bookmarked, reaction }) => (
@@ -163,13 +171,16 @@ export function FeedPage() {
         ))}
 
         {status === 'loadingMore' && (
-          <div className={styles.loadingMore} role="status">
+          <div
+            className="py-2 text-center text-[13px] text-muted-foreground"
+            role="status"
+          >
             Загружаем ещё…
           </div>
         )}
 
         {hasMore && status === 'succeeded' && (
-          <div ref={sentinelRef} className={styles.sentinel} aria-hidden="true" />
+          <div ref={sentinelRef} className="h-px w-full" aria-hidden="true" />
         )}
 
         {status === 'succeeded' && cardItems.length === 0 && (

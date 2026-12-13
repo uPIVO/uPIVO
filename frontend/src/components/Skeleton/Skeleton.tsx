@@ -1,20 +1,24 @@
-import styles from './Skeleton.module.scss';
+import { Card } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
 
 export function FeedSkeleton({ count = 3 }: { count?: number }) {
   return (
-    <div aria-label="Загрузка ленты" role="status">
+    <div
+      className="flex flex-col gap-3"
+      aria-label="Загрузка ленты"
+      role="status"
+    >
       {Array.from({ length: count }).map((_, index) => (
-        <div
+        <Card
           key={index}
-          className={styles.card}
-          style={{ marginBottom: 12 }}
+          className="gap-3 rounded-card border-border bg-card p-4 shadow-none"
         >
-          <div className={`${styles.line} ${styles.badge}`} />
-          <div className={`${styles.line} ${styles.title}`} />
-          <div className={`${styles.line} ${styles.titleShort}`} />
-          <div className={`${styles.line} ${styles.body}`} />
-          <div className={`${styles.line} ${styles.bodyShort}`} />
-        </div>
+          <Skeleton className="h-6 w-[110px] rounded-full" />
+          <Skeleton className="h-[18px] w-[92%] rounded-md" />
+          <Skeleton className="h-[18px] w-[68%] rounded-md" />
+          <Skeleton className="h-3.5 w-full rounded-md" />
+          <Skeleton className="h-3.5 w-[78%] rounded-md" />
+        </Card>
       ))}
     </div>
   );
@@ -23,18 +27,18 @@ export function FeedSkeleton({ count = 3 }: { count?: number }) {
 export function DetailSkeleton() {
   return (
     <div
-      className={styles.detailWrap}
+      className="flex flex-col gap-4 p-4"
       aria-label="Загрузка материала"
       role="status"
     >
-      <div className={`${styles.line} ${styles.badge}`} />
-      <div className={`${styles.line} ${styles.title}`} />
-      <div className={`${styles.line} ${styles.titleShort}`} />
-      <div className={styles.card}>
-        <div className={`${styles.line} ${styles.body}`} />
-        <div className={`${styles.line} ${styles.body}`} />
-        <div className={`${styles.line} ${styles.bodyShort}`} />
-      </div>
+      <Skeleton className="h-6 w-[110px] rounded-full" />
+      <Skeleton className="h-[18px] w-[92%] rounded-md" />
+      <Skeleton className="h-[18px] w-[68%] rounded-md" />
+      <Card className="gap-3 rounded-card border-border bg-card p-4 shadow-none">
+        <Skeleton className="h-3.5 w-full rounded-md" />
+        <Skeleton className="h-3.5 w-full rounded-md" />
+        <Skeleton className="h-3.5 w-[78%] rounded-md" />
+      </Card>
     </div>
   );
 }

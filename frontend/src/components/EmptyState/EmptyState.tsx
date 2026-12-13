@@ -1,5 +1,6 @@
 import { Rss } from 'lucide-react';
-import styles from './EmptyState.module.scss';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 
 export interface EmptyStateProps {
   variant: 'empty' | 'end';
@@ -15,15 +16,28 @@ export function EmptyState({ variant, onAddSource }: EmptyStateProps) {
       : 'Вы дошли до\u00A0конца свежего за\u00A0сегодня. Откройте вечерний дайджест или\u00A0вернитесь позже.';
 
   return (
-    <section className={styles.card} aria-label={title}>
-      <span className={styles.iconBox} aria-hidden="true">
-        <Rss size={20} strokeWidth={1.8} />
-      </span>
-      <h2 className={styles.title}>{title}</h2>
-      <p className={styles.description}>{description}</p>
-      <button type="button" className={styles.action} onClick={onAddSource}>
-        <span>Добавить источник</span>
-      </button>
+    <section aria-label={title}>
+      <Card className="items-center gap-3 rounded-card border-border bg-card p-6 text-center shadow-none">
+        <span
+          className="inline-flex size-11 items-center justify-center rounded-[10px] bg-secondary text-zinc-600"
+          aria-hidden="true"
+        >
+          <Rss className="size-5" strokeWidth={1.8} />
+        </span>
+        <h2 className="m-0 text-base leading-6 font-semibold text-foreground">
+          {title}
+        </h2>
+        <p className="m-0 max-w-[280px] text-sm leading-5 font-normal text-zinc-600">
+          {description}
+        </p>
+        <Button
+          type="button"
+          className="h-[52px] w-full rounded-button px-6 text-sm leading-5 font-semibold"
+          onClick={onAddSource}
+        >
+          <span>Добавить источник</span>
+        </Button>
+      </Card>
     </section>
   );
 }

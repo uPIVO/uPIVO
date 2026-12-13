@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { ChevronLeft, ExternalLink } from 'lucide-react';
-import { getSafeExternalUrl } from '../../utils/formatDomain';
-import styles from './TopBar.module.scss';
+import { Button } from '@/components/ui/button';
+import { getSafeExternalUrl } from '@/utils/formatDomain';
 
 export interface TopBarProps {
   variant: 'main' | 'back' | 'cluster' | 'reader';
@@ -10,6 +10,9 @@ export interface TopBarProps {
   rightSlot?: ReactNode;
   externalUrl?: string;
 }
+
+const headerClass =
+  'sticky top-0 z-20 flex h-[57px] items-center justify-between gap-2 border-b border-border bg-background px-3 py-1.5';
 
 export function TopBar({
   variant,
@@ -20,11 +23,15 @@ export function TopBar({
 }: TopBarProps) {
   if (variant === 'main') {
     return (
-      <header className={styles.topBar}>
-        <div className={styles.left}>
-          <h1 className={styles.titleMain}>{title}</h1>
+      <header className={headerClass}>
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <h1 className="m-0 text-xl leading-6 font-semibold tracking-normal text-foreground">
+            {title}
+          </h1>
         </div>
-        {rightSlot && <div className={styles.actions}>{rightSlot}</div>}
+        {rightSlot && (
+          <div className="flex shrink-0 items-center gap-1">{rightSlot}</div>
+        )}
       </header>
     );
   }
@@ -32,51 +39,69 @@ export function TopBar({
   if (variant === 'reader') {
     const safeUrl = getSafeExternalUrl(externalUrl);
     return (
-      <header className={`${styles.topBar} ${styles.compactLeft}`}>
-        <button
+      <header className={headerClass}>
+        <Button
           type="button"
-          className={styles.doneBtn}
+          variant="ghost"
+          className="h-11 shrink-0 rounded-lg px-2 text-sm leading-5 font-semibold text-foreground hover:bg-secondary"
           onClick={onBack}
           aria-label="Готово"
         >
           Готово
-        </button>
-        <span className={styles.domain} title={title}>
+        </Button>
+        <span
+          className="inline-flex h-[34px] min-w-0 flex-1 items-center justify-center truncate rounded-lg bg-secondary px-2.5 text-xs leading-4 font-medium text-zinc-600"
+          title={title}
+        >
           {title}
         </span>
         {safeUrl ? (
-          <a
-            href={safeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={styles.readerIconBtn}
-            aria-label="Открыть в браузере"
+          <Button
+            variant="ghost"
+            size="icon"
+            asChild
+            className="size-11 shrink-0 rounded-lg text-foreground hover:bg-secondary"
           >
-            <ExternalLink size={16} strokeWidth={1.8} />
-          </a>
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Открыть в браузере"
+            >
+              <ExternalLink className="size-4" strokeWidth={1.8} />
+            </a>
+          </Button>
         ) : (
-          <span className={styles.readerIconBtn} aria-hidden="true" />
+          <span className="size-11 shrink-0" aria-hidden="true" />
         )}
       </header>
     );
   }
 
   return (
-    <header className={`${styles.topBar} ${styles.compactLeft}`}>
-      <div className={styles.left}>
+    <header className={headerClass}>
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         {onBack && (
-          <button
+          <Button
             type="button"
-            className={styles.iconBtn}
+            variant="outline"
+            size="icon"
+            className="size-11 shrink-0 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary active:bg-border"
             onClick={onBack}
             aria-label="Назад"
           >
-            <ChevronLeft size={16} strokeWidth={1.8} />
-          </button>
+            <ChevronLeft className="size-4" strokeWidth={1.8} />
+          </Button>
         )}
-        {title && <h1 className={styles.titleSecondary}>{title}</h1>}
+        {title && (
+          <h1 className="m-0 truncate text-base leading-6 font-semibold tracking-normal text-foreground">
+            {title}
+          </h1>
+        )}
       </div>
-      {rightSlot && <div className={styles.actions}>{rightSlot}</div>}
+      {rightSlot && (
+        <div className="flex shrink-0 items-center gap-1">{rightSlot}</div>
+      )}
     </header>
   );
 }

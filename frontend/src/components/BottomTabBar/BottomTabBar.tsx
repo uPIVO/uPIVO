@@ -1,7 +1,11 @@
 import { Bookmark, MoreHorizontal, Newspaper, Sparkles } from 'lucide-react';
-import { useAppDispatch } from '../../store';
-import { showToast } from '../../store/uiSlice';
-import styles from './BottomTabBar.module.scss';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { useAppDispatch } from '@/store';
+import { showToast } from '@/store/uiSlice';
+
+const tabBaseClass =
+  'h-12 flex-1 flex-col gap-1 rounded-lg px-2 text-xs leading-4 font-medium text-zinc-600 hover:bg-transparent hover:text-foreground';
 
 export function BottomTabBar() {
   const dispatch = useAppDispatch();
@@ -11,42 +15,52 @@ export function BottomTabBar() {
   };
 
   return (
-    <nav className={styles.tabBar} aria-label="Основная навигация">
-      <button
+    <nav
+      className="sticky bottom-0 z-20 flex items-center gap-1 border-t border-border bg-background px-3 pt-2 pb-[calc(6px+env(safe-area-inset-bottom,0px))]"
+      aria-label="Основная навигация"
+    >
+      <Button
         type="button"
-        className={`${styles.tab} ${styles.active}`}
+        variant="ghost"
+        className={cn(
+          tabBaseClass,
+          'bg-secondary font-semibold text-foreground hover:bg-secondary',
+        )}
         aria-current="page"
       >
-        <Newspaper size={18} strokeWidth={1.8} />
+        <Newspaper className="size-[18px]" strokeWidth={1.8} />
         <span>Лента</span>
-      </button>
+      </Button>
 
-      <button
+      <Button
         type="button"
-        className={styles.tab}
+        variant="ghost"
+        className={tabBaseClass}
         onClick={() => handleStubClick('Дайджест')}
       >
-        <Sparkles size={18} strokeWidth={1.8} />
+        <Sparkles className="size-[18px]" strokeWidth={1.8} />
         <span>Дайджест</span>
-      </button>
+      </Button>
 
-      <button
+      <Button
         type="button"
-        className={styles.tab}
+        variant="ghost"
+        className={tabBaseClass}
         onClick={() => handleStubClick('Избранное')}
       >
-        <Bookmark size={18} strokeWidth={1.8} />
+        <Bookmark className="size-[18px]" strokeWidth={1.8} />
         <span>Избранное</span>
-      </button>
+      </Button>
 
-      <button
+      <Button
         type="button"
-        className={styles.tab}
+        variant="ghost"
+        className={tabBaseClass}
         onClick={() => handleStubClick('Ещё')}
       >
-        <MoreHorizontal size={18} strokeWidth={1.8} />
+        <MoreHorizontal className="size-[18px]" strokeWidth={1.8} />
         <span>Ещё</span>
-      </button>
+      </Button>
     </nav>
   );
 }
