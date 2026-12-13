@@ -285,7 +285,7 @@ def validate_env(
 
     # 4. Расписание фонового сбора
     for bool_key, default_val in (
-        ("SCHEDULED_PIPELINE_ENABLED", "true"),
+        ("SCHEDULED_PIPELINE_ENABLED", "false"),
         ("SCHEDULED_PAID_AI_ENABLED", "true"),
     ):
         raw_bool = env_values.get(bool_key, default_val).strip()

@@ -47,7 +47,7 @@
      - `HTTP_PORT=8080`
      - `AUTH_COOKIE_SECURE=false` — обязательно для работы `HttpOnly` cookie сессии по `http://<ip>:8080`. При будущем подключении домена с HTTPS в `deploy/Caddyfile` замените `:8080` на домен и переключите `AUTH_COOKIE_SECURE=true`.
    - **Фоновый сбор**:
-     - `SCHEDULED_PIPELINE_ENABLED=true` включён по умолчанию для продакшена.
+     - `SCHEDULED_PIPELINE_ENABLED=false` выключен по умолчанию, чтобы не расходовать AI-токены автоматически (включается явно установкой `true`).
 
 ## 2. Локальная проверка (`--dry-run`)
 
