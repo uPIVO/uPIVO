@@ -1,0 +1,24 @@
+# Единая HTTP-точка входа UPIVO (порт 8080, HTTP-режим без домена).
+# Для будущего подключения домена с автоматическим HTTPS достаточно заменить :8080 на доменное имя.
+:8080 {
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	@backend {
+		path /api/* /media/* /health /health/*
+	}
+
+	handle @backend {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv/www
+		encode zstd gzip
+		try_files {path} /index.html
+		file_server
+	}
+}
