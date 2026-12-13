@@ -8,7 +8,9 @@ describe('apiRequest abort handling', () => {
 
   it('rethrows DOMException AbortError without wrapping it in ApiError', async () => {
     const abortError = new DOMException('The operation was aborted.', 'AbortError');
-    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(abortError);
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(abortError);
 
     const controller = new AbortController();
     controller.abort();
@@ -17,6 +19,10 @@ describe('apiRequest abort handling', () => {
       signal: controller.signal,
     }).catch((err: unknown) => err);
 
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/feed',
+      expect.objectContaining({ signal: controller.signal }),
+    );
     expect(caught).toBe(abortError);
     expect(caught).not.toBeInstanceOf(ApiError);
     expect(isAbortError(caught)).toBe(true);

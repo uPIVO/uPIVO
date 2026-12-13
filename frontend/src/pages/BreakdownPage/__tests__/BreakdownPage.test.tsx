@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -185,5 +186,121 @@ describe('BreakdownPage', () => {
     expect(screen.getByText('Источники (2)')).toBeInTheDocument();
     expect(screen.getByText('Разбор на Habr')).toBeInTheDocument();
     expect(screen.getByText('Пост в Telegram')).toBeInTheDocument();
+  });
+
+  it('completes initial detail load under React StrictMode without stalling', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/auth/login')) {
+        return Promise.resolve(
+          jsonResponse({
+            token: 't',
+            token_type: 'bearer',
+            user_id: 1,
+            email: 'u@e.ru',
+          }),
+        );
+      }
+      if (url.startsWith('/api/feed/25')) {
+        return new Promise((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+          queueMicrotask(() => {
+            if (!init?.signal?.aborted) {
+              resolve(
+                jsonResponse({
+                  id: 25,
+                  title: 'Разбор в StrictMode',
+                  summary: 'Вывод из StrictMode',
+                  body_text: 'Полный текст',
+                  author: 'Автор',
+                  published_at: '2026-12-11T10:00:00Z',
+                  original_url: 'https://habr.com/ru/articles/25/',
+                  source: { id: 1, name: 'Habr', type: 'habr' },
+                  tags: [],
+                  extracted_entities: null,
+                  is_cluster: false,
+                  cluster_id: null,
+                  items_count: 1,
+                  related_items: [],
+                  images: [],
+                }),
+              );
+            }
+          });
+        });
+      }
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          jsonResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+      return Promise.resolve(jsonResponse([]));
+    });
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+
+    render(
+      <StrictMode>
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/item/25']}>
+            <Routes>
+              <Route path="/item/:id" element={<BreakdownPage />} />
+            </Routes>
+          </MemoryRouter>
+        </Provider>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByText('Разбор в StrictMode')).toBeInTheDocument();
+    expect(store.getState().feed.detailStatus[25]).toBe('succeeded');
+    expect(store.getState().feed.detailError[25]).toBeNull();
+  });
+
+  it('aborts in-flight detail request on unmount and resets detailStatus cleanly', async () => {
+    let capturedSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          token: 't',
+          token_type: 'bearer',
+          user_id: 1,
+          email: 'u@e.ru',
+        }),
+      )
+      .mockImplementationOnce((_input, init) => {
+        capturedSignal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+
+    const { unmount } = render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/item/26']}>
+          <Routes>
+            <Route path="/item/:id" element={<BreakdownPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(store.getState().feed.detailStatus[26]).toBe('loading');
+    unmount();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    await waitFor(() => {
+      expect(store.getState().feed.detailStatus[26]).toBe('idle');
+    });
+    expect(store.getState().feed.detailError[26]).toBeNull();
   });
 });

@@ -55,22 +55,24 @@ export const selectFeedCardItems = createSelector(
     }),
 );
 
-export const selectIsItemBookmarked = createSelector(
-  [selectFeedItemDetail, selectBookmarkedKeys],
-  (detail, bookmarkedKeys): boolean => {
-    if (!detail) {
-      return false;
-    }
-    return Boolean(bookmarkedKeys[getTargetRef(detail).targetKey]);
-  },
-);
+export const selectIsItemBookmarked = (
+  state: RootState,
+  itemId: number,
+): boolean => {
+  const detail = state.feed.detailsById[itemId];
+  if (!detail) {
+    return false;
+  }
+  return Boolean(state.feed.bookmarkedKeys[getTargetRef(detail).targetKey]);
+};
 
-export const selectItemReaction = createSelector(
-  [selectFeedItemDetail, selectReactionsByKey],
-  (detail, reactionsByKey): FeedbackType | undefined => {
-    if (!detail) {
-      return undefined;
-    }
-    return reactionsByKey[getTargetRef(detail).targetKey];
-  },
-);
+export const selectItemReaction = (
+  state: RootState,
+  itemId: number,
+): FeedbackType | undefined => {
+  const detail = state.feed.detailsById[itemId];
+  if (!detail) {
+    return undefined;
+  }
+  return state.feed.reactionsByKey[getTargetRef(detail).targetKey];
+};

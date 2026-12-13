@@ -30,10 +30,12 @@ export interface FeedState {
   hasMore: boolean;
   status: 'idle' | 'loading' | 'loadingMore' | 'succeeded' | 'failed';
   error: string | null;
+  activeFeedRequestId: string | null;
   scrollY: number;
   detailsById: Record<number, FeedItemDetail>;
   detailStatus: Record<number, 'idle' | 'loading' | 'succeeded' | 'failed'>;
   detailError: Record<number, string | null>;
+  activeDetailRequestIds: Record<number, string | undefined>;
   bookmarkedKeys: Record<string, boolean>;
   favoritesHydrated: boolean;
   reactionsByKey: Record<string, FeedbackType | undefined>;
@@ -48,10 +50,12 @@ const initialState: FeedState = {
   hasMore: true,
   status: 'idle',
   error: null,
+  activeFeedRequestId: null,
   scrollY: 0,
   detailsById: {},
   detailStatus: {},
   detailError: {},
+  activeDetailRequestIds: {},
   bookmarkedKeys: {},
   favoritesHydrated: false,
   reactionsByKey: {},
@@ -60,6 +64,19 @@ const initialState: FeedState = {
 
 function makeKey(targetType: TargetType, targetId: number): string {
   return `${targetType}:${targetId}`;
+}
+
+const activeSignals = new Map<string, AbortSignal>();
+
+function isRequestInFlight(requestId: string | null | undefined): boolean {
+  if (!requestId) {
+    return false;
+  }
+  const signal = activeSignals.get(requestId);
+  if (signal?.aborted) {
+    return false;
+  }
+  return true;
 }
 
 export const loadFeedPage = createAsyncThunk<
@@ -75,18 +92,19 @@ export const loadFeedPage = createAsyncThunk<
   { state: RootState; rejectValue: string }
 >(
   'feed/loadPage',
-  async (arg, { getState, rejectWithValue, signal }) => {
-    const reset = arg?.reset ?? false;
-    const state = getState();
-    const userId = state.auth.session?.userId;
-    if (!userId) {
-      return rejectWithValue('Требуется авторизация');
-    }
-
-    const limit = state.feed.limit;
-    const offset = reset ? 0 : state.feed.offset;
-
+  async (arg, { getState, rejectWithValue, signal, requestId }) => {
+    activeSignals.set(requestId, signal);
     try {
+      const reset = arg?.reset ?? false;
+      const state = getState();
+      const userId = state.auth.session?.userId;
+      if (!userId) {
+        return rejectWithValue('Требуется авторизация');
+      }
+
+      const limit = state.feed.limit;
+      const offset = reset ? 0 : state.feed.offset;
+
       const response = await fetchFeed({ userId, limit, offset, signal });
 
       const feedItemIds: number[] = [];
@@ -152,12 +170,17 @@ export const loadFeedPage = createAsyncThunk<
         return rejectWithValue(err.detail);
       }
       return rejectWithValue('Не удалось загрузить ленту');
+    } finally {
+      activeSignals.delete(requestId);
     }
   },
   {
     condition: (arg, { getState }) => {
-      const { status, hasMore } = getState().feed;
-      if (status === 'loading' || status === 'loadingMore') {
+      const { status, hasMore, activeFeedRequestId } = getState().feed;
+      if (
+        (status === 'loading' || status === 'loadingMore') &&
+        isRequestInFlight(activeFeedRequestId)
+      ) {
         return false;
       }
       const reset = arg?.reset ?? false;
@@ -179,13 +202,15 @@ export const loadItemDetail = createAsyncThunk<
   { state: RootState; rejectValue: string }
 >(
   'feed/loadItemDetail',
-  async (itemId, { getState, rejectWithValue, signal }) => {
-    const state = getState();
-    const userId = state.auth.session?.userId;
-    if (!userId) {
-      return rejectWithValue('Требуется авторизация');
-    }
+  async (itemId, { getState, rejectWithValue, signal, requestId }) => {
+    activeSignals.set(requestId, signal);
     try {
+      const state = getState();
+      const userId = state.auth.session?.userId;
+      if (!userId) {
+        return rejectWithValue('Требуется авторизация');
+      }
+
       const detail = await fetchFeedItemDetail(itemId, userId, signal);
       const ref = getTargetRef(detail);
       const shouldHydrateFavorites = !state.feed.favoritesHydrated;
@@ -230,11 +255,21 @@ export const loadItemDetail = createAsyncThunk<
         return rejectWithValue(err.detail);
       }
       return rejectWithValue('Не удалось загрузить разбор');
+    } finally {
+      activeSignals.delete(requestId);
     }
   },
   {
-    condition: (itemId, { getState }) =>
-      getState().feed.detailStatus[itemId] !== 'loading',
+    condition: (itemId, { getState }) => {
+      const { detailStatus, activeDetailRequestIds } = getState().feed;
+      if (
+        detailStatus[itemId] === 'loading' &&
+        isRequestInFlight(activeDetailRequestIds[itemId])
+      ) {
+        return false;
+      }
+      return true;
+    },
   },
 );
 
@@ -314,11 +349,17 @@ const feedSlice = createSlice({
     builder
       .addCase(loadFeedPage.pending, (state, action) => {
         const reset = action.meta.arg?.reset ?? false;
+        state.activeFeedRequestId = action.meta.requestId;
         state.status =
           reset || state.items.length === 0 ? 'loading' : 'loadingMore';
         state.error = null;
       })
       .addCase(loadFeedPage.fulfilled, (state, action) => {
+        if (state.activeFeedRequestId !== action.meta.requestId) {
+          return;
+        }
+        state.activeFeedRequestId = null;
+
         const { items, total, offset, reset, bookmarkedKeys, reactionsByKey } =
           action.payload;
         if (reset) {
@@ -343,6 +384,11 @@ const feedSlice = createSlice({
         }
       })
       .addCase(loadFeedPage.rejected, (state, action) => {
+        if (state.activeFeedRequestId !== action.meta.requestId) {
+          return;
+        }
+        state.activeFeedRequestId = null;
+
         if (action.meta.aborted) {
           state.status = state.items.length > 0 ? 'succeeded' : 'idle';
           return;
@@ -352,10 +398,17 @@ const feedSlice = createSlice({
       })
       .addCase(loadItemDetail.pending, (state, action) => {
         const id = action.meta.arg;
+        state.activeDetailRequestIds[id] = action.meta.requestId;
         state.detailStatus[id] = 'loading';
         state.detailError[id] = null;
       })
       .addCase(loadItemDetail.fulfilled, (state, action) => {
+        const id = action.meta.arg;
+        if (state.activeDetailRequestIds[id] !== action.meta.requestId) {
+          return;
+        }
+        delete state.activeDetailRequestIds[id];
+
         const { detail, bookmarkedKeys, reactionsByKey } = action.payload;
         state.detailsById[detail.id] = detail;
         state.detailStatus[detail.id] = 'succeeded';
@@ -371,6 +424,11 @@ const feedSlice = createSlice({
       })
       .addCase(loadItemDetail.rejected, (state, action) => {
         const id = action.meta.arg;
+        if (state.activeDetailRequestIds[id] !== action.meta.requestId) {
+          return;
+        }
+        delete state.activeDetailRequestIds[id];
+
         if (action.meta.aborted) {
           state.detailStatus[id] = state.detailsById[id] ? 'succeeded' : 'idle';
           return;
