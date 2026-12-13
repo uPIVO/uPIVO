@@ -38,3 +38,8 @@ class LoginResponse(BaseModel):
     token_type: str = "bearer"
     user_id: int
     email: str
+
+
+class CurrentUserResponse(BaseModel):
+    user_id: int
+    email: str

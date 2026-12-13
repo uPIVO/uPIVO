@@ -1,10 +1,12 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+DEV_DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
 class Settings(BaseSettings):
@@ -47,6 +49,11 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     auth_token_secret: SecretStr = SecretStr("")
     auth_token_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, gt=0)
+    # Параметры HttpOnly session cookie и явного CORS.
+    auth_cookie_name: str = "upivo_session"
+    auth_cookie_secure: bool | None = None
+    auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    cors_allow_origins: str = ""
     # Хранилище изображений и сбор комментариев (001-parser-images-comments).
     media_storage_dir: str = "/var/lib/upivo/media"
     media_public_base_url: str = "/media"
@@ -55,6 +62,34 @@ class Settings(BaseSettings):
     community_opinion_min_comments: int = Field(default=3, ge=1)
     youtube_api_key: SecretStr = SecretStr("")
     digest_display_timezone: str = "Europe/Moscow"
+
+    @field_validator("auth_cookie_samesite", mode="before")
+    @classmethod
+    def _normalize_samesite(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @property
+    def effective_auth_cookie_secure(self) -> bool:
+        """Возвращает итоговый флаг Secure для auth cookie с учётом окружения."""
+        if self.auth_cookie_secure is not None:
+            return self.auth_cookie_secure
+        return self.app_env.strip().lower() != "development"
+
+    @property
+    def resolved_cors_allow_origins(self) -> list[str]:
+        """Возвращает явный список разрешённых CORS origins и запрещает wildcard '*'."""
+        origins = [
+            origin.strip() for origin in self.cors_allow_origins.split(",") if origin.strip()
+        ]
+        if "*" in origins:
+            raise ValueError("CORS_ALLOW_ORIGINS не может содержать '*' при allow_credentials=True")
+        if origins:
+            return origins
+        if self.app_env.strip().lower() == "development":
+            return list(DEV_DEFAULT_CORS_ORIGINS)
+        return []
 
 
 @lru_cache

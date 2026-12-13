@@ -1,8 +1,8 @@
-"""Shared signed Bearer authentication. No development identity fallbacks."""
+"""Двухрежимная JWT-аутентификация: HttpOnly cookie (приоритет) и Bearer fallback."""
 
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -15,25 +15,43 @@ security = HTTPBearer(auto_error=False)
 
 
 def get_auth_secret() -> str:
+    """Возвращает секрет подписи JWT или завершается с 503, если секрет не настроен."""
     secret = get_settings().auth_token_secret.get_secret_value()
     if len(secret) < 32 or secret == "dev-only-change-me":
         raise HTTPException(status_code=503, detail="Authentication is not configured")
     return secret
 
 
-def get_current_user_id(
+def get_current_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
     db: Annotated[Session, Depends(get_db)],
-) -> int:
-    if credentials is None:
+) -> User:
+    """Проверяет JWT из HttpOnly cookie (fail-closed) или из Authorization: Bearer."""
+    settings = get_settings()
+    if settings.auth_cookie_name in request.cookies:
+        token = request.cookies.get(settings.auth_cookie_name, "")
+    elif credentials is not None:
+        token = credentials.credentials
+    else:
         raise _unauthorized()
+
     try:
-        user_id = read_user_id(credentials.credentials, get_auth_secret())
+        user_id = read_user_id(token, get_auth_secret())
     except InvalidTokenError as exc:
         raise _unauthorized() from exc
-    if db.get(User, user_id) is None:
+
+    user = db.get(User, user_id)
+    if user is None:
         raise _unauthorized()
-    return user_id
+    return user
+
+
+def get_current_user_id(
+    user: Annotated[User, Depends(get_current_user)],
+) -> int:
+    """Возвращает идентификатор аутентифицированного пользователя."""
+    return user.id
 
 
 def _unauthorized() -> HTTPException:
