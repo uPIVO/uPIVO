@@ -1,3 +1,5 @@
+import axios from 'axios';
+
 export class ApiError extends Error {
   status: number;
   detail: string;
@@ -13,10 +15,19 @@ export class ApiError extends Error {
 }
 
 export function isAbortError(err: unknown): boolean {
+  if (axios.isCancel(err)) {
+    return true;
+  }
+  if (axios.isAxiosError(err) && err.code === 'ERR_CANCELED') {
+    return true;
+  }
   if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
     return err.name === 'AbortError';
   }
-  return err instanceof Error && err.name === 'AbortError';
+  return (
+    err instanceof Error &&
+    (err.name === 'AbortError' || err.name === 'CanceledError')
+  );
 }
 
 type TokenGetter = () => string | null;
@@ -33,6 +44,12 @@ export function configureApiClient(options: {
   onUnauthorized = options.onUnauthorized;
 }
 
+export const httpClient = axios.create({
+  headers: {
+    Accept: 'application/json',
+  },
+});
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
@@ -40,25 +57,30 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-async function extractErrorDetail(
-  response: Response,
-): Promise<{ detail: string; rawDetail?: unknown }> {
-  try {
-    const data = (await response.json()) as { detail?: unknown };
-    if (typeof data.detail === 'string' && data.detail.trim()) {
-      return { detail: data.detail, rawDetail: data.detail };
+function extractErrorDetail(
+  status: number,
+  data: unknown,
+): { detail: string; rawDetail?: unknown } {
+  if (typeof data === 'object' && data !== null && 'detail' in data) {
+    const detail = (data as { detail?: unknown }).detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      return { detail, rawDetail: detail };
     }
-    if (Array.isArray(data.detail) && data.detail.length > 0) {
-      const first = data.detail[0] as { msg?: string };
-      if (first?.msg) {
-        return { detail: first.msg, rawDetail: data.detail };
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first: unknown = detail[0];
+      if (
+        typeof first === 'object' &&
+        first !== null &&
+        'msg' in first &&
+        typeof (first as { msg?: unknown }).msg === 'string' &&
+        (first as { msg: string }).msg.trim()
+      ) {
+        return { detail: (first as { msg: string }).msg, rawDetail: detail };
       }
-      return { detail: `Ошибка запроса (${response.status})`, rawDetail: data.detail };
+      return { detail: `Ошибка запроса (${status})`, rawDetail: detail };
     }
-  } catch {
-    // Ignore JSON parse errors on non-JSON error responses
   }
-  return { detail: `Ошибка запроса (${response.status})` };
+  return { detail: `Ошибка запроса (${status})` };
 }
 
 export async function apiRequest<T>(
@@ -81,34 +103,35 @@ export async function apiRequest<T>(
     }
   }
 
-  let response: Response;
   try {
-    response = await fetch(path, {
+    const response = await httpClient.request<T>({
+      url: path,
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      data: body,
       signal,
     });
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return response.data;
   } catch (err: unknown) {
     if (isAbortError(err)) {
       throw err;
     }
+
+    if (axios.isAxiosError(err) && err.response) {
+      const { status, data } = err.response;
+      if (status === 401 && !skipAuth) {
+        onUnauthorized?.();
+        throw new ApiError(401, 'Сессия истекла, войдите снова');
+      }
+      const { detail, rawDetail } = extractErrorDetail(status, data);
+      throw new ApiError(status, detail, rawDetail);
+    }
+
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение.');
   }
-
-  if (response.status === 401 && !skipAuth) {
-    onUnauthorized?.();
-    throw new ApiError(401, 'Сессия истекла, войдите снова');
-  }
-
-  if (!response.ok) {
-    const { detail, rawDetail } = await extractErrorDetail(response);
-    throw new ApiError(response.status, detail, rawDetail);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return (await response.json()) as T;
 }

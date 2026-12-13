@@ -1,5 +1,11 @@
+import type { AxiosResponse } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { configureApiClient } from '../../api/client';
+import { configureApiClient, httpClient } from '../../api/client';
+import {
+  axiosCanceledError,
+  axiosHttpError,
+  axiosResponse,
+} from '../../test/httpMock';
 import { loginThunk } from '../authSlice';
 import {
   loadFeedPage,
@@ -8,13 +14,6 @@ import {
   toggleReaction,
 } from '../feedSlice';
 import { createAppStore } from '../index';
-
-function jsonResponse(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
 
 describe('feedSlice', () => {
   beforeEach(() => {
@@ -27,10 +26,10 @@ describe('feedSlice', () => {
   });
 
   it('loads feed page and hydrates bookmarks and reactions', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
@@ -38,7 +37,7 @@ describe('feedSlice', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           items: [
             {
               id: 10,
@@ -60,7 +59,7 @@ describe('feedSlice', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           items: [
             {
               id: 99,
@@ -80,7 +79,7 @@ describe('feedSlice', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse([
+        axiosResponse([
           {
             id: 5,
             user_id: 1,
@@ -105,18 +104,18 @@ describe('feedSlice', () => {
   });
 
   it('rolls back bookmark and reaction on API error and shows toast', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
           email: 'a@b.ru',
         }),
       )
-      .mockResolvedValueOnce(jsonResponse({ detail: 'Server error' }, 500))
-      .mockResolvedValueOnce(jsonResponse({ detail: 'Server error' }, 500));
+      .mockRejectedValueOnce(axiosHttpError({ detail: 'Server error' }, 500))
+      .mockRejectedValueOnce(axiosHttpError({ detail: 'Server error' }, 500));
 
     const store = createAppStore();
     await store.dispatch(loginThunk({ email: 'a@b.ru', password: '123' }));
@@ -143,10 +142,10 @@ describe('feedSlice', () => {
   });
 
   it('resets status cleanly without UI error when loadFeedPage is aborted', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
@@ -154,10 +153,12 @@ describe('feedSlice', () => {
         }),
       )
       .mockImplementationOnce(
-        (_input, init) =>
+        (config) =>
           new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('Aborted', 'AbortError'));
+            const signal =
+              config.signal instanceof AbortSignal ? config.signal : undefined;
+            signal?.addEventListener('abort', () => {
+              reject(axiosCanceledError());
             });
           }),
       );
@@ -170,7 +171,7 @@ describe('feedSlice', () => {
 
     // Duplicate in-flight call should be skipped by condition
     const duplicate = store.dispatch(loadFeedPage({ reset: true }));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestMock).toHaveBeenCalledTimes(2);
     await duplicate;
 
     pending.abort();
@@ -181,10 +182,10 @@ describe('feedSlice', () => {
   });
 
   it('keeps succeeded status when loadMore is aborted and skips loadMore when hasMore is false', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
@@ -192,7 +193,7 @@ describe('feedSlice', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           items: [
             {
               id: 10,
@@ -214,14 +215,16 @@ describe('feedSlice', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
       )
-      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(axiosResponse([]))
       .mockImplementationOnce(
-        (_input, init) =>
+        (config) =>
           new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('Aborted', 'AbortError'));
+            const signal =
+              config.signal instanceof AbortSignal ? config.signal : undefined;
+            signal?.addEventListener('abort', () => {
+              reject(axiosCanceledError());
             });
           }),
       );
@@ -241,9 +244,9 @@ describe('feedSlice', () => {
     expect(store.getState().feed.error).toBeNull();
 
     // Load second (final) page so hasMore becomes false
-    fetchMock
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           items: [
             {
               id: 11,
@@ -264,21 +267,21 @@ describe('feedSlice', () => {
           offset: 1,
         }),
       )
-      .mockResolvedValueOnce(jsonResponse([]));
+      .mockResolvedValueOnce(axiosResponse([]));
 
     await store.dispatch(loadFeedPage());
     expect(store.getState().feed.hasMore).toBe(false);
 
-    const callsBefore = fetchMock.mock.calls.length;
+    const callsBefore = requestMock.mock.calls.length;
     await store.dispatch(loadFeedPage());
-    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+    expect(requestMock.mock.calls.length).toBe(callsBefore);
   });
 
   it('resets detailStatus cleanly without UI error when loadItemDetail is aborted', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
@@ -286,10 +289,12 @@ describe('feedSlice', () => {
         }),
       )
       .mockImplementationOnce(
-        (_input, init) =>
+        (config) =>
           new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('Aborted', 'AbortError'));
+            const signal =
+              config.signal instanceof AbortSignal ? config.signal : undefined;
+            signal?.addEventListener('abort', () => {
+              reject(axiosCanceledError());
             });
           }),
       );
@@ -302,7 +307,7 @@ describe('feedSlice', () => {
 
     // Duplicate in-flight detail load for same id should be skipped by condition
     const duplicate = store.dispatch(loadItemDetail(42));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestMock).toHaveBeenCalledTimes(2);
     await duplicate;
 
     pending.abort();
@@ -313,26 +318,28 @@ describe('feedSlice', () => {
   });
 
   it('propagates signal to secondary hydration calls and aborts cleanly during hydration', async () => {
-    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    const seenSignals: Array<AbortSignal | undefined> = [];
     let hydrationStartedResolve: (() => void) | undefined;
     const hydrationStarted = new Promise<void>((resolve) => {
       hydrationStartedResolve = resolve;
     });
 
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
           email: 'a@b.ru',
         }),
       )
-      .mockImplementationOnce((_input, init) => {
-        seenSignals.push(init?.signal);
+      .mockImplementationOnce((config) => {
+        const signal =
+          config.signal instanceof AbortSignal ? config.signal : undefined;
+        seenSignals.push(signal);
         return Promise.resolve(
-          jsonResponse({
+          axiosResponse({
             items: [
               {
                 id: 10,
@@ -354,14 +361,16 @@ describe('feedSlice', () => {
           }),
         );
       })
-      .mockImplementation((_input, init) => {
-        seenSignals.push(init?.signal);
+      .mockImplementation((config) => {
+        const signal =
+          config.signal instanceof AbortSignal ? config.signal : undefined;
+        seenSignals.push(signal);
         if (seenSignals.length >= 3) {
           hydrationStartedResolve?.();
         }
         return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(new DOMException('Aborted', 'AbortError'));
+          signal?.addEventListener('abort', () => {
+            reject(axiosCanceledError());
           });
         });
       });
@@ -388,13 +397,13 @@ describe('feedSlice', () => {
   });
 
   it('ignores stale aborted rejected actions when a newer request is already in-flight', async () => {
-    let resolveSecondFeed: ((res: Response) => void) | undefined;
-    let resolveSecondDetail: ((res: Response) => void) | undefined;
+    let resolveSecondFeed: ((res: AxiosResponse<unknown>) => void) | undefined;
+    let resolveSecondDetail: ((res: AxiosResponse<unknown>) => void) | undefined;
 
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 'tok-1',
           token_type: 'bearer',
           user_id: 1,
@@ -403,10 +412,12 @@ describe('feedSlice', () => {
       )
       // Feed req1 (will be aborted)
       .mockImplementationOnce(
-        (_input, init) =>
+        (config) =>
           new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('Aborted', 'AbortError'));
+            const signal =
+              config.signal instanceof AbortSignal ? config.signal : undefined;
+            signal?.addEventListener('abort', () => {
+              reject(axiosCanceledError());
             });
           }),
       )
@@ -418,15 +429,17 @@ describe('feedSlice', () => {
           }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
       )
-      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(axiosResponse([]))
       // Detail req1 (will be aborted)
       .mockImplementationOnce(
-        (_input, init) =>
+        (config) =>
           new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new DOMException('Aborted', 'AbortError'));
+            const signal =
+              config.signal instanceof AbortSignal ? config.signal : undefined;
+            signal?.addEventListener('abort', () => {
+              reject(axiosCanceledError());
             });
           }),
       )
@@ -437,7 +450,7 @@ describe('feedSlice', () => {
             resolveSecondDetail = resolve;
           }),
       )
-      .mockResolvedValueOnce(jsonResponse([]));
+      .mockResolvedValueOnce(axiosResponse([]));
 
     const store = createAppStore();
     await store.dispatch(loginThunk({ email: 'a@b.ru', password: '123' }));
@@ -453,7 +466,7 @@ describe('feedSlice', () => {
     expect(store.getState().feed.error).toBeNull();
 
     resolveSecondFeed?.(
-      jsonResponse({
+      axiosResponse({
         items: [
           {
             id: 77,
@@ -489,7 +502,7 @@ describe('feedSlice', () => {
     expect(store.getState().feed.detailError[77]).toBeNull();
 
     resolveSecondDetail?.(
-      jsonResponse({
+      axiosResponse({
         id: 77,
         title: 'Свежий пост',
         summary: 'Выжимка',

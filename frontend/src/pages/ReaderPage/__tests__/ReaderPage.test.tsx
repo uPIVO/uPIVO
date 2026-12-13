@@ -3,16 +3,11 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { httpClient } from '../../../api/client';
 import { createAppStore } from '../../../store';
 import { loginThunk } from '../../../store/authSlice';
+import { axiosCanceledError, axiosResponse } from '../../../test/httpMock';
 import { ReaderPage } from '../ReaderPage';
-
-function jsonResponse(body: unknown) {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
 
 describe('ReaderPage', () => {
   beforeEach(() => {
@@ -21,10 +16,10 @@ describe('ReaderPage', () => {
   });
 
   it('renders plain-text paragraphs, domain header, and external link', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 't',
           token_type: 'bearer',
           user_id: 1,
@@ -32,7 +27,7 @@ describe('ReaderPage', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           id: 30,
           title: 'Заголовок первоисточника',
           summary: 'Краткое описание',
@@ -49,7 +44,11 @@ describe('ReaderPage', () => {
           related_items: [],
           images: [],
         }),
-      );
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+      )
+      .mockResolvedValueOnce(axiosResponse([]));
 
     const store = createAppStore();
     await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
@@ -75,10 +74,10 @@ describe('ReaderPage', () => {
   });
 
   it('shows fallback CTA when body_text is empty', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 't',
           token_type: 'bearer',
           user_id: 1,
@@ -86,7 +85,7 @@ describe('ReaderPage', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           id: 31,
           title: 'Пост без полного текста',
           summary: 'Доступна только выжимка',
@@ -103,7 +102,11 @@ describe('ReaderPage', () => {
           related_items: [],
           images: [],
         }),
-      );
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+      )
+      .mockResolvedValueOnce(axiosResponse([]));
 
     const store = createAppStore();
     await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
@@ -149,12 +152,14 @@ describe('ReaderPage', () => {
   });
 
   it('completes initial detail load under React StrictMode without stalling', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock.mockImplementation((input, init) => {
-      const url = typeof input === 'string' ? input : input.toString();
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock.mockImplementation((config) => {
+      const url = config.url ?? '';
+      const signal =
+        config.signal instanceof AbortSignal ? config.signal : undefined;
       if (url.includes('/api/auth/login')) {
         return Promise.resolve(
-          jsonResponse({
+          axiosResponse({
             token: 't',
             token_type: 'bearer',
             user_id: 1,
@@ -164,13 +169,13 @@ describe('ReaderPage', () => {
       }
       if (url.startsWith('/api/feed/35')) {
         return new Promise((resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(new DOMException('Aborted', 'AbortError'));
+          signal?.addEventListener('abort', () => {
+            reject(axiosCanceledError());
           });
           queueMicrotask(() => {
-            if (!init?.signal?.aborted) {
+            if (!signal?.aborted) {
               resolve(
-                jsonResponse({
+                axiosResponse({
                   id: 35,
                   title: 'Статья в StrictMode',
                   summary: 'Выжимка',
@@ -194,10 +199,10 @@ describe('ReaderPage', () => {
       }
       if (url.startsWith('/api/favorites')) {
         return Promise.resolve(
-          jsonResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
         );
       }
-      return Promise.resolve(jsonResponse([]));
+      return Promise.resolve(axiosResponse([]));
     });
 
     const store = createAppStore();
@@ -223,22 +228,24 @@ describe('ReaderPage', () => {
   });
 
   it('aborts in-flight detail request on unmount and resets detailStatus cleanly', async () => {
-    let capturedSignal: AbortSignal | null | undefined;
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    let capturedSignal: AbortSignal | undefined;
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 't',
           token_type: 'bearer',
           user_id: 1,
           email: 'u@e.ru',
         }),
       )
-      .mockImplementationOnce((_input, init) => {
-        capturedSignal = init?.signal;
+      .mockImplementationOnce((config) => {
+        const signal =
+          config.signal instanceof AbortSignal ? config.signal : undefined;
+        capturedSignal = signal;
         return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(new DOMException('Aborted', 'AbortError'));
+          signal?.addEventListener('abort', () => {
+            reject(axiosCanceledError());
           });
         });
       });

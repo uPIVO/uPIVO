@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiRequest, configureApiClient } from '../../api/client';
+import { apiRequest, configureApiClient, httpClient } from '../../api/client';
+import { axiosHttpError, axiosResponse } from '../../test/httpMock';
 import {
   SESSION_STORAGE_KEY,
   loginThunk,
@@ -14,16 +15,13 @@ describe('authSlice and 401 handling', () => {
   });
 
   it('persists session on successful loginThunk', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          token: 'tok-123',
-          token_type: 'bearer',
-          user_id: 7,
-          email: 'user@example.com',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({
+        token: 'tok-123',
+        token_type: 'bearer',
+        user_id: 7,
+        email: 'user@example.com',
+      }),
     );
 
     const store = createAppStore();
@@ -53,8 +51,8 @@ describe('authSlice and 401 handling', () => {
       },
     });
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: 'Unauthorized' }), { status: 401 }),
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Unauthorized' }, 401),
     );
 
     await expect(apiRequest('/api/feed?user_id=7')).rejects.toThrow(

@@ -3,7 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { httpClient } from '../../../api/client';
 import { createAppStore } from '../../../store';
+import { axiosHttpError } from '../../../test/httpMock';
 import { LoginPage } from '../LoginPage';
 
 function renderLoginPage() {
@@ -51,11 +53,8 @@ describe('LoginPage', () => {
 
   it('shows Russian error on 401 without clearing entered email', async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: 'Invalid credentials' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Invalid credentials' }, 401),
     );
 
     renderLoginPage();
@@ -73,9 +72,9 @@ describe('LoginPage', () => {
 
   it('maps Pydantic 422 email error to Russian message under email field', async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError(
+        {
           detail: [
             {
               type: 'value_error',
@@ -83,11 +82,8 @@ describe('LoginPage', () => {
               msg: 'Value error, email is not valid',
             },
           ],
-        }),
-        {
-          status: 422,
-          headers: { 'Content-Type': 'application/json' },
         },
+        422,
       ),
     );
 
@@ -112,14 +108,8 @@ describe('LoginPage', () => {
 
   it('maps 503 Authentication is not configured to Russian banner', async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({ detail: 'Authentication is not configured' }),
-        {
-          status: 503,
-          headers: { 'Content-Type': 'application/json' },
-        },
-      ),
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Authentication is not configured' }, 503),
     );
 
     renderLoginPage();

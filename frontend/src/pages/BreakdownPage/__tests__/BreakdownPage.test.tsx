@@ -3,16 +3,11 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { httpClient } from '../../../api/client';
 import { createAppStore } from '../../../store';
 import { loginThunk } from '../../../store/authSlice';
+import { axiosCanceledError, axiosResponse } from '../../../test/httpMock';
 import { BreakdownPage } from '../BreakdownPage';
-
-function jsonResponse(body: unknown) {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
 
 describe('BreakdownPage', () => {
   beforeEach(() => {
@@ -21,10 +16,10 @@ describe('BreakdownPage', () => {
   });
 
   it('renders single-item breakdown with AI takeaways and reader CTA', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 't',
           token_type: 'bearer',
           user_id: 1,
@@ -32,7 +27,7 @@ describe('BreakdownPage', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           id: 15,
           title: 'Одиночная статья на Habr',
           summary: '- Первый вывод\n- Второй вывод',
@@ -51,7 +46,7 @@ describe('BreakdownPage', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           items: [
             {
               id: 101,
@@ -71,7 +66,7 @@ describe('BreakdownPage', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse([
+        axiosResponse([
           {
             id: 55,
             user_id: 1,
@@ -111,10 +106,10 @@ describe('BreakdownPage', () => {
   });
 
   it('renders cluster breakdown with merged badge and sources list', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 't',
           token_type: 'bearer',
           user_id: 1,
@@ -122,7 +117,7 @@ describe('BreakdownPage', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           id: 20,
           title: 'Главное событие дня',
           summary: 'Общая сводка по нескольким источникам.',
@@ -166,7 +161,11 @@ describe('BreakdownPage', () => {
           ],
           images: [],
         }),
-      );
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+      )
+      .mockResolvedValueOnce(axiosResponse([]));
 
     const store = createAppStore();
     await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
@@ -189,12 +188,14 @@ describe('BreakdownPage', () => {
   });
 
   it('completes initial detail load under React StrictMode without stalling', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock.mockImplementation((input, init) => {
-      const url = typeof input === 'string' ? input : input.toString();
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock.mockImplementation((config) => {
+      const url = config.url ?? '';
+      const signal =
+        config.signal instanceof AbortSignal ? config.signal : undefined;
       if (url.includes('/api/auth/login')) {
         return Promise.resolve(
-          jsonResponse({
+          axiosResponse({
             token: 't',
             token_type: 'bearer',
             user_id: 1,
@@ -204,13 +205,13 @@ describe('BreakdownPage', () => {
       }
       if (url.startsWith('/api/feed/25')) {
         return new Promise((resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(new DOMException('Aborted', 'AbortError'));
+          signal?.addEventListener('abort', () => {
+            reject(axiosCanceledError());
           });
           queueMicrotask(() => {
-            if (!init?.signal?.aborted) {
+            if (!signal?.aborted) {
               resolve(
-                jsonResponse({
+                axiosResponse({
                   id: 25,
                   title: 'Разбор в StrictMode',
                   summary: 'Вывод из StrictMode',
@@ -234,10 +235,10 @@ describe('BreakdownPage', () => {
       }
       if (url.startsWith('/api/favorites')) {
         return Promise.resolve(
-          jsonResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
         );
       }
-      return Promise.resolve(jsonResponse([]));
+      return Promise.resolve(axiosResponse([]));
     });
 
     const store = createAppStore();
@@ -261,22 +262,24 @@ describe('BreakdownPage', () => {
   });
 
   it('aborts in-flight detail request on unmount and resets detailStatus cleanly', async () => {
-    let capturedSignal: AbortSignal | null | undefined;
-    const fetchMock = vi.spyOn(globalThis, 'fetch');
-    fetchMock
+    let capturedSignal: AbortSignal | undefined;
+    const requestMock = vi.spyOn(httpClient, 'request');
+    requestMock
       .mockResolvedValueOnce(
-        jsonResponse({
+        axiosResponse({
           token: 't',
           token_type: 'bearer',
           user_id: 1,
           email: 'u@e.ru',
         }),
       )
-      .mockImplementationOnce((_input, init) => {
-        capturedSignal = init?.signal;
+      .mockImplementationOnce((config) => {
+        const signal =
+          config.signal instanceof AbortSignal ? config.signal : undefined;
+        capturedSignal = signal;
         return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(new DOMException('Aborted', 'AbortError'));
+          signal?.addEventListener('abort', () => {
+            reject(axiosCanceledError());
           });
         });
       });
