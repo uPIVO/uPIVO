@@ -37,4 +37,26 @@ describe('SourceBadge', () => {
     rerender(<SourceBadge />);
     expect(screen.getByText('Источник')).toBeInTheDocument();
   });
+
+  it('appends author when sourceName matches type label or is missing, without duplicating distinct channel names', () => {
+    const { rerender } = render(
+      <SourceBadge sourceType="habr" sourceName="Habr" author="okdeskadmin" />,
+    );
+    expect(screen.getByText('Habr · okdeskadmin')).toBeInTheDocument();
+
+    rerender(<SourceBadge sourceType="habr" author="okdeskadmin" />);
+    expect(screen.getByText('Habr · okdeskadmin')).toBeInTheDocument();
+
+    rerender(<SourceBadge sourceType="habr" sourceName="Habr" author="   " />);
+    expect(screen.getByText('Habr')).toBeInTheDocument();
+
+    rerender(
+      <SourceBadge
+        sourceType="youtube"
+        sourceName="Fireship"
+        author="Fireship"
+      />,
+    );
+    expect(screen.getByText('YouTube · Fireship')).toBeInTheDocument();
+  });
 });

@@ -51,6 +51,7 @@ export function FeedCard({
               itemsCount={item.items_count}
               sourceName={item.source.name}
               sourceType={item.source.type}
+              author={item.author}
             />
           </div>
           <BookmarkButton active={bookmarked} onToggle={onToggleBookmark} />
@@ -61,7 +62,7 @@ export function FeedCard({
         </h2>
 
         {item.summary && (
-          <p className="m-0 line-clamp-3 break-words text-sm leading-5 font-normal tracking-normal text-zinc-600">
+          <p className="m-0 line-clamp-10 break-words text-sm leading-5 font-normal tracking-normal text-zinc-600">
             <SafeMarkdownText text={item.summary} inline />
           </p>
         )}

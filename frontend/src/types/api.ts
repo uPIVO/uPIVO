@@ -61,6 +61,7 @@ export interface FeedItemListItem {
   id: number;
   title: string;
   summary: string;
+  author?: string | null;
   published_at: string | null;
   source: SourceBrief;
   original_url: string;

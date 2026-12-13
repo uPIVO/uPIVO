@@ -61,6 +61,7 @@ describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
 
     const strongEl = screen.getByText('сериализация ответов ускорилась до 25%');
     expect(strongEl.tagName).toBe('STRONG');
+    expect(strongEl.closest('p')).toHaveClass('line-clamp-10');
 
     const codeEl = screen.getByText('FastAPI 0.115');
     expect(codeEl.tagName).toBe('CODE');
@@ -135,5 +136,26 @@ describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
     );
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledWith(202);
+  });
+
+  it('shows source type with author in badge for Habr items', () => {
+    const habrWithAuthor: FeedItemListItem = {
+      ...singleCardWithPreview,
+      id: 303,
+      source: { id: 1, name: 'Habr', type: 'habr' },
+      author: 'okdeskadmin',
+    };
+
+    render(
+      <FeedCard
+        item={habrWithAuthor}
+        bookmarked={false}
+        onOpen={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onReact={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Habr · okdeskadmin')).toBeInTheDocument();
   });
 });
