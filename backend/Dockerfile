@@ -5,7 +5,9 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PATH="/workspace/backend/.venv/bin:$
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY . .
-RUN useradd --create-home appuser && chown -R appuser:appuser /workspace
+RUN useradd --create-home appuser \
+    && mkdir -p /var/lib/upivo/media \
+    && chown -R appuser:appuser /workspace /var/lib/upivo/media
 USER appuser
 EXPOSE 8000
 CMD ["python", "-m", "app.main"]
