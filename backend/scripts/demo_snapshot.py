@@ -87,6 +87,15 @@ def _parse_dt(value: str | None, *, aware: bool) -> datetime | None:
     return parsed
 
 
+def _is_valid_storage_key(storage_key: Any) -> bool:
+    return (
+        isinstance(storage_key, str)
+        and "\n" not in storage_key
+        and "\r" not in storage_key
+        and STORAGE_KEY_PATTERN.fullmatch(storage_key) is not None
+    )
+
+
 def _resolve_storage(storage_dir: str | Path | None) -> LocalMediaStorage:
     root = storage_dir if storage_dir is not None else get_settings().media_storage_dir
     return LocalMediaStorage(root)
@@ -333,7 +342,7 @@ def export_demo_snapshot(
                 }
             )
             if media_dir is not None and storage is not None:
-                if not STORAGE_KEY_PATTERN.match(image.storage_key):
+                if not _is_valid_storage_key(image.storage_key):
                     logger.warning(
                         "Пропуск копирования медиафайла с некорректным ключом: %s",
                         image.storage_key,
@@ -414,7 +423,13 @@ def _ensure_user_source(db: Session, *, user_id: int, source_id: int) -> None:
 
 
 def _import_legacy_v1(db: Session, *, user: User, items_data: list[dict[str, Any]]) -> ImportStats:
-    source = db.scalar(select(Source).where(Source.type == SourceType.HABR))
+    source = db.scalar(
+        select(Source).where(
+            Source.type == SourceType.HABR,
+            Source.canonical_url == HabrClient.RSS_URL,
+            Source.external_id == "habr:articles",
+        )
+    )
     sources_added = 0
     if source is None:
         source = Source(
@@ -754,19 +769,10 @@ def _import_v2(
             item_id = item_id_by_ref.get((row["source_key"], row["feed_item_external_id"]))
             if item_id is None:
                 continue
-            storage_key = row["storage_key"]
-            if not STORAGE_KEY_PATTERN.match(storage_key):
+            storage_key = row.get("storage_key")
+            if not _is_valid_storage_key(storage_key):
                 images_skipped_missing_media += 1
                 continue
-
-            if not storage.exists(storage_key):
-                cached_file = (media_dir / storage_key) if media_dir is not None else None
-                if cached_file is not None and cached_file.is_file():
-                    storage.root_dir.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(cached_file, storage.root_dir / storage_key)
-                else:
-                    images_skipped_missing_media += 1
-                    continue
 
             if (
                 db.scalar(
@@ -788,6 +794,15 @@ def _import_v2(
                 is not None
             ):
                 continue
+
+            if not storage.exists(storage_key):
+                cached_file = (media_dir / storage_key) if media_dir is not None else None
+                if cached_file is not None and cached_file.is_file():
+                    storage.root_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(cached_file, storage.root_dir / storage_key)
+                else:
+                    images_skipped_missing_media += 1
+                    continue
 
             is_primary = bool(row.get("is_primary", False))
             if is_primary:

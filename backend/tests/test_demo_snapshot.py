@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.connectors.habr.client import HabrClient
 from app.models import (
     ClusterItem,
     CommunityOpinionSummary,
@@ -619,9 +620,247 @@ def test_cli_parse_args_and_default_live_sources() -> None:
         }
         assert by_type[SourceType.REDDIT].external_id == "machinelearning"
         assert by_type[SourceType.HABR].external_id == "habr:articles"
-        assert by_type[SourceType.YOUTUBE].external_id is not None
+        assert by_type[SourceType.YOUTUBE].external_id == "UCsBjURrPoezykLs9EqgamOA"
+        assert (
+            by_type[SourceType.YOUTUBE].canonical_url
+            == "https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"
+        )
         assert by_type[SourceType.TELEGRAM].external_id is None
 
         # Повторный вызов ничего не дублирует
         added_again = ensure_default_live_sources(db, user)
         assert added_again == []
+
+
+def test_legacy_habr_all_and_existing_youtube_canonical_source(tmp_path: Path) -> None:
+    factory = _create_sqlite_session_factory()
+    with factory() as db:
+        user = User(email="demo@upivo.ru", password_hash="hashed")
+        db.add(user)
+        db.flush()
+
+        # Устаревший Habr-источник из старого seed_demo_feed.py (несовместим с sync_source)
+        legacy_habr = Source(
+            type=SourceType.HABR,
+            name="Habr",
+            canonical_url="https://habr.com/ru/all/",
+            external_id="habr_all",
+        )
+        # Уже существующий в БД канонический YouTube-канал (например, от другого пользователя)
+        existing_yt = Source(
+            type=SourceType.YOUTUBE,
+            name="Fireship",
+            canonical_url="https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA",
+            external_id="UCsBjURrPoezykLs9EqgamOA",
+        )
+        db.add_all([legacy_habr, existing_yt])
+        db.flush()
+        db.add(UserSource(user_id=user.id, source_id=legacy_habr.id, enabled=True))
+        db.flush()
+
+        ensure_default_live_sources(db, user)
+        db.commit()
+
+        habr_sources = list(
+            db.scalars(
+                select(Source)
+                .join(UserSource, UserSource.source_id == Source.id)
+                .where(
+                    UserSource.user_id == user.id,
+                    UserSource.enabled.is_(True),
+                    Source.type == SourceType.HABR,
+                )
+            ).all()
+        )
+        assert any(
+            s.canonical_url == HabrClient.RSS_URL and s.external_id == "habr:articles"
+            for s in habr_sources
+        )
+
+        # Канонический YouTube-источник переиспользован без дублирования строки в sources
+        all_yt = list(db.scalars(select(Source).where(Source.type == SourceType.YOUTUBE)).all())
+        assert len(all_yt) == 1
+        assert all_yt[0].id == existing_yt.id
+
+    # _import_legacy_v1 также должен привязывать статьи к совместимому Habr-источнику, а не habr_all
+    legacy_path = tmp_path / "v1.json"
+    legacy_path.write_text(
+        json.dumps(
+            [
+                {
+                    "external_id": "999",
+                    "title": "Habr v1 item",
+                    "summary": "Summary",
+                    "body_text": "Body",
+                    "original_url": "https://habr.com/ru/articles/999/",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    v1_factory = _create_sqlite_session_factory()
+    with v1_factory() as db:
+        user = User(email="demo@upivo.ru", password_hash="hashed")
+        db.add(user)
+        db.flush()
+        legacy_habr = Source(
+            type=SourceType.HABR,
+            name="Habr",
+            canonical_url="https://habr.com/ru/all/",
+            external_id="habr_all",
+        )
+        db.add(legacy_habr)
+        db.flush()
+
+        stats = import_demo_snapshot(db, user=user, snapshot_path=legacy_path)
+        db.commit()
+
+        assert stats.sources_added == 1
+        assert stats.feed_items_added == 1
+        item = db.scalar(select(FeedItem).where(FeedItem.external_id == "999"))
+        assert item is not None
+        item_source = db.get(Source, item.source_id)
+        assert item_source is not None
+        assert item_source.canonical_url == HabrClient.RSS_URL
+        assert item_source.external_id == "habr:articles"
+
+
+def test_image_duplicate_skips_before_copy_and_invalid_storage_keys_rejected(
+    tmp_path: Path,
+) -> None:
+    key_existing = "a" * 32 + ".png"
+    key_dup_sha = "b" * 32 + ".png"
+    key_newline = "c" * 32 + ".png\n"
+    key_traversal = "../evil.png"
+
+    media_dir = tmp_path / "cache_media"
+    media_dir.mkdir()
+    (media_dir / key_dup_sha).write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x01" * 16)
+
+    storage_dir = tmp_path / "storage"
+    snapshot_path = tmp_path / "snap.json"
+    snapshot_path.write_text(
+        json.dumps(
+            {
+                "version": SNAPSHOT_VERSION,
+                "sources": [
+                    {
+                        "key": "habr:habr:articles",
+                        "type": "habr",
+                        "name": "Habr",
+                        "canonical_url": HabrClient.RSS_URL,
+                        "external_id": "habr:articles",
+                    }
+                ],
+                "feed_items": [
+                    {
+                        "source_key": "habr:habr:articles",
+                        "external_id": "item-1",
+                        "title": "Post",
+                        "body_text": "Body",
+                        "original_url": "https://habr.com/ru/articles/1/",
+                        "processing_status": "processed",
+                    }
+                ],
+                "clusters": [],
+                "comments": [],
+                "community_opinions": [],
+                "images": [
+                    {
+                        "source_key": "habr:habr:articles",
+                        "feed_item_external_id": "item-1",
+                        "storage_key": key_existing,
+                        "mime_type": "image/png",
+                        "size_bytes": 24,
+                        "position": 0,
+                        "is_primary": True,
+                        "sha256": "1" * 64,
+                    },
+                    {
+                        "source_key": "habr:habr:articles",
+                        "feed_item_external_id": "item-1",
+                        "storage_key": key_dup_sha,
+                        "mime_type": "image/png",
+                        "size_bytes": 24,
+                        "position": 1,
+                        "is_primary": False,
+                        "sha256": "1" * 64,
+                    },
+                    {
+                        "source_key": "habr:habr:articles",
+                        "feed_item_external_id": "item-1",
+                        "storage_key": key_newline,
+                        "mime_type": "image/png",
+                        "size_bytes": 24,
+                        "position": 2,
+                        "is_primary": False,
+                        "sha256": "2" * 64,
+                    },
+                    {
+                        "source_key": "habr:habr:articles",
+                        "feed_item_external_id": "item-1",
+                        "storage_key": key_traversal,
+                        "mime_type": "image/png",
+                        "size_bytes": 24,
+                        "position": 3,
+                        "is_primary": False,
+                        "sha256": "3" * 64,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    factory = _create_sqlite_session_factory()
+    with factory() as db:
+        user = User(email="demo@upivo.ru", password_hash="hashed")
+        db.add(user)
+        db.flush()
+        src = Source(
+            type=SourceType.HABR,
+            name="Habr",
+            canonical_url=HabrClient.RSS_URL,
+            external_id="habr:articles",
+        )
+        db.add(src)
+        db.flush()
+        item = FeedItem(
+            source_id=src.id,
+            external_id="item-1",
+            title="Post",
+            body_text="Body",
+            original_url="https://habr.com/ru/articles/1/",
+            processing_status=ProcessingStatus.PROCESSED,
+        )
+        db.add(item)
+        db.flush()
+        # Уже импортированная строка изображения (даже без файла на диске)
+        db.add(
+            FeedItemImage(
+                feed_item_id=item.id,
+                storage_key=key_existing,
+                mime_type="image/png",
+                size_bytes=24,
+                position=0,
+                is_primary=True,
+                sha256="1" * 64,
+            )
+        )
+        db.commit()
+
+        stats = import_demo_snapshot(
+            db,
+            user=user,
+            snapshot_path=snapshot_path,
+            media_dir=media_dir,
+            storage_dir=storage_dir,
+        )
+        db.commit()
+
+        # key_existing и key_dup_sha пропущены как дубли ДО копирования (не считаются missing);
+        # key_newline и key_traversal отклонены как некорректные ключи.
+        assert stats.images_added == 0
+        assert stats.images_skipped_missing_media == 2
+        assert not (storage_dir / key_dup_sha).exists()
+        assert len(db.scalars(select(FeedItemImage)).all()) == 1

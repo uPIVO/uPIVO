@@ -70,7 +70,8 @@ class DefaultSourceSpec:
 # пересечения тем и склейки в кластеры:
 # - Habr: HabrService использует canonical_url=HabrClient.RSS_URL и external_id="habr:articles".
 # - Reddit: sync_reddit нормализует имя subreddit к нижнему регистру ("localllama").
-# - YouTube: external_id обязателен по CHECK; persist_fetch обновит его на UC... при сборе.
+# - YouTube: сразу канонический channel_id (UC...) и /channel/UC..., чтобы не было
+#   конфликта uq_sources_youtube_external_id при повторном или параллельном подключении канала.
 # - Telegram: external_id=None, чтобы source_sync разрешил канал и записал numeric peer ID.
 DEFAULT_LIVE_SOURCES: tuple[DefaultSourceSpec, ...] = (
     DefaultSourceSpec(
@@ -87,9 +88,9 @@ DEFAULT_LIVE_SOURCES: tuple[DefaultSourceSpec, ...] = (
     ),
     DefaultSourceSpec(
         source_type=SourceType.YOUTUBE,
-        name="AI Explained",
-        canonical_url="https://www.youtube.com/@aiexplained-official",
-        external_id="@aiexplained-official",
+        name="Fireship",
+        canonical_url="https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA",
+        external_id="UCsBjURrPoezykLs9EqgamOA",
     ),
     DefaultSourceSpec(
         source_type=SourceType.TELEGRAM,
@@ -164,22 +165,34 @@ def ensure_demo_user(db: Session) -> User:
         return db.scalar(select(User).where(User.email == DEMO_EMAIL))  # type: ignore[return-value]
 
 
+def _is_syncable_source(source: Source) -> bool:
+    """Проверить, совместим ли уже подключённый источник с живым ``sync_source``."""
+    if source.type is SourceType.HABR:
+        return source.canonical_url == HabrClient.RSS_URL and source.external_id == "habr:articles"
+    if source.type is SourceType.REDDIT:
+        return bool(source.external_id)
+    return True
+
+
 def ensure_default_live_sources(db: Session, user: User) -> list[Source]:
-    """Гарантировать хотя бы по одному включённому источнику каждого из 4 типов.
+    """Гарантировать хотя бы по одному совместимому включённому источнику каждого из 4 типов.
 
     Уже подключённые источники пользователя сохраняются без изменений.
     """
-    existing_types = set(
+    enabled_sources = list(
         db.scalars(
-            select(Source.type)
+            select(Source)
             .join(UserSource, UserSource.source_id == Source.id)
             .where(UserSource.user_id == user.id, UserSource.enabled.is_(True))
         ).all()
     )
+    existing_syncable_types = {
+        src.type for src in enabled_sources if _is_syncable_source(src)
+    }
 
     added: list[Source] = []
     for spec in DEFAULT_LIVE_SOURCES:
-        if spec.source_type in existing_types:
+        if spec.source_type in existing_syncable_types:
             continue
 
         source: Source | None = None
