@@ -1,5 +1,5 @@
 import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import { ApiError } from '../api/client';
+import { ApiError, isAbortError } from '../api/client';
 import {
   addFavorite,
   fetchFavorites,
@@ -73,69 +73,101 @@ export const loadFeedPage = createAsyncThunk<
   },
   { reset?: boolean } | undefined,
   { state: RootState; rejectValue: string }
->('feed/loadPage', async (arg, { getState, rejectWithValue }) => {
-  const reset = arg?.reset ?? false;
-  const state = getState();
-  const userId = state.auth.session?.userId;
-  if (!userId) {
-    return rejectWithValue('Требуется авторизация');
-  }
+>(
+  'feed/loadPage',
+  async (arg, { getState, rejectWithValue, signal }) => {
+    const reset = arg?.reset ?? false;
+    const state = getState();
+    const userId = state.auth.session?.userId;
+    if (!userId) {
+      return rejectWithValue('Требуется авторизация');
+    }
 
-  const limit = state.feed.limit;
-  const offset = reset ? 0 : state.feed.offset;
+    const limit = state.feed.limit;
+    const offset = reset ? 0 : state.feed.offset;
 
-  try {
-    const response = await fetchFeed({ userId, limit, offset });
+    try {
+      const response = await fetchFeed({ userId, limit, offset, signal });
 
-    const feedItemIds: number[] = [];
-    const clusterIds: number[] = [];
-    for (const item of response.items) {
-      const ref = getTargetRef(item);
-      if (ref.targetType === 'cluster') {
-        clusterIds.push(ref.targetId);
-      } else {
-        feedItemIds.push(ref.targetId);
+      const feedItemIds: number[] = [];
+      const clusterIds: number[] = [];
+      for (const item of response.items) {
+        const ref = getTargetRef(item);
+        if (ref.targetType === 'cluster') {
+          clusterIds.push(ref.targetId);
+        } else {
+          feedItemIds.push(ref.targetId);
+        }
       }
-    }
 
-    const shouldHydrateFavorites = reset || !state.feed.favoritesHydrated;
+      const shouldHydrateFavorites = reset || !state.feed.favoritesHydrated;
 
-    const [favoritesRes, itemFeedbacks, clusterFeedbacks] = await Promise.all([
-      shouldHydrateFavorites
-        ? fetchFavorites(100, 0).catch(() => null)
-        : Promise.resolve(null),
-      fetchFeedbackBatch(userId, 'feed_item', feedItemIds).catch(() => []),
-      fetchFeedbackBatch(userId, 'cluster', clusterIds).catch(() => []),
-    ]);
+      const [favoritesRes, itemFeedbacks, clusterFeedbacks] = await Promise.all([
+        shouldHydrateFavorites
+          ? fetchFavorites(100, 0, signal).catch((err: unknown) => {
+              if (isAbortError(err)) throw err;
+              return null;
+            })
+          : Promise.resolve(null),
+        fetchFeedbackBatch(userId, 'feed_item', feedItemIds, signal).catch(
+          (err: unknown) => {
+            if (isAbortError(err)) throw err;
+            return [];
+          },
+        ),
+        fetchFeedbackBatch(userId, 'cluster', clusterIds, signal).catch(
+          (err: unknown) => {
+            if (isAbortError(err)) throw err;
+            return [];
+          },
+        ),
+      ]);
 
-    let bookmarkedKeys: Record<string, boolean> | undefined;
-    if (favoritesRes) {
-      bookmarkedKeys = {};
-      for (const fav of favoritesRes.items) {
-        bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+      let bookmarkedKeys: Record<string, boolean> | undefined;
+      if (favoritesRes) {
+        bookmarkedKeys = {};
+        for (const fav of favoritesRes.items) {
+          bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+        }
       }
-    }
 
-    const reactionsByKey: Record<string, FeedbackType> = {};
-    for (const fb of [...itemFeedbacks, ...clusterFeedbacks]) {
-      reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
-    }
+      const reactionsByKey: Record<string, FeedbackType> = {};
+      for (const fb of [...itemFeedbacks, ...clusterFeedbacks]) {
+        reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
+      }
 
-    return {
-      items: response.items,
-      total: response.total,
-      offset: offset + response.items.length,
-      reset,
-      bookmarkedKeys,
-      reactionsByKey,
-    };
-  } catch (err) {
-    if (err instanceof ApiError) {
-      return rejectWithValue(err.detail);
+      return {
+        items: response.items,
+        total: response.total,
+        offset: offset + response.items.length,
+        reset,
+        bookmarkedKeys,
+        reactionsByKey,
+      };
+    } catch (err: unknown) {
+      if (isAbortError(err)) {
+        throw err;
+      }
+      if (err instanceof ApiError) {
+        return rejectWithValue(err.detail);
+      }
+      return rejectWithValue('Не удалось загрузить ленту');
     }
-    return rejectWithValue('Не удалось загрузить ленту');
-  }
-});
+  },
+  {
+    condition: (arg, { getState }) => {
+      const { status, hasMore } = getState().feed;
+      if (status === 'loading' || status === 'loadingMore') {
+        return false;
+      }
+      const reset = arg?.reset ?? false;
+      if (!reset && !hasMore) {
+        return false;
+      }
+      return true;
+    },
+  },
+);
 
 export const loadItemDetail = createAsyncThunk<
   {
@@ -145,50 +177,66 @@ export const loadItemDetail = createAsyncThunk<
   },
   number,
   { state: RootState; rejectValue: string }
->('feed/loadItemDetail', async (itemId, { getState, rejectWithValue }) => {
-  const state = getState();
-  const userId = state.auth.session?.userId;
-  if (!userId) {
-    return rejectWithValue('Требуется авторизация');
-  }
-  try {
-    const detail = await fetchFeedItemDetail(itemId, userId);
-    const ref = getTargetRef(detail);
-    const shouldHydrateFavorites = !state.feed.favoritesHydrated;
+>(
+  'feed/loadItemDetail',
+  async (itemId, { getState, rejectWithValue, signal }) => {
+    const state = getState();
+    const userId = state.auth.session?.userId;
+    if (!userId) {
+      return rejectWithValue('Требуется авторизация');
+    }
+    try {
+      const detail = await fetchFeedItemDetail(itemId, userId, signal);
+      const ref = getTargetRef(detail);
+      const shouldHydrateFavorites = !state.feed.favoritesHydrated;
 
-    const [favoritesRes, feedbacks] = await Promise.all([
-      shouldHydrateFavorites
-        ? fetchFavorites(100, 0).catch(() => null)
-        : Promise.resolve(null),
-      fetchFeedbackBatch(userId, ref.targetType, [ref.targetId]).catch(
-        () => [],
-      ),
-    ]);
+      const [favoritesRes, feedbacks] = await Promise.all([
+        shouldHydrateFavorites
+          ? fetchFavorites(100, 0, signal).catch((err: unknown) => {
+              if (isAbortError(err)) throw err;
+              return null;
+            })
+          : Promise.resolve(null),
+        fetchFeedbackBatch(userId, ref.targetType, [ref.targetId], signal).catch(
+          (err: unknown) => {
+            if (isAbortError(err)) throw err;
+            return [];
+          },
+        ),
+      ]);
 
-    let bookmarkedKeys: Record<string, boolean> | undefined;
-    if (favoritesRes) {
-      bookmarkedKeys = {};
-      for (const fav of favoritesRes.items) {
-        bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+      let bookmarkedKeys: Record<string, boolean> | undefined;
+      if (favoritesRes) {
+        bookmarkedKeys = {};
+        for (const fav of favoritesRes.items) {
+          bookmarkedKeys[makeKey(fav.target_type, fav.target_id)] = true;
+        }
       }
-    }
 
-    const reactionsByKey: Record<string, FeedbackType> = {};
-    for (const fb of feedbacks) {
-      reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
-    }
-
-    return { detail, bookmarkedKeys, reactionsByKey };
-  } catch (err) {
-    if (err instanceof ApiError) {
-      if (err.status === 404) {
-        return rejectWithValue('Материал не найден');
+      const reactionsByKey: Record<string, FeedbackType> = {};
+      for (const fb of feedbacks) {
+        reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
       }
-      return rejectWithValue(err.detail);
+
+      return { detail, bookmarkedKeys, reactionsByKey };
+    } catch (err: unknown) {
+      if (isAbortError(err)) {
+        throw err;
+      }
+      if (err instanceof ApiError) {
+        if (err.status === 404) {
+          return rejectWithValue('Материал не найден');
+        }
+        return rejectWithValue(err.detail);
+      }
+      return rejectWithValue('Не удалось загрузить разбор');
     }
-    return rejectWithValue('Не удалось загрузить разбор');
-  }
-});
+  },
+  {
+    condition: (itemId, { getState }) =>
+      getState().feed.detailStatus[itemId] !== 'loading',
+  },
+);
 
 export const toggleBookmark = createAsyncThunk<
   { key: string; nextValue: boolean },
@@ -295,6 +343,10 @@ const feedSlice = createSlice({
         }
       })
       .addCase(loadFeedPage.rejected, (state, action) => {
+        if (action.meta.aborted) {
+          state.status = state.items.length > 0 ? 'succeeded' : 'idle';
+          return;
+        }
         state.status = 'failed';
         state.error = action.payload ?? 'Не удалось загрузить ленту';
       })
@@ -319,6 +371,10 @@ const feedSlice = createSlice({
       })
       .addCase(loadItemDetail.rejected, (state, action) => {
         const id = action.meta.arg;
+        if (action.meta.aborted) {
+          state.detailStatus[id] = state.detailsById[id] ? 'succeeded' : 'idle';
+          return;
+        }
         state.detailStatus[id] = 'failed';
         state.detailError[id] = action.payload ?? 'Не удалось загрузить разбор';
       })

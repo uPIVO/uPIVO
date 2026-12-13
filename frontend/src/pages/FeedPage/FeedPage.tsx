@@ -14,36 +14,46 @@ import {
   toggleBookmark,
   toggleReaction,
 } from '../../store/feedSlice';
+import {
+  selectFeedCardItems,
+  selectFeedError,
+  selectFeedHasMore,
+  selectFeedScrollY,
+  selectFeedStatus,
+} from '../../store/selectors';
 import { showToast } from '../../store/uiSlice';
-import { getTargetRef } from '../../types/api';
 import styles from './FeedPage.module.scss';
 
 export function FeedPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
-  const {
-    items,
-    status,
-    error,
-    hasMore,
-    scrollY,
-    bookmarkedKeys,
-    reactionsByKey,
-  } = useAppSelector((state) => state.feed);
+  const cardItems = useAppSelector(selectFeedCardItems);
+  const status = useAppSelector(selectFeedStatus);
+  const error = useAppSelector(selectFeedError);
+  const hasMore = useAppSelector(selectFeedHasMore);
+  const scrollY = useAppSelector(selectFeedScrollY);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const activeLoadRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
     if (status === 'idle') {
-      void dispatch(loadFeedPage({ reset: true }));
+      activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
     }
   }, [status, dispatch]);
 
   useEffect(() => {
-    if (scrollY > 0 && items.length > 0) {
+    return () => {
+      activeLoadRef.current?.abort();
+      activeLoadRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (scrollY > 0 && cardItems.length > 0) {
       window.scrollTo(0, scrollY);
     }
-  }, [scrollY, items.length]);
+  }, [scrollY, cardItems.length]);
 
   useEffect(() => {
     const node = sentinelRef.current;
@@ -57,7 +67,7 @@ export function FeedPage() {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
-          void dispatch(loadFeedPage());
+          activeLoadRef.current = dispatch(loadFeedPage());
         }
       },
       { rootMargin: '200px' },
@@ -104,9 +114,11 @@ export function FeedPage() {
       />
 
       <main className={styles.content}>
-        {status === 'loading' && items.length === 0 && <FeedSkeleton count={4} />}
+        {status === 'loading' && cardItems.length === 0 && (
+          <FeedSkeleton count={4} />
+        )}
 
-        {status === 'failed' && items.length === 0 && (
+        {status === 'failed' && cardItems.length === 0 && (
           <div className={styles.errorCard} role="alert">
             <p className={styles.errorText}>
               {error ?? 'Не удалось загрузить ленту'}
@@ -114,42 +126,41 @@ export function FeedPage() {
             <button
               type="button"
               className={styles.retryBtn}
-              onClick={() => void dispatch(loadFeedPage({ reset: true }))}
+              onClick={() => {
+                activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
+              }}
             >
               Повторить
             </button>
           </div>
         )}
 
-        {items.map((item) => {
-          const ref = getTargetRef(item);
-          return (
-            <FeedCard
-              key={item.id}
-              item={item}
-              bookmarked={Boolean(bookmarkedKeys[ref.targetKey])}
-              reaction={reactionsByKey[ref.targetKey]}
-              onOpen={handleOpenItem}
-              onToggleBookmark={() =>
-                void dispatch(
-                  toggleBookmark({
-                    targetType: ref.targetType,
-                    targetId: ref.targetId,
-                  }),
-                )
-              }
-              onReact={(reaction) =>
-                void dispatch(
-                  toggleReaction({
-                    targetType: ref.targetType,
-                    targetId: ref.targetId,
-                    reaction,
-                  }),
-                )
-              }
-            />
-          );
-        })}
+        {cardItems.map(({ item, targetRef, bookmarked, reaction }) => (
+          <FeedCard
+            key={item.id}
+            item={item}
+            bookmarked={bookmarked}
+            reaction={reaction}
+            onOpen={handleOpenItem}
+            onToggleBookmark={() =>
+              void dispatch(
+                toggleBookmark({
+                  targetType: targetRef.targetType,
+                  targetId: targetRef.targetId,
+                }),
+              )
+            }
+            onReact={(nextReaction) =>
+              void dispatch(
+                toggleReaction({
+                  targetType: targetRef.targetType,
+                  targetId: targetRef.targetId,
+                  reaction: nextReaction,
+                }),
+              )
+            }
+          />
+        ))}
 
         {status === 'loadingMore' && (
           <div className={styles.loadingMore} role="status">
@@ -161,14 +172,14 @@ export function FeedPage() {
           <div ref={sentinelRef} className={styles.sentinel} aria-hidden="true" />
         )}
 
-        {status === 'succeeded' && items.length === 0 && (
+        {status === 'succeeded' && cardItems.length === 0 && (
           <EmptyState
             variant="empty"
             onAddSource={() => handleStub('Добавление источника')}
           />
         )}
 
-        {status === 'succeeded' && items.length > 0 && !hasMore && (
+        {status === 'succeeded' && cardItems.length > 0 && !hasMore && (
           <EmptyState
             variant="end"
             onAddSource={() => handleStub('Добавление источника')}

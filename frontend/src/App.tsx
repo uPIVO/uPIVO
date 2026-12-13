@@ -7,9 +7,10 @@ import { LoginPage } from './pages/LoginPage/LoginPage';
 import { ReaderPage } from './pages/ReaderPage/ReaderPage';
 import { WelcomePage } from './pages/WelcomePage/WelcomePage';
 import { useAppSelector } from './store';
+import { selectAuthSession } from './store/selectors';
 
 function RequireAuth({ children }: { children: ReactElement }) {
-  const session = useAppSelector((state) => state.auth.session);
+  const session = useAppSelector(selectAuthSession);
   if (!session) {
     return <Navigate to="/login" replace />;
   }
@@ -17,7 +18,7 @@ function RequireAuth({ children }: { children: ReactElement }) {
 }
 
 function GuestOnly({ children }: { children: ReactElement }) {
-  const session = useAppSelector((state) => state.auth.session);
+  const session = useAppSelector(selectAuthSession);
   if (session) {
     return <Navigate to="/feed" replace />;
   }

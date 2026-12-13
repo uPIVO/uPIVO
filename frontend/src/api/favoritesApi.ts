@@ -9,6 +9,7 @@ import { apiRequest } from './client';
 export function fetchFavorites(
   limit = 100,
   offset = 0,
+  signal?: AbortSignal,
 ): Promise<PaginatedFavoritesResponse> {
   const query = new URLSearchParams({
     limit: String(limit),
@@ -16,6 +17,7 @@ export function fetchFavorites(
   });
   return apiRequest<PaginatedFavoritesResponse>(
     `/api/favorites?${query.toString()}`,
+    { signal },
   );
 }
 

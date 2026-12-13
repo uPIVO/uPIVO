@@ -5,6 +5,12 @@ import { MobileShell } from '../../components/MobileShell/MobileShell';
 import { TopBar } from '../../components/TopBar/TopBar';
 import { useAppDispatch, useAppSelector } from '../../store';
 import { clearAuthError, loginThunk } from '../../store/authSlice';
+import {
+  selectAuthError,
+  selectAuthErrorField,
+  selectAuthStatus,
+  selectSessionNotice,
+} from '../../store/selectors';
 import { showToast } from '../../store/uiSlice';
 import {
   validateLoginForm,
@@ -15,12 +21,10 @@ import styles from './LoginPage.module.scss';
 export function LoginPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
-  const {
-    status,
-    error: serverError,
-    errorField: serverErrorField,
-    sessionNotice,
-  } = useAppSelector((state) => state.auth);
+  const status = useAppSelector(selectAuthStatus);
+  const serverError = useAppSelector(selectAuthError);
+  const serverErrorField = useAppSelector(selectAuthErrorField);
+  const sessionNotice = useAppSelector(selectSessionNotice);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');

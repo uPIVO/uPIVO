@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MobileShell } from '../../components/MobileShell/MobileShell';
@@ -7,6 +7,11 @@ import { SourceBadge } from '../../components/SourceBadge/SourceBadge';
 import { TopBar } from '../../components/TopBar/TopBar';
 import { useAppDispatch, useAppSelector } from '../../store';
 import { loadItemDetail } from '../../store/feedSlice';
+import {
+  selectFeedItemDetail,
+  selectFeedItemDetailError,
+  selectFeedItemDetailStatus,
+} from '../../store/selectors';
 import { formatDomain, getSafeExternalUrl } from '../../utils/formatDomain';
 import { formatFullDate } from '../../utils/formatTime';
 import styles from './ReaderPage.module.scss';
@@ -17,20 +22,31 @@ export function ReaderPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const detail = useAppSelector((state) => state.feed.detailsById[itemId]);
-  const status = useAppSelector(
-    (state) => state.feed.detailStatus[itemId] ?? 'idle',
+  const detail = useAppSelector((state) => selectFeedItemDetail(state, itemId));
+  const status = useAppSelector((state) =>
+    selectFeedItemDetailStatus(state, itemId),
   );
-  const error = useAppSelector((state) => state.feed.detailError[itemId]);
+  const error = useAppSelector((state) =>
+    selectFeedItemDetailError(state, itemId),
+  );
+
+  const activeRequestRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
     if (!Number.isFinite(itemId) || itemId < 1) {
       return;
     }
     if (!detail && status === 'idle') {
-      void dispatch(loadItemDetail(itemId));
+      activeRequestRef.current = dispatch(loadItemDetail(itemId));
     }
   }, [itemId, detail, status, dispatch]);
+
+  useEffect(() => {
+    return () => {
+      activeRequestRef.current?.abort();
+      activeRequestRef.current = null;
+    };
+  }, [itemId]);
 
   const handleBack = () => {
     navigate(`/item/${itemId}`);
@@ -81,7 +97,9 @@ export function ReaderPage() {
             <button
               type="button"
               className={styles.retryBtn}
-              onClick={() => void dispatch(loadItemDetail(itemId))}
+              onClick={() => {
+                activeRequestRef.current = dispatch(loadItemDetail(itemId));
+              }}
             >
               Повторить
             </button>

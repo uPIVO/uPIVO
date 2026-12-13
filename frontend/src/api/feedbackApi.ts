@@ -5,6 +5,7 @@ export function fetchFeedbackBatch(
   userId: number,
   kind: TargetType,
   unitIds: number[],
+  signal?: AbortSignal,
 ): Promise<FeedbackResponse[]> {
   if (unitIds.length === 0) {
     return Promise.resolve([]);
@@ -15,6 +16,7 @@ export function fetchFeedbackBatch(
   }
   return apiRequest<FeedbackResponse[]>(
     `/api/users/${userId}/feedback?${query.toString()}`,
+    { signal },
   );
 }
 

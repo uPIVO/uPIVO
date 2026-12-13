@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
 import { useAppDispatch, useAppSelector } from '../../store';
+import { selectToast } from '../../store/selectors';
 import { clearToast } from '../../store/uiSlice';
 import styles from './Toast.module.scss';
 
 export function Toast() {
-  const toast = useAppSelector((state) => state.ui.toast);
+  const toast = useAppSelector(selectToast);
   const dispatch = useAppDispatch();
 
   useEffect(() => {

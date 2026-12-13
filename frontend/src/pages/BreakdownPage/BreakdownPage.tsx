@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { BookOpen, ExternalLink, MoreHorizontal, Share2 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { BookmarkButton } from '../../components/BookmarkButton/BookmarkButton';
@@ -13,6 +13,13 @@ import {
   toggleBookmark,
   toggleReaction,
 } from '../../store/feedSlice';
+import {
+  selectFeedItemDetail,
+  selectFeedItemDetailError,
+  selectFeedItemDetailStatus,
+  selectIsItemBookmarked,
+  selectItemReaction,
+} from '../../store/selectors';
 import { showToast } from '../../store/uiSlice';
 import { getTargetRef, type FeedItemDetail } from '../../types/api';
 import { getSafeExternalUrl } from '../../utils/formatDomain';
@@ -55,22 +62,35 @@ export function BreakdownPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const detail = useAppSelector((state) => state.feed.detailsById[itemId]);
-  const status = useAppSelector(
-    (state) => state.feed.detailStatus[itemId] ?? 'idle',
+  const detail = useAppSelector((state) => selectFeedItemDetail(state, itemId));
+  const status = useAppSelector((state) =>
+    selectFeedItemDetailStatus(state, itemId),
   );
-  const error = useAppSelector((state) => state.feed.detailError[itemId]);
-  const bookmarkedKeys = useAppSelector((state) => state.feed.bookmarkedKeys);
-  const reactionsByKey = useAppSelector((state) => state.feed.reactionsByKey);
+  const error = useAppSelector((state) =>
+    selectFeedItemDetailError(state, itemId),
+  );
+  const bookmarked = useAppSelector((state) =>
+    selectIsItemBookmarked(state, itemId),
+  );
+  const reaction = useAppSelector((state) => selectItemReaction(state, itemId));
+
+  const activeRequestRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
     if (!Number.isFinite(itemId) || itemId < 1) {
       return;
     }
     if (!detail && status === 'idle') {
-      void dispatch(loadItemDetail(itemId));
+      activeRequestRef.current = dispatch(loadItemDetail(itemId));
     }
   }, [itemId, detail, status, dispatch]);
+
+  useEffect(() => {
+    return () => {
+      activeRequestRef.current?.abort();
+      activeRequestRef.current = null;
+    };
+  }, [itemId]);
 
   const handleBack = () => {
     navigate('/feed');
@@ -121,7 +141,9 @@ export function BreakdownPage() {
             <button
               type="button"
               className={styles.retryBtn}
-              onClick={() => void dispatch(loadItemDetail(itemId))}
+              onClick={() => {
+                activeRequestRef.current = dispatch(loadItemDetail(itemId));
+              }}
             >
               Повторить
             </button>
@@ -136,8 +158,6 @@ export function BreakdownPage() {
   }
 
   const ref = getTargetRef(detail);
-  const bookmarked = Boolean(bookmarkedKeys[ref.targetKey]);
-  const reaction = reactionsByKey[ref.targetKey];
 
   const onToggleBookmark = () =>
     void dispatch(

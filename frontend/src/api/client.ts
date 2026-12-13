@@ -12,6 +12,13 @@ export class ApiError extends Error {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    return err.name === 'AbortError';
+  }
+  return err instanceof Error && err.name === 'AbortError';
+}
+
 type TokenGetter = () => string | null;
 type UnauthorizedHandler = () => void;
 
@@ -82,7 +89,10 @@ export async function apiRequest<T>(
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
     });
-  } catch {
+  } catch (err: unknown) {
+    if (isAbortError(err)) {
+      throw err;
+    }
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение.');
   }
 
