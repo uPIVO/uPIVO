@@ -6,6 +6,7 @@ import { configureApiClient } from './api/client';
 import { App } from './App';
 import { store } from './store';
 import { sessionExpired } from './store/authSlice';
+import './index.css';
 import './styles/global.scss';
 
 configureApiClient({
