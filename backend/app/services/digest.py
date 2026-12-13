@@ -2,12 +2,14 @@
 
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.digest import Digest, DigestItem
 from app.models.digest_setting import UserDigestSetting
@@ -41,15 +43,34 @@ _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _OTHER_STORY_SPLIT_RE = re.compile(r"(?m)^\*\*(\d+)\.\s+")
 
 
+def _resolve_display_timezone(tz_name: str | None = None) -> tzinfo:
+    name = (tz_name or get_settings().digest_display_timezone).strip() or "Europe/Moscow"
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        logger.warning("Неизвестная таймзона дайджеста %r, используем UTC+3.", name)
+        return timezone(timedelta(hours=3))
+
+
 def _format_display_title(
     digest_type: DigestType | str,
     topic: str | None,
     created_at: datetime | None,
+    tz: tzinfo | None = None,
 ) -> str:
     """Формирует человекопонятный заголовок выпуска дайджеста без штампа даты/времени."""
     if str(digest_type) == DigestType.TOPIC.value and topic and topic.strip():
         return f"Дайджест: {topic.strip()}"
-    hour = created_at.hour if created_at is not None else 12
+    if created_at is None:
+        hour = 12
+    else:
+        target_tz = tz if tz is not None else _resolve_display_timezone()
+        utc_dt = (
+            created_at.replace(tzinfo=UTC)
+            if created_at.tzinfo is None
+            else created_at.astimezone(UTC)
+        )
+        hour = utc_dt.astimezone(target_tz).hour
     if 5 <= hour <= 11:
         return "Утренний дайджест"
     if 12 <= hour <= 17:

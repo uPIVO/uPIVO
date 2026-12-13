@@ -23,6 +23,7 @@ from app.ai.analysis_metadata import (
     summary_lineage_fingerprint,
 )
 from app.ai.analysis_policy import load_analysis_policy
+from app.ai.base import LLMError
 from app.ai.dto import (
     ContentUnitInput,
     ImportanceResult,
@@ -35,10 +36,13 @@ from app.ai.openai_responses import OpenAISummaryAdapter
 from app.ai.openrouter import OpenRouterAdapter
 from app.ai.repository import ContentUnitAnalysisRepository, SaveDisposition
 from app.ai.service import SummarizationService
-from app.ai.summary_parser import parse_dual_summary_output
+from app.ai.summary_parser import SummaryParseError, parse_dual_summary_output
 from app.core.config import Settings
+from app.db.introspect import clear_introspection_cache, has_column, has_table
 from app.db.session import get_db
 from app.main import app
+from app.models.enums import DigestType
+from app.services.digest import _format_display_title
 from app.services.feed import FeedService
 from app.utils.text import estimate_reading_time_minutes, truncate_complete_sentences
 from tests.auth_helpers import UserClient
@@ -349,23 +353,41 @@ def test_parse_dual_summary_output_json_and_fences() -> None:
 
 
 def test_parse_dual_summary_output_fallbacks_and_edge_cases() -> None:
-    # Plain text fallback
+    # Plain text fallback (legacy summary without JSON markers)
     assert parse_dual_summary_output("  Обычный текст выжимки без JSON.  ") == (
         "Обычный текст выжимки без JSON.",
         None,
     )
 
-    # JSON list instead of dict
-    list_payload = '["пункт 1", "пункт 2"]'
-    assert parse_dual_summary_output(list_payload) == (list_payload, None)
+    # JSON wrapped in explanatory prose and/or markdown fences is extracted cleanly
+    wrapped_fence = (
+        "Вот готовая выжимка:\n```json\n"
+        '{"feed_lead": "Лид из **обёртки**.", "deep_breakdown": "Подробности `API`."}\n'
+        "```\nНадеюсь, помогло."
+    )
+    assert parse_dual_summary_output(wrapped_fence) == (
+        "Лид из **обёртки**.",
+        "Подробности `API`.",
+    )
+    wrapped_inline = (
+        'Результат: {"feed_lead": "Встроенный лид.", "deep_breakdown": "Встроенный разбор."}'
+    )
+    assert parse_dual_summary_output(wrapped_inline) == (
+        "Встроенный лид.",
+        "Встроенный разбор.",
+    )
 
-    # Missing feed_lead
-    missing_lead = '{"deep_breakdown": "Только глубокий разбор"}'
-    assert parse_dual_summary_output(missing_lead) == (missing_lead, None)
-
-    # Empty / whitespace feed_lead
-    empty_lead = '{"feed_lead": "   ", "deep_breakdown": "Разбор"}'
-    assert parse_dual_summary_output(empty_lead) == (empty_lead, None)
+    # Malformed / incomplete / non-object JSON must raise SummaryParseError (never leak raw JSON)
+    for bad_json_payload in (
+        '["пункт 1", "пункт 2"]',
+        '{"deep_breakdown": "Только глубокий разбор"}',
+        '{"feed_lead": "   ", "deep_breakdown": "Разбор"}',
+        '{"feed_lead": "Обрезанный JSON", "deep_breakdown": "Нет закрывающей кавычки',
+        'Вот ответ:\n```json\n{"feed_lead": "Сломанный JSON"\n```',
+        'Пояснение: {"feed_lead": "Сломанный встроенный JSON"',
+    ):
+        with pytest.raises(SummaryParseError):
+            parse_dual_summary_output(bad_json_payload)
 
     # Empty string
     assert parse_dual_summary_output("   \n\t  ") == ("", None)
@@ -374,6 +396,49 @@ def test_parse_dual_summary_output_fallbacks_and_edge_cases() -> None:
     for invalid_deep in (None, "", "   ", 123, ["a", "b"], {"nested": 1}):
         payload = json.dumps({"feed_lead": "Короткий **лид**.", "deep_breakdown": invalid_deep})
         assert parse_dual_summary_output(payload) == ("Короткий **лид**.", None)
+
+
+def test_adapters_reject_malformed_json_summary_with_llm_error() -> None:
+    unit = _sample_unit()
+    broken_json = '{"feed_lead": "Обрезанный JSON", "deep_breakdown": "Нет конца'
+
+    def openrouter_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": broken_json}}],
+            },
+        )
+
+    def openai_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": broken_json}],
+                    }
+                ],
+            },
+        )
+
+    async def run_openrouter():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(openrouter_handler)) as client:
+            adapter = OpenRouterAdapter(_openrouter_settings(), client=client)
+            await adapter.summarize(unit)
+
+    async def run_openai():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(openai_handler)) as client:
+            adapter = OpenAISummaryAdapter(_openai_settings(), client=client)
+            await adapter.summarize(unit)
+
+    with pytest.raises(LLMError):
+        _run(run_openrouter())
+    with pytest.raises(LLMError):
+        _run(run_openai())
 
 
 # ---------------------------------------------------------------------------
@@ -1200,3 +1265,200 @@ def test_digest_display_titles_and_legacy_items_snapshot_compatibility(
     assert det1["main_story"] is not None
     assert det1["main_story"]["title"] == "Старая новость из снимка"
     assert len(det1["other_stories"]) == 1
+
+
+def test_feed_service_backwards_compatible_without_image_caption_column() -> None:
+    """FeedService must not trigger lazy-load SQL on missing feed_item_images.caption."""
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE users ("
+                "  id INTEGER PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL,"
+                "  created_at DATETIME, updated_at DATETIME)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE sources ("
+                "  id INTEGER PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL,"
+                "  canonical_url TEXT NOT NULL, external_id TEXT,"
+                "  last_synced_at DATETIME, created_at DATETIME)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE user_sources ("
+                "  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,"
+                "  source_id INTEGER NOT NULL, enabled BOOLEAN NOT NULL, created_at DATETIME)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE feed_items ("
+                "  id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, external_id TEXT NOT NULL,"
+                "  title TEXT, body_text TEXT NOT NULL, original_url TEXT NOT NULL, author TEXT,"
+                "  published_at DATETIME, collected_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+                "  raw_payload TEXT, extracted_entities TEXT, content_hash TEXT, summary TEXT,"
+                "  importance_score REAL, ai_metadata TEXT,"
+                "  processing_status TEXT DEFAULT 'processed',"
+                "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME,"
+                "  comment_refresh_stage INTEGER NOT NULL DEFAULT 0,"
+                "  last_comments_synced_at DATETIME)"
+            )
+        )
+        # Legacy feed_item_images schema WITHOUT `caption` column
+        conn.execute(
+            text(
+                "CREATE TABLE feed_item_images ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT, feed_item_id INTEGER NOT NULL,"
+                "  storage_key TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL,"
+                "  width INTEGER, height INTEGER, position INTEGER NOT NULL DEFAULT 0,"
+                "  is_primary BOOLEAN NOT NULL DEFAULT 0, source_url TEXT, sha256 TEXT,"
+                "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE content_clusters ("
+                "  id INTEGER PRIMARY KEY, title TEXT, summary TEXT, importance_score REAL,"
+                "  ai_metadata TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE cluster_items ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT, cluster_id INTEGER NOT NULL,"
+                "  feed_item_id INTEGER NOT NULL, is_primary BOOLEAN NOT NULL DEFAULT 0)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE user_item_scores ("
+                "  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,"
+                "  feed_item_id INTEGER, cluster_id INTEGER, relevance_score REAL,"
+                "  rank_score REAL, reason TEXT, calculated_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+                "  analysis_metadata TEXT)"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO users (id, email, password_hash) VALUES (1, 'legacy@test.com', 'h')")
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sources (id, type, name, canonical_url) VALUES "
+                "(1, 'habr', 'Habr', 'https://habr.com')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO user_sources (id, user_id, source_id, enabled) VALUES (1, 1, 1, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO feed_items "
+                "(id, source_id, external_id, title, body_text, original_url, published_at, "
+                "summary, processing_status) VALUES "
+                "(1, 1, 's1', 'Одиночный пост', 'Текст.', 'https://habr.com/1', "
+                "'2026-12-11 12:00:00', 'Лид 1.', 'processed'), "
+                "(2, 1, 'c1', 'Пост кластера', 'Текст 2.', 'https://habr.com/2', "
+                "'2026-12-11 12:05:00', 'Лид 2.', 'processed')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO content_clusters (id, title, summary) VALUES "
+                "(10, 'Кластер', 'Лид кластера.')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO cluster_items (cluster_id, feed_item_id, is_primary) "
+                "VALUES (10, 2, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO feed_item_images "
+                "(id, feed_item_id, storage_key, mime_type, size_bytes, position, "
+                "is_primary, sha256) "
+                "VALUES "
+                "(1, 1, 'legacy-single.png', 'image/png', 100, 0, 1, 'h1'), "
+                "(2, 2, 'legacy-cluster.png', 'image/png', 200, 0, 1, 'h2')"
+            )
+        )
+
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    with SessionLocal() as db:
+        service = FeedService(db)
+        feed = service.get_user_feed(user_id=1)
+        by_id = {item.id: item for item in feed.items}
+        assert by_id[1].preview_image is not None
+        assert by_id[1].preview_image.caption is None
+        assert by_id[2].preview_image is not None
+        assert by_id[2].preview_image.caption is None
+
+        single_detail = service.get_feed_item_detail(user_id=1, item_id=1)
+        assert single_detail is not None
+        assert len(single_detail.images) == 1
+        assert single_detail.images[0].caption is None
+
+        cluster_detail = service.get_feed_item_detail(user_id=1, item_id=2)
+        assert cluster_detail is not None
+        assert len(cluster_detail.images) == 1
+        assert cluster_detail.images[0].caption is None
+
+
+def test_introspect_does_not_cache_false_and_supports_cache_clear() -> None:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    with SessionLocal() as db:
+        assert has_table(db, "dynamic_items") is False
+        assert has_column(db, "dynamic_items", "caption") is False
+
+        db.execute(text("CREATE TABLE dynamic_items (id INTEGER PRIMARY KEY)"))
+        db.commit()
+        assert has_table(db, "dynamic_items") is True
+        assert has_column(db, "dynamic_items", "caption") is False
+
+        db.execute(text("ALTER TABLE dynamic_items ADD COLUMN caption TEXT"))
+        db.commit()
+        assert has_column(db, "dynamic_items", "caption") is True
+
+        db.execute(text("DROP TABLE dynamic_items"))
+        db.commit()
+        clear_introspection_cache(engine)
+        assert has_table(db, "dynamic_items") is False
+
+
+def test_digest_display_title_respects_moscow_timezone_boundaries() -> None:
+    # Naive UTC timestamps converted to Europe/Moscow (UTC+3)
+    assert (
+        _format_display_title(DigestType.GENERAL, None, datetime(2026, 12, 9, 2, 30))
+        == "Утренний дайджест"
+    )  # 05:30 MSK
+    assert (
+        _format_display_title(DigestType.GENERAL, None, datetime(2026, 12, 9, 9, 30))
+        == "Дневной дайджест"
+    )  # 12:30 MSK
+    assert (
+        _format_display_title(DigestType.GENERAL, None, datetime(2026, 12, 9, 15, 30))
+        == "Вечерний дайджест"
+    )  # 18:30 MSK
+    assert (
+        _format_display_title(DigestType.GENERAL, None, datetime(2026, 12, 9, 1, 59, tzinfo=UTC))
+        == "Вечерний дайджест"
+    )  # 04:59 MSK
+    assert (
+        _format_display_title(DigestType.TOPIC, "AI", datetime(2026, 12, 9, 15, 30))
+        == "Дайджест: AI"
+    )

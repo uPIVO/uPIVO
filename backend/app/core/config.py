@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     media_max_images_per_item: int = Field(default=10, gt=0, le=50)
     community_opinion_min_comments: int = Field(default=3, ge=1)
     youtube_api_key: SecretStr = SecretStr("")
+    digest_display_timezone: str = "Europe/Moscow"
 
 
 @lru_cache

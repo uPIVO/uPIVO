@@ -16,7 +16,7 @@ from app.ai.dto import (
     SummaryResult,
     SummaryUsage,
 )
-from app.ai.summary_parser import parse_dual_summary_output
+from app.ai.summary_parser import SummaryParseError, parse_dual_summary_output
 from app.core.config import Settings
 
 _PROVIDER = "openrouter"
@@ -148,7 +148,10 @@ class OpenRouterAdapter:
             raise LLMError("OpenRouter вернул некорректный JSON-ответ.") from None
 
         raw_summary = self._read_summary(payload)
-        lead, deep_summary = parse_dual_summary_output(raw_summary)
+        try:
+            lead, deep_summary = parse_dual_summary_output(raw_summary)
+        except SummaryParseError as exc:
+            raise LLMError(f"OpenRouter вернул некорректный формат выжимки: {exc}") from None
         usage, cost = self._read_usage(payload)
         return SummaryResult(
             summary=lead,

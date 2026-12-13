@@ -34,7 +34,7 @@ from app.utils.text import truncate_complete_sentences
 logger = logging.getLogger(__name__)
 
 
-def _image_to_schema(img: FeedItemImage) -> FeedItemImageSchema:
+def _image_to_schema(img: FeedItemImage, *, include_caption: bool = True) -> FeedItemImageSchema:
     return FeedItemImageSchema(
         id=img.id,
         url=build_media_public_url(img.storage_key),
@@ -43,7 +43,7 @@ def _image_to_schema(img: FeedItemImage) -> FeedItemImageSchema:
         height=img.height,
         is_primary=img.is_primary,
         position=img.position,
-        caption=getattr(img, "caption", None),
+        caption=img.caption if include_caption else None,
     )
 
 
@@ -241,13 +241,15 @@ class FeedService:
             for f_item, _, _ in card["feed_items"]
         ]
         primary_images_by_item: dict[int, FeedItemImage] = {}
+        has_image_caption = False
         if page_item_ids and has_table(self.db, "feed_item_images"):
+            has_image_caption = has_column(self.db, "feed_item_images", "caption")
             img_stmt = (
                 select(FeedItemImage)
                 .where(FeedItemImage.feed_item_id.in_(page_item_ids))
                 .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
             )
-            if not has_column(self.db, "feed_item_images", "caption"):
+            if not has_image_caption:
                 img_stmt = img_stmt.options(defer(FeedItemImage.caption))
             img_rows = self.db.scalars(img_stmt).all()
             for img in img_rows:
@@ -275,7 +277,11 @@ class FeedService:
                     if candidate_img is not None:
                         preview_img_model = candidate_img
                         break
-            preview_image = _image_to_schema(preview_img_model) if preview_img_model else None
+            preview_image = (
+                _image_to_schema(preview_img_model, include_caption=has_image_caption)
+                if preview_img_model
+                else None
+            )
 
             # Title
             if card["is_cluster"] and card["cluster_title"]:
@@ -438,7 +444,7 @@ class FeedService:
                     if img.sha256 in seen_hashes:
                         continue
                     seen_hashes.add(img.sha256)
-                deduped_images.append(_image_to_schema(img))
+                deduped_images.append(_image_to_schema(img, include_caption=has_image_caption))
             images_payload = deduped_images
 
             opinion_row = (
@@ -464,7 +470,9 @@ class FeedService:
                 raw_images = self.db.scalars(img_stmt).all()
             else:
                 raw_images = []
-            images_payload = [_image_to_schema(img) for img in raw_images]
+            images_payload = [
+                _image_to_schema(img, include_caption=has_image_caption) for img in raw_images
+            ]
 
             opinion_row = (
                 self.db.scalar(
