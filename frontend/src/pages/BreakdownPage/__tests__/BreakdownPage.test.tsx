@@ -93,6 +93,8 @@ describe('BreakdownPage', () => {
     );
 
     expect(await screen.findByText('Ключевые выводы ИИ')).toBeInTheDocument();
+    expect(screen.getByText('Иван')).toBeInTheDocument();
+    expect(screen.queryByText('· Иван')).not.toBeInTheDocument();
     expect(screen.getByText('Первый вывод')).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Убрать из избранного' }),

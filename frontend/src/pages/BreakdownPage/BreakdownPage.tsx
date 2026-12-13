@@ -328,19 +328,21 @@ export function BreakdownPage() {
       <TopBar variant="back" title="Разбор" onBack={handleBack} />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
-        <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
-          <SourceBadge
-            sourceName={detail.source.name}
-            sourceType={detail.source.type}
-          />
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <SourceBadge
+              sourceName={detail.source.name}
+              sourceType={detail.source.type}
+            />
+            {detail.author && (
+              <span className="truncate text-xs leading-4 text-zinc-600">
+                {detail.author}
+              </span>
+            )}
+          </div>
           {detail.published_at && (
-            <span className="text-xs leading-4 text-zinc-600">
+            <span className="shrink-0 text-xs leading-4 text-zinc-600">
               {formatFullDate(detail.published_at)}
-            </span>
-          )}
-          {detail.author && (
-            <span className="text-xs leading-4 text-zinc-600">
-              · {detail.author}
             </span>
           )}
         </div>

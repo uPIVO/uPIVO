@@ -75,6 +75,14 @@ def _patch_sync(monkeypatch, order: list[str], outcomes: list[SourceSyncResult])
 
 def test_scheduled_pass_syncs_once_then_analyzes_full_backlog(monkeypatch, factory):
     order, ai_limits = _patch_stages(monkeypatch)
+    normalize_limits: list[int | None] = []
+    real_fake_normalize = pipeline_run.normalize_pending
+
+    def spy_normalize(session, *, limit=None, item_id=None, now=None):
+        normalize_limits.append(limit)
+        return real_fake_normalize(session, limit=limit, item_id=item_id, now=now)
+
+    monkeypatch.setattr(pipeline_run, "normalize_pending", spy_normalize)
     calls = _patch_sync(
         monkeypatch,
         order,
@@ -87,6 +95,7 @@ def test_scheduled_pass_syncs_once_then_analyzes_full_backlog(monkeypatch, facto
     result = asyncio.run(run_shared_pipeline(session_factory=factory, limit=5, lock=lock))
 
     assert calls == [5]
+    assert normalize_limits == [10]
     # По умолчанию полный автоматический AI разрешён, backlog не ограничен 50.
     assert order == ["sync", "normalize", "extract", "cluster", "analyze"]
     assert ai_limits == [None]

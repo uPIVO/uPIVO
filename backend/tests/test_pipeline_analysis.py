@@ -27,7 +27,7 @@ from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.enums import ProcessingStatus, SourceType
 from app.models.feed_item import FeedItem
 from app.models.source import Source
-from app.pipeline.analysis import AnalysisStats, run_common_analysis
+from app.pipeline.analysis import DEFAULT_AI_CONCURRENCY, AnalysisStats, run_common_analysis
 
 _TABLES = (
     "CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, "
@@ -439,11 +439,11 @@ def test_ai_limit_skips_finished_units_instead_of_blocking_backlog(factory):
     )
 
     assert first.selected == 1
-    assert summarizer.calls == [f"feed_item:{item_ids[0]}"]
+    assert summarizer.calls == [f"feed_item:{item_ids[2]}"]
     assert _statuses(factory) == {
-        item_ids[0]: ProcessingStatus.PROCESSED,
+        item_ids[0]: ProcessingStatus.NORMALIZED,
         item_ids[1]: ProcessingStatus.NORMALIZED,
-        item_ids[2]: ProcessingStatus.NORMALIZED,
+        item_ids[2]: ProcessingStatus.PROCESSED,
     }
 
     second = _run(
@@ -455,7 +455,7 @@ def test_ai_limit_skips_finished_units_instead_of_blocking_backlog(factory):
     )
 
     assert second.selected == 2
-    assert summarizer.calls == [f"feed_item:{item_id}" for item_id in item_ids]
+    assert summarizer.calls == [f"feed_item:{item_id}" for item_id in reversed(item_ids)]
     assert set(_statuses(factory).values()) == {ProcessingStatus.PROCESSED}
 
 
@@ -996,3 +996,92 @@ def test_scheduled_shared_pass_reaches_real_ai_and_rerun_reuses_results(
     assert second.analysis is not None
     assert second.analysis.selected == 0
     assert second.analysis.queue_succeeded == 0
+
+
+def test_run_common_analysis_respects_concurrency_and_aggregates_partial_failures(factory):
+    _source_id, item_ids = _add_items(factory, 6)
+    in_flight = 0
+    max_in_flight = 0
+
+    class _ConcurrentSummarizer(_Summarizer):
+        async def summarize(self, unit: Any, *, prior_result: Any = None, force: bool = False):
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                await asyncio.sleep(0.02)
+                return await super().summarize(unit, prior_result=prior_result, force=force)
+            finally:
+                in_flight -= 1
+
+    summarizer = _ConcurrentSummarizer()
+    summarizer.failing.add(item_ids[1])
+    importance = _Importance()
+    importance.failing.add(f"Выжимка feed_item {item_ids[3]}")
+    dispatcher = _Dispatcher()
+
+    stats = asyncio.run(
+        run_common_analysis(
+            session_factory=factory,
+            ai_limit=6,
+            concurrency=3,
+            summarization_service=summarizer,
+            importance_service=importance,
+            dispatch=dispatcher,
+        )
+    )
+
+    assert max_in_flight == 3
+    assert stats.selected == 6
+    assert stats.succeeded == 4
+    assert stats.failed == 2
+    assert stats.summary_failed == 1
+    assert stats.importance_failed == 1
+    assert stats.queue_succeeded == 4
+    assert len(dispatcher.posted) == 4
+    statuses = _statuses(factory)
+    assert statuses[item_ids[1]] == ProcessingStatus.NORMALIZED
+    assert statuses[item_ids[3]] == ProcessingStatus.NORMALIZED
+    for idx in (0, 2, 4, 5):
+        assert statuses[item_ids[idx]] == ProcessingStatus.PROCESSED
+
+
+@pytest.mark.parametrize("bad_concurrency", [0, -1, True])
+def test_run_common_analysis_rejects_invalid_concurrency(factory, bad_concurrency):
+    with pytest.raises(ValueError, match="concurrency"):
+        asyncio.run(
+            run_common_analysis(
+                session_factory=factory,
+                concurrency=bad_concurrency,
+                summarization_service=_Summarizer(),
+                importance_service=_Importance(),
+                dispatch=_Dispatcher(),
+            )
+        )
+
+
+def test_default_ai_concurrency_is_8_and_clusters_prioritize_newest_first(factory):
+    assert DEFAULT_AI_CONCURRENCY == 8
+    _source_id, item_ids = _add_items(factory, 4)
+    old_cluster = _add_cluster(factory, item_ids[:2])
+    new_cluster = _add_cluster(factory, item_ids[2:])
+    summarizer, importance, dispatcher = _Summarizer(), _Importance(), _Dispatcher()
+
+    stats = _run(
+        factory,
+        summarizer=summarizer,
+        importance=importance,
+        dispatch=dispatcher,
+        ai_limit=1,
+    )
+
+    assert stats.selected == 1
+    assert summarizer.calls == [f"cluster:{new_cluster}"]
+    assert dispatcher.posted == [("cluster", new_cluster)]
+    assert _statuses(factory) == {
+        item_ids[0]: ProcessingStatus.NORMALIZED,
+        item_ids[1]: ProcessingStatus.NORMALIZED,
+        item_ids[2]: ProcessingStatus.PROCESSED,
+        item_ids[3]: ProcessingStatus.PROCESSED,
+    }
+    assert old_cluster < new_cluster

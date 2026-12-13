@@ -362,3 +362,67 @@ def test_cli_reports_skipped_locked(monkeypatch, capsys):
     monkeypatch.setattr("app.pipeline.__main__.run_pipeline", fake_run)
     assert main(["--user", "one@example.com"]) == 3
     assert "skipped_locked" in capsys.readouterr().err
+
+
+def test_run_pipeline_scales_normalize_limit_by_source_count(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, "
+                "created_at DATETIME, updated_at DATETIME)"
+            )
+        )
+        connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY, type TEXT)"))
+        connection.execute(
+            text("CREATE TABLE user_sources (user_id INTEGER, source_id INTEGER, enabled BOOLEAN)")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id, email, password_hash) "
+                "VALUES (1, 'multi@example.com', 'x')"
+            )
+        )
+        for source_id, source_type in (
+            (10, "youtube"),
+            (20, "habr"),
+            (30, "reddit"),
+            (40, "telegram"),
+        ):
+            connection.execute(
+                text("INSERT INTO sources (id, type) VALUES (:id, :type)"),
+                {"id": source_id, "type": source_type},
+            )
+            connection.execute(
+                text("INSERT INTO user_sources (user_id, source_id, enabled) VALUES (1, :id, 1)"),
+                {"id": source_id},
+            )
+    factory = sessionmaker(bind=engine)
+
+    normalize_limits: list[int | None] = []
+
+    def fake_normalize(session, *, limit=None, item_id=None, now=None):
+        normalize_limits.append(limit)
+        return NormalizeStats(processed=0, failed=0, skipped=0)
+
+    async def fake_sync_source(source_id, *, session_factory, limit):
+        return SourceSyncResult(source_id, "youtube", "collected", fetched=2, saved=2)
+
+    async def fake_analysis(*, session_factory, ai_limit):
+        return AnalysisStats()
+
+    monkeypatch.setattr("app.pipeline.run.normalize_pending", fake_normalize)
+    monkeypatch.setattr("app.pipeline.run._extract_entities", lambda _s: 0)
+    monkeypatch.setattr("app.pipeline.run.cluster_feed", lambda _s, *, write: ([], 0))
+    monkeypatch.setattr("app.pipeline.run.run_common_analysis", fake_analysis)
+    monkeypatch.setattr(source_sync, "sync_source", fake_sync_source)
+
+    asyncio.run(
+        run_pipeline("multi@example.com", session_factory=factory, limit=2, lock=FakeRunLock())
+    )
+    asyncio.run(
+        run_pipeline("multi@example.com", session_factory=factory, limit=None, lock=FakeRunLock())
+    )
+
+    assert normalize_limits == [8, None]
+    engine.dispose()

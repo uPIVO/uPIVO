@@ -21,12 +21,13 @@ _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from sqlalchemy import create_engine, func, select  # noqa: E402
+from sqlalchemy import create_engine, delete, func, inspect, select  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 
 from app.connectors.habr.client import HabrClient  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 from app.core.logging import configure_logging  # noqa: E402
+from app.db.base import Base  # noqa: E402
 from app.models import (  # noqa: E402
     ClusterItem,
     FeedItem,
@@ -36,7 +37,7 @@ from app.models import (  # noqa: E402
     User,
     UserSource,
 )
-from app.pipeline.analysis import refresh_community_opinion_for_unit  # noqa: E402
+from app.pipeline.analysis import UnitKind, refresh_community_opinion_for_unit  # noqa: E402
 from app.pipeline.run import run_pipeline  # noqa: E402
 from app.services.auth import DuplicateEmailError, register_user  # noqa: E402
 from scripts.demo_snapshot import (  # noqa: E402
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 DEMO_EMAIL = "demo@upivo.ru"
 DEMO_PASSWORD = "demo12345"
+DEFAULT_OPINION_CONCURRENCY = 4
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO_SNAPSHOT_PATH = Path(__file__).with_name("demo_feed.json")
@@ -132,6 +134,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Максимум публикаций на источник в режиме --live (по умолчанию 5)",
     )
     parser.add_argument(
+        "--ai-limit",
+        type=int,
+        default=None,
+        help=(
+            "Максимум единиц контента для AI-анализа и «Мнения общества» в режиме --live "
+            "(по умолчанию limit * число стандартных источников)"
+        ),
+    )
+    parser.add_argument(
         "--export-repo",
         action="store_true",
         help=(
@@ -147,11 +158,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.limit < 1:
         parser.error("--limit должен быть >= 1")
+    if args.ai_limit is not None and args.ai_limit < 1:
+        parser.error("--ai-limit должен быть >= 1")
     if args.live and args.input is not None:
         parser.error("Нельзя совмещать --live и --input")
     if args.export_repo and args.input is not None:
         parser.error("Нельзя совмещать --export-repo и --input")
     return args
+
+
+def reset_database(db: Session) -> None:
+    """Очистить все существующие таблицы БД в обратном порядке зависимостей."""
+    existing_tables = set(inspect(db.get_bind()).get_table_names())
+    for table in reversed(Base.metadata.sorted_tables):
+        if table.name in existing_tables:
+            db.execute(delete(table))
+    db.flush()
 
 
 def ensure_demo_user(db: Session) -> User:
@@ -269,8 +291,15 @@ async def _refresh_community_opinions_for_user(
     *,
     user_id: int,
     min_comments: int,
+    limit: int | None = None,
+    concurrency: int = DEFAULT_OPINION_CONCURRENCY,
 ) -> dict[str, int]:
-    """Обновить «Мнение общества» для подходящих кластеров и публикаций пользователя."""
+    """Обновить «Мнение общества» для самых свежих подходящих кластеров и публикаций."""
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be >= 1")
+    if isinstance(concurrency, bool) or concurrency < 1:
+        raise ValueError("concurrency must be >= 1")
+
     with session_factory() as db:
         source_ids = list(
             db.scalars(
@@ -283,63 +312,74 @@ async def _refresh_community_opinions_for_user(
         if not source_ids:
             return {"refreshed": 0, "failed": 0}
 
-        cluster_rows = db.execute(
+        cluster_stmt = (
             select(ClusterItem.cluster_id, func.count(SourceComment.id))
             .join(FeedItem, FeedItem.id == ClusterItem.feed_item_id)
             .join(SourceComment, SourceComment.feed_item_id == FeedItem.id)
             .where(FeedItem.source_id.in_(source_ids))
             .group_by(ClusterItem.cluster_id)
             .having(func.count(SourceComment.id) >= min_comments)
-            .order_by(ClusterItem.cluster_id)
-        ).all()
+            .order_by(ClusterItem.cluster_id.desc())
+        )
+        if limit is not None:
+            cluster_stmt = cluster_stmt.limit(limit)
+        cluster_rows = db.execute(cluster_stmt).all()
         eligible_cluster_ids = [cluster_id for cluster_id, _ in cluster_rows]
 
-        clustered_subq = select(ClusterItem.feed_item_id)
-        item_rows = db.execute(
-            select(FeedItem.id, func.count(SourceComment.id))
-            .join(SourceComment, SourceComment.feed_item_id == FeedItem.id)
-            .where(
-                FeedItem.source_id.in_(source_ids),
-                FeedItem.id.notin_(clustered_subq),
+        remaining = None if limit is None else max(limit - len(eligible_cluster_ids), 0)
+        eligible_item_ids: list[int] = []
+        if remaining is None or remaining > 0:
+            clustered_subq = select(ClusterItem.feed_item_id)
+            item_stmt = (
+                select(FeedItem.id, func.count(SourceComment.id))
+                .join(SourceComment, SourceComment.feed_item_id == FeedItem.id)
+                .where(
+                    FeedItem.source_id.in_(source_ids),
+                    FeedItem.id.notin_(clustered_subq),
+                )
+                .group_by(FeedItem.id)
+                .having(func.count(SourceComment.id) >= min_comments)
+                .order_by(FeedItem.id.desc())
             )
-            .group_by(FeedItem.id)
-            .having(func.count(SourceComment.id) >= min_comments)
-            .order_by(FeedItem.id)
-        ).all()
-        eligible_item_ids = [item_id for item_id, _ in item_rows]
+            if remaining is not None:
+                item_stmt = item_stmt.limit(remaining)
+            item_rows = db.execute(item_stmt).all()
+            eligible_item_ids = [item_id for item_id, _ in item_rows]
+
+    targets: list[tuple[UnitKind, int]] = [
+        ("cluster", cluster_id) for cluster_id in eligible_cluster_ids
+    ]
+    targets.extend(("feed_item", item_id) for item_id in eligible_item_ids)
+    if limit is not None:
+        targets = targets[:limit]
+
+    if not targets:
+        return {"refreshed": 0, "failed": 0}
 
     refreshed = 0
     failed = 0
-    for cluster_id in eligible_cluster_ids:
-        try:
-            status = await refresh_community_opinion_for_unit(
-                session_factory, kind="cluster", unit_id=cluster_id
-            )
-            if status in {"created", "regenerated"}:
-                refreshed += 1
-        except Exception as exc:
-            failed += 1
-            logger.warning(
-                "Не удалось обновить «Мнение общества» для cluster_id=%s: %s",
-                cluster_id,
-                exc,
-            )
+    semaphore = asyncio.Semaphore(concurrency)
 
-    for item_id in eligible_item_ids:
-        try:
-            status = await refresh_community_opinion_for_unit(
-                session_factory, kind="feed_item", unit_id=item_id
-            )
-            if status in {"created", "regenerated"}:
-                refreshed += 1
-        except Exception as exc:
-            failed += 1
-            logger.warning(
-                "Не удалось обновить «Мнение общества» для feed_item_id=%s: %s",
-                item_id,
-                exc,
-            )
+    async def _refresh_one(kind: UnitKind, unit_id: int) -> None:
+        nonlocal refreshed, failed
+        async with semaphore:
+            try:
+                status = await refresh_community_opinion_for_unit(
+                    session_factory, kind=kind, unit_id=unit_id
+                )
+                if status in {"created", "regenerated"}:
+                    refreshed += 1
+            except Exception as exc:
+                failed += 1
+                label = "cluster_id" if kind == "cluster" else "feed_item_id"
+                logger.warning(
+                    "Не удалось обновить «Мнение общества» для %s=%s: %s",
+                    label,
+                    unit_id,
+                    exc,
+                )
 
+    await asyncio.gather(*(_refresh_one(kind, unit_id) for kind, unit_id in targets))
     return {"refreshed": refreshed, "failed": failed}
 
 
@@ -361,18 +401,23 @@ async def _run_live(
     *,
     limit: int,
     export_repo: bool,
+    ai_limit: int | None = None,
 ) -> None:
     _check_telegram_env()
     with session_factory() as db:
+        reset_database(db)
         user = ensure_demo_user(db)
         ensure_default_live_sources(db, user)
         user_id = user.id
         db.commit()
 
+    effective_ai_limit = ai_limit if ai_limit is not None else limit * len(DEFAULT_LIVE_SOURCES)
+
     result = await run_pipeline(
         DEMO_EMAIL,
         session_factory=session_factory,
         limit=limit,
+        ai_limit=effective_ai_limit,
         dispatch=_noop_dispatch,
     )
     outcomes_summary = ", ".join(
@@ -385,6 +430,7 @@ async def _run_live(
         session_factory,
         user_id=user_id,
         min_comments=settings.community_opinion_min_comments,
+        limit=effective_ai_limit,
     )
     print(
         f"Мнение общества: обновлено {opinion_stats['refreshed']}, "
@@ -430,7 +476,14 @@ def main(argv: list[str] | None = None) -> int:
     session_factory = sessionmaker(bind=engine)
 
     if args.live:
-        asyncio.run(_run_live(session_factory, limit=args.limit, export_repo=args.export_repo))
+        asyncio.run(
+            _run_live(
+                session_factory,
+                limit=args.limit,
+                export_repo=args.export_repo,
+                ai_limit=args.ai_limit,
+            )
+        )
         return 0
 
     if args.export_repo:
@@ -463,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     with session_factory() as db:
+        reset_database(db)
         user = ensure_demo_user(db)
         stats = import_demo_snapshot(
             db,

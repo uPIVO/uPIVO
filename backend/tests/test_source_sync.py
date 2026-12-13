@@ -275,3 +275,101 @@ def test_telegram_source_without_external_id_keeps_user_link_source(monkeypatch)
         source = session.get(Source, 40)
         assert source.external_id == "-10012345" and source.name == "Example channel"
     engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected_batch_limit"),
+    [
+        (2, 2),
+        (None, source_sync.DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT),
+    ],
+)
+@pytest.mark.parametrize(
+    "source_type",
+    [SourceType.YOUTUBE, SourceType.HABR, SourceType.REDDIT, SourceType.TELEGRAM],
+)
+def test_sync_source_propagates_limit_to_media_and_comments_batch(
+    monkeypatch, source_type, limit, expected_batch_limit
+):
+    urls = {
+        SourceType.YOUTUBE: ("https://youtube.test/channel", "chan"),
+        SourceType.HABR: (HabrClient.RSS_URL, "habr:articles"),
+        SourceType.REDDIT: ("https://reddit.test/r/python", "python"),
+        SourceType.TELEGRAM: ("https://t.me/example_channel", "-10012345"),
+    }
+    url, ext_id = urls[source_type]
+    source = SimpleNamespace(
+        id=55,
+        type=source_type,
+        canonical_url=url,
+        external_id=ext_id,
+    )
+
+    def factory():
+        return _SourceSession(source)
+
+    recorded_batch_limits: list[int] = []
+
+    async def fake_collect_media_and_comments(
+        _factory,
+        *,
+        source_id,
+        source_type,
+        telegram_connector=None,
+        telegram_channel=None,
+        batch_limit=source_sync.DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT,
+    ):
+        assert source_id == 55
+        recorded_batch_limits.append(batch_limit)
+
+    monkeypatch.setattr(
+        source_sync, "_collect_media_and_comments_for_source", fake_collect_media_and_comments
+    )
+
+    if source_type is SourceType.YOUTUBE:
+        class FakeYouTube:
+            def fetch(self, _url, *, limit, session_factory=None):
+                return SimpleNamespace(items=[object()])
+
+        monkeypatch.setattr(source_sync, "YouTubeConnector", FakeYouTube)
+        monkeypatch.setattr(
+            source_sync,
+            "persist_fetch",
+            lambda _s, _f, *, source: SimpleNamespace(inserted=1, updated=0),
+        )
+    elif source_type is SourceType.HABR:
+        class FakeHabr:
+            def __init__(self, _session):
+                pass
+
+            async def sync_publications(self, limit=None):
+                return SimpleNamespace(fetched=1, saved=1)
+
+        monkeypatch.setattr(source_sync, "HabrService", FakeHabr)
+    elif source_type is SourceType.REDDIT:
+        monkeypatch.setattr(
+            source_sync,
+            "sync_reddit",
+            lambda _f, _sub, *, limit: SimpleNamespace(fetched=1, saved=1),
+        )
+    elif source_type is SourceType.TELEGRAM:
+        class FakeTelegram:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def resolve_channel(self, _url):
+                return object()
+
+        async def fake_tg_sync(_ch, _conn, _factory, *, limit):
+            return 1, 10
+
+        monkeypatch.setattr(source_sync, "TelegramConnector", FakeTelegram)
+        monkeypatch.setattr(source_sync, "map_channel", lambda _: {"external_id": "-10012345"})
+        monkeypatch.setattr(source_sync, "sync_telegram_channel", fake_tg_sync)
+
+    result = asyncio.run(source_sync.sync_source(55, session_factory=factory, limit=limit))
+    assert result.status == "collected"
+    assert recorded_batch_limits == [expected_batch_limit]

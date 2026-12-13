@@ -235,7 +235,7 @@ async def run_pipeline(
             )
         stages = await _run_global_stages(
             session_factory=factory,
-            limit=limit,
+            limit=_normalize_limit(limit, len(collected.outcomes)),
             ai_limit=ai_limit,
             dry_run=dry_run,
             run_analysis=not dry_run,
@@ -317,7 +317,7 @@ async def run_shared_pipeline(
         )
         stages = await _run_global_stages(
             session_factory=factory,
-            limit=limit,
+            limit=_normalize_limit(limit, len(outcomes)),
             ai_limit=None,
             dry_run=False,
             run_analysis=allow_paid_ai,
@@ -401,6 +401,13 @@ async def _run_global_stages(
     )
     ensure_lock(lock)
     return _GlobalStages(stats, views, unclustered, analysis, None)
+
+
+def _normalize_limit(limit: int | None, source_count: int) -> int | None:
+    """Масштабировать лимит нормализации по числу опрошенных источников."""
+    if limit is None:
+        return None
+    return limit * max(source_count, 1)
 
 
 def _resolve_lock(

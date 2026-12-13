@@ -32,6 +32,8 @@ from app.services.telegram import sync_telegram_channel
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT = 20
+
 
 @dataclass(frozen=True)
 class SourceSyncResult:
@@ -67,6 +69,7 @@ async def sync_source(
         url = source.canonical_url
         external_id = source.external_id
 
+    batch_limit = limit if limit is not None else DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT
     try:
         if source_type is SourceType.YOUTUBE:
             # HTTP-запросы (RSS и субтитры) идут вне пишущей транзакции: кэш
@@ -79,7 +82,10 @@ async def sync_source(
                 stats = persist_fetch(session, fetch, source=source)
                 session.commit()
             await _collect_media_and_comments_for_source(
-                factory, source_id=source_id, source_type=source_type
+                factory,
+                source_id=source_id,
+                source_type=source_type,
+                batch_limit=batch_limit,
             )
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if fetch.items else "empty",
@@ -95,7 +101,10 @@ async def sync_source(
             with factory() as session:
                 stats = await HabrService(session).sync_publications(limit=limit)
             await _collect_media_and_comments_for_source(
-                factory, source_id=source_id, source_type=source_type
+                factory,
+                source_id=source_id,
+                source_type=source_type,
+                batch_limit=batch_limit,
             )
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if stats.fetched else "empty",
@@ -109,7 +118,10 @@ async def sync_source(
                 )
             stats = sync_reddit(factory, external_id, limit=limit)
             await _collect_media_and_comments_for_source(
-                factory, source_id=source_id, source_type=source_type
+                factory,
+                source_id=source_id,
+                source_type=source_type,
+                batch_limit=batch_limit,
             )
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if stats.fetched else "empty",
@@ -141,6 +153,7 @@ async def sync_source(
                     source_type=source_type,
                     telegram_connector=connector,
                     telegram_channel=channel,
+                    batch_limit=batch_limit,
                 )
             # Telegram's existing service returns upsert count, not an insert/update split.
             return SourceSyncResult(
@@ -199,7 +212,7 @@ async def _collect_media_and_comments_for_source(
     source_type: SourceType,
     telegram_connector: TelegramConnector | None = None,
     telegram_channel: object | None = None,
-    batch_limit: int = 20,
+    batch_limit: int = DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT,
 ) -> None:
     """Best-effort первичный сбор изображений и комментариев для новых публикаций источника."""
     if not isinstance(factory, sessionmaker):
