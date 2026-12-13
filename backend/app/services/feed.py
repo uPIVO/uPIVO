@@ -322,6 +322,7 @@ class FeedService:
                     id=primary_item.id,
                     title=title_text,
                     summary=summary_text,
+                    author=primary_item.author,
                     published_at=primary_item.published_at,
                     source=SourceBrief(
                         id=primary_source.id,
@@ -415,6 +416,7 @@ class FeedService:
                             or "Без названия"
                         ),
                         summary=m_summary,
+                        author=m_item.author,
                         published_at=m_item.published_at,
                         source=SourceBrief(
                             id=m_src.id,

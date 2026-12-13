@@ -939,21 +939,23 @@ def test_feed_service_cards_contracts_on_sqlite(db_session) -> None:
     db_session.execute(
         text(
             "INSERT INTO feed_items "
-            "(id, source_id, external_id, title, body_text, original_url, "
+            "(id, source_id, external_id, title, body_text, original_url, author, "
             "published_at, summary, ai_metadata, processing_status) "
             "VALUES "
             "(:id1, 1, 's1', 'Одиночный пост с deep', 'Полный текст одиночного поста.', "
-            "'https://habr.com/1', :t1, 'Короткий лид одиночного поста.', :m1, 'processed'), "
+            "'https://habr.com/1', 'habr_author', :t1, 'Короткий лид одиночного поста.', "
+            ":m1, 'processed'), "
             "(:id2, 1, 's2', 'Пост без deep_summary', 'Текст для fallback.', "
-            "'https://habr.com/2', :t2, 'Обычный summary без deep.', NULL, 'processed'), "
+            "'https://habr.com/2', NULL, :t2, 'Обычный summary без deep.', NULL, 'processed'), "
             "(:id3, 1, 'c1', 'Первичный пост кластера', "
             "'Очень длинный текст первого источника про релиз и производительность "
             "инструментов разработки без короткой выжимки.', "
-            "'https://habr.com/3', :t3, 'Уникальный вклад Habr', :m1, 'processed'), "
+            "'https://habr.com/3', 'cluster_lead_author', :t3, 'Уникальный вклад Habr', "
+            ":m1, 'processed'), "
             "(:id4, 2, 'c2', 'Вторичный пост кластера', "
             "'Второе длинное сообщение из Telegram с множеством подробностей "
             "для проверки обрезки по границе слова без разрыва.', "
-            "'https://t.me/pythondaily/4', :t4, NULL, NULL, 'processed')"
+            "'https://t.me/pythondaily/4', 'tg_author', :t4, NULL, NULL, 'processed')"
         ),
         {
             "id1": 1,
@@ -1025,11 +1027,14 @@ def test_feed_service_cards_contracts_on_sqlite(db_session) -> None:
 
     service = FeedService(db_session)
 
-    # Feed list check: preview_image carries caption
+    # Feed list check: preview_image carries caption and items carry author
     feed = service.get_user_feed(user_id=1)
     by_id = {item.id: item for item in feed.items}
     assert by_id[1].preview_image is not None
     assert by_id[1].preview_image.caption == "График одиночного поста"
+    assert by_id[1].author == "habr_author"
+    assert by_id[2].author is None
+    assert by_id[3].author == "cluster_lead_author"
 
     # Detail for single item WITH deep_summary + comments + no community_opinion
     detail_1 = service.get_feed_item_detail(user_id=1, item_id=1)
@@ -1069,6 +1074,7 @@ def test_feed_service_cards_contracts_on_sqlite(db_session) -> None:
     ]
     assert len(detail_cluster.related_items) == 2
     secondary_rel = next(it for it in detail_cluster.related_items if it.id == 4)
+    assert secondary_rel.author == "tg_author"
     assert secondary_rel.summary
     assert not secondary_rel.summary.endswith("...")
 
