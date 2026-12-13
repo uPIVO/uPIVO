@@ -220,26 +220,27 @@ def test_healthcheck_failure_triggers_auto_rollback_and_exits_nonzero(
     env = _valid_env(tmp_path)
     env_file = _write_env_file(tmp_path / ".env.prod", env)
     prev_release = "/opt/upivo/releases/20261212-120000-1111111"
-    rollback_calls: list[tuple[str, bool]] = []
+    ssh_scripts: list[str] = []
 
     monkeypatch.setattr(
         deploy,
         "resolve_git_ref",
         lambda repo_root, ref, fetch: ("2222222222222222222222222222222222222222", "2222222"),
     )
-    monkeypatch.setattr(deploy, "check_server_preflight", lambda target, secrets: "")
+    monkeypatch.setattr(deploy, "check_server_preflight", lambda target, secrets: "sudo -n")
     monkeypatch.setattr(deploy, "bootstrap_server", lambda target, sudo, secrets: None)
-    monkeypatch.setattr(deploy, "get_current_release", lambda target, secrets: prev_release)
+    monkeypatch.setattr(deploy, "get_last_healthy_release", lambda target, secrets: prev_release)
     monkeypatch.setattr(deploy, "upload_server_env", lambda target, content, secrets: None)
     monkeypatch.setattr(
         deploy, "stream_release_archive", lambda root, sha, target, rel, secrets: None
     )
 
-    def _fake_activate(target, release_dir, sudo_prefix, env_secrets, *, build=True):
-        if not build:
-            rollback_calls.append((release_dir, build))
+    def _fake_run_ssh(target, remote_cmd, *, input_bytes=None, env_secrets=None, check=True):
+        if input_bytes:
+            ssh_scripts.append(input_bytes.decode("utf-8"))
+        return subprocess.CompletedProcess(["ssh"], 0, stdout=b"api exited with code 1", stderr=b"")
 
-    monkeypatch.setattr(deploy, "activate_and_compose_up", _fake_activate)
+    monkeypatch.setattr(deploy, "run_ssh", _fake_run_ssh)
     monkeypatch.setattr(
         deploy,
         "wait_for_health",
@@ -248,19 +249,256 @@ def test_healthcheck_failure_triggers_auto_rollback_and_exits_nonzero(
             {"/": "HTTP 200", "/health": "HTTP 502", "/health/db": "HTTP 502"},
         ),
     )
-    monkeypatch.setattr(
-        deploy,
-        "capture_diagnostic_logs",
-        lambda target, sudo, secrets: "api exited with code 1",
-    )
 
     rc = deploy.main(["--env-file", str(env_file), "--no-fetch", "--timeout", "5"])
     captured = capsys.readouterr()
     assert rc == 1
-    assert rollback_calls == [(prev_release, False)]
     assert "Проверка health-check не пройдена" in captured.err
     assert "api exited with code 1" in captured.err
     assert "Автоматический откат выполнен" in captured.out
+    # Последний SSH-скрипт — откат на образы предыдущего релиза с sudo -n env
+    rollback_script = ssh_scripts[-1]
+    assert f"ln -sfn {prev_release} /opt/upivo/current" in rollback_script
+    assert "sudo -n env UPIVO_ENV_FILE=/opt/upivo/.env" in rollback_script
+    assert "UPIVO_RELEASE_TAG=20261212-120000-1111111" in rollback_script
+    assert "up -d --no-deps --remove-orphans api worker beat web" in rollback_script
+    assert "alembic downgrade" not in rollback_script
+
+
+def test_compose_up_failure_triggers_auto_rollback_with_previous_tag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _valid_env(tmp_path)
+    env_file = _write_env_file(tmp_path / ".env.prod", env)
+    prev_release = "/opt/upivo/releases/20261212-120000-aaaaaaa"
+    rollback_calls: list[tuple[str, bool, bool]] = []
+
+    monkeypatch.setattr(
+        deploy,
+        "resolve_git_ref",
+        lambda repo_root, ref, fetch: ("3333333333333333333333333333333333333333", "3333333"),
+    )
+    monkeypatch.setattr(deploy, "check_server_preflight", lambda target, secrets: "sudo -n")
+    monkeypatch.setattr(deploy, "bootstrap_server", lambda target, sudo, secrets: None)
+    monkeypatch.setattr(deploy, "get_last_healthy_release", lambda target, secrets: prev_release)
+    monkeypatch.setattr(deploy, "upload_server_env", lambda target, content, secrets: None)
+    monkeypatch.setattr(
+        deploy, "stream_release_archive", lambda root, sha, target, rel, secrets: None
+    )
+    monkeypatch.setattr(
+        deploy,
+        "capture_diagnostic_logs",
+        lambda target, sudo, secrets, *, release_tag="latest": "migrate failed",
+    )
+
+    def _fake_activate(
+        target,
+        release_dir,
+        sudo_prefix,
+        env_secrets,
+        *,
+        build=True,
+        rollback=False,
+    ):
+        if rollback:
+            rollback_calls.append((release_dir, build, rollback))
+            return
+        raise deploy.RuntimeDeployError("migrate exited 1")
+
+    monkeypatch.setattr(deploy, "activate_and_compose_up", _fake_activate)
+
+    rc = deploy.main(["--env-file", str(env_file), "--no-fetch"])
+    assert rc == 1
+    assert rollback_calls == [(prev_release, False, True)]
+
+
+def test_failed_initial_deploy_clears_current_and_does_not_poison_previous(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _valid_env(tmp_path)
+    env_file = _write_env_file(tmp_path / ".env.prod", env)
+    cleared: list[bool] = []
+    finalized: list[bool] = []
+
+    monkeypatch.setattr(
+        deploy,
+        "resolve_git_ref",
+        lambda repo_root, ref, fetch: ("4444444444444444444444444444444444444444", "4444444"),
+    )
+    monkeypatch.setattr(deploy, "check_server_preflight", lambda target, secrets: "")
+    monkeypatch.setattr(deploy, "bootstrap_server", lambda target, sudo, secrets: None)
+    monkeypatch.setattr(deploy, "get_last_healthy_release", lambda target, secrets: None)
+    monkeypatch.setattr(deploy, "upload_server_env", lambda target, content, secrets: None)
+    monkeypatch.setattr(
+        deploy, "stream_release_archive", lambda root, sha, target, rel, secrets: None
+    )
+    monkeypatch.setattr(
+        deploy,
+        "activate_and_compose_up",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        deploy,
+        "wait_for_health",
+        lambda base_url, timeout: (False, {"/": "HTTP 502"}),
+    )
+    monkeypatch.setattr(
+        deploy,
+        "capture_diagnostic_logs",
+        lambda target, sudo, secrets, *, release_tag="latest": "boot failed",
+    )
+    monkeypatch.setattr(
+        deploy,
+        "clear_failed_initial_current",
+        lambda target, secrets: cleared.append(True),
+    )
+    monkeypatch.setattr(
+        deploy,
+        "finalize_release",
+        lambda *args, **kwargs: finalized.append(True),
+    )
+
+    rc = deploy.main(["--env-file", str(env_file), "--no-fetch", "--timeout", "1"])
+    assert rc == 1
+    assert cleared == [True]
+    assert finalized == []
+
+
+def test_compose_commands_preserve_env_with_sudo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _valid_env(tmp_path)
+    target = deploy.resolve_target(env)
+    scripts: list[str] = []
+
+    def _fake_run_ssh(t, remote_cmd, *, input_bytes=None, env_secrets=None, check=True):
+        if input_bytes:
+            scripts.append(input_bytes.decode("utf-8"))
+        return subprocess.CompletedProcess(["ssh"], 0, stdout=b"ok", stderr=b"")
+
+    monkeypatch.setattr(deploy, "run_ssh", _fake_run_ssh)
+    monkeypatch.setattr(deploy, "check_endpoint", lambda url: (True, "HTTP 200"))
+
+    deploy.activate_and_compose_up(
+        target,
+        "/opt/upivo/releases/20261213-120000-abc1234",
+        "sudo -n",
+        env,
+        build=True,
+    )
+    deploy.capture_diagnostic_logs(target, "sudo -n", env, release_tag="20261213-120000-abc1234")
+    deploy.cmd_status(target, env)
+    deploy.cmd_stop(target, env)
+
+    assert len(scripts) == 4
+    # activate_and_compose_up & capture_diagnostic_logs: sudo -n env UPIVO_ENV_FILE=...
+    expected_prefix = (
+        "sudo -n env UPIVO_ENV_FILE=/opt/upivo/.env "
+        "UPIVO_RELEASE_TAG=20261213-120000-abc1234"
+    )
+    assert expected_prefix in scripts[0]
+    assert expected_prefix in scripts[1]
+    # cmd_status & cmd_stop: $SUDO env UPIVO_ENV_FILE=...
+    assert '$SUDO env UPIVO_ENV_FILE="$REMOTE_DIR/.env"' in scripts[2]
+    assert '$SUDO env UPIVO_ENV_FILE="$REMOTE_DIR/.env"' in scripts[3]
+
+
+def test_bootstrap_server_never_enables_ufw_and_allows_only_when_active(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _valid_env(tmp_path)
+    target = deploy.resolve_target(env)
+    captured: list[str] = []
+
+    def _fake_run_ssh(t, remote_cmd, *, input_bytes=None, env_secrets=None, check=True):
+        assert input_bytes is not None
+        captured.append(input_bytes.decode("utf-8"))
+        return subprocess.CompletedProcess(["ssh"], 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(deploy, "run_ssh", _fake_run_ssh)
+    deploy.bootstrap_server(target, "sudo -n", env)
+
+    assert len(captured) == 1
+    script = captured[0]
+    assert "ufw enable" not in script
+    assert 'grep -q "Status: active"' in script
+    assert "ufw allow 8080/tcp" in script
+
+
+def test_server_preflight_checks_port_conflict_and_raises_on_foreign_listener(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _valid_env(tmp_path)
+    target = deploy.resolve_target(env)
+    captured: list[str] = []
+
+    def _fake_run(cmd, *, input=None, capture_output=True):
+        assert input is not None
+        captured.append(input.decode("utf-8"))
+        return subprocess.CompletedProcess(
+            cmd,
+            12,
+            stdout=b"",
+            stderr="PORT_CONFLICT: порт 8080 занят".encode(),
+        )
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    with pytest.raises(deploy.RuntimeDeployError, match="PORT_CONFLICT"):
+        deploy.check_server_preflight(target, env)
+
+    script = captured[0]
+    assert 'ss -tlnp "sport = :8080"' in script
+    assert "label=com.docker.compose.project=upivo-prod" in script
+
+
+def test_remote_dir_with_spaces_is_quoted_safely(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _valid_env(tmp_path)
+    env["DEPLOY_DIR"] = "/opt/my upivo"
+    target = deploy.resolve_target(env)
+    calls: list[tuple[str, bytes | None]] = []
+
+    def _fake_run_ssh(t, remote_cmd, *, input_bytes=None, env_secrets=None, check=True):
+        calls.append((remote_cmd, input_bytes))
+        return subprocess.CompletedProcess(["ssh"], 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(deploy, "run_ssh", _fake_run_ssh)
+    deploy.upload_server_env(target, "HTTP_PORT=8080\n", env)
+    deploy.finalize_release(
+        target,
+        "/opt/my upivo/releases/20261213-120000-abc1234",
+        None,
+        env,
+    )
+
+    upload_cmd = calls[0][0]
+    assert "-- '/opt/my upivo'" in upload_cmd
+    assert '"$1/.env"' in upload_cmd
+
+    finalize_script = (calls[1][1] or b"").decode("utf-8")
+    assert "REMOTE_DIR='/opt/my upivo'" in finalize_script
+    assert "mapfile -d ''" in finalize_script
+    assert "$(ls " not in finalize_script
+
+
+def test_main_ref_normalizes_to_origin_main_only_when_fetching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert deploy.normalize_git_ref("main", fetch=True) == "origin/main"
+    assert deploy.normalize_git_ref("main", fetch=False) == "main"
+    assert deploy.is_main_ref("origin/main") is True
+    assert deploy.is_main_ref("main") is False
+
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+    assert deploy.confirm_non_main_ref("main", "abc1234", assume_yes=False) is False
+    assert deploy.confirm_non_main_ref("origin/main", "abc1234", assume_yes=False) is True
 
 
 def test_stop_mode_preserves_volumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

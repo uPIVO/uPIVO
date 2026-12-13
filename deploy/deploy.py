@@ -431,9 +431,17 @@ def run_ssh(
     return proc
 
 
+def normalize_git_ref(ref: str, *, fetch: bool) -> str:
+    """Нормализует `--ref main` в `origin/main` при включённом `git fetch`."""
+    stripped = ref.strip()
+    if fetch and stripped == "main":
+        return "origin/main"
+    return stripped
+
+
 def is_main_ref(ref: str) -> bool:
-    """Возвращает True, если указана продакшен-ветка `main` / `origin/main`."""
-    return ref.strip() in {"origin/main", "main"}
+    """Возвращает True только для удалённой продакшен-ветки `origin/main`."""
+    return ref.strip() == "origin/main"
 
 
 def confirm_non_main_ref(ref: str, short_sha: str, *, assume_yes: bool) -> bool:
@@ -451,6 +459,7 @@ def confirm_non_main_ref(ref: str, short_sha: str, *, assume_yes: bool) -> bool:
 
 def resolve_git_ref(repo_root: Path, ref: str, *, fetch: bool) -> tuple[str, str]:
     """Обновляет origin (если нужно) и резолвит Git ref в `(full_sha, short_sha)`."""
+    effective_ref = normalize_git_ref(ref, fetch=fetch)
     if fetch:
         fetch_proc = subprocess.run(
             ["git", "-C", str(repo_root), "fetch", "origin"],
@@ -462,13 +471,14 @@ def resolve_git_ref(repo_root: Path, ref: str, *, fetch: bool) -> tuple[str, str
             raise RuntimeDeployError(f"Не удалось выполнить `git fetch origin`: {err}")
 
     rev_proc = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{effective_ref}^{{commit}}"],
         capture_output=True,
         text=True,
     )
     if rev_proc.returncode != 0:
         raise ValidationError(
-            f"Не удалось найти Git-ревизию '{ref}'. Проверьте имя ветки, тега или SHA коммита."
+            f"Не удалось найти Git-ревизию '{effective_ref}'. "
+            "Проверьте имя ветки, тега или SHA коммита."
         )
     full_sha = rev_proc.stdout.strip()
     return full_sha, full_sha[:7]
@@ -556,16 +566,16 @@ def upload_server_env(
     env_secrets: dict[str, str],
 ) -> None:
     """Атомарно записывает `/opt/upivo/.env` с правами `0600` через stdin по SSH."""
-    q_dir = shlex.quote(target.remote_dir)
-    remote_cmd = (
-        f"bash -c 'set -euo pipefail; "
-        f'tmp=$(mktemp {q_dir}/.env.tmp.XXXXXX); '
-        f'trap "rm -f \\"$tmp\\"" EXIT; '
-        f'cat > "$tmp"; '
-        f'chmod 600 "$tmp"; '
-        f'mv "$tmp" {q_dir}/.env; '
-        f"trap - EXIT'"
+    body = (
+        'set -euo pipefail; '
+        'tmp=$(mktemp "$1/.env.tmp.XXXXXX"); '
+        'trap \'rm -f "$tmp"\' EXIT; '
+        'cat > "$tmp"; '
+        'chmod 600 "$tmp"; '
+        'mv "$tmp" "$1/.env"; '
+        'trap - EXIT'
     )
+    remote_cmd = f"bash -c {shlex.quote(body)} -- {shlex.quote(target.remote_dir)}"
     run_ssh(
         target,
         remote_cmd,
@@ -574,16 +584,33 @@ def upload_server_env(
     )
 
 
-def get_current_release(target: DeployTarget, env_secrets: dict[str, str]) -> str | None:
-    """Возвращает реальный путь текущего релиза `/opt/upivo/current` или None."""
+def get_last_healthy_release(target: DeployTarget, env_secrets: dict[str, str]) -> str | None:
+    """Возвращает путь к последнему подтверждённо здоровому релизу или None."""
     q_dir = shlex.quote(target.remote_dir)
-    proc = run_ssh(
-        target,
-        f"if [ -L {q_dir}/current ]; then readlink -f {q_dir}/current; fi",
-        env_secrets=env_secrets,
+    script = (
+        f"set -euo pipefail\n"
+        f"MARKER={q_dir}/.last_healthy_release\n"
+        f'if [ -f "$MARKER" ]; then\n'
+        f'  rel=$(cat "$MARKER")\n'
+        f'  if [ -n "$rel" ] && [ -d "$rel" ]; then\n'
+        f'    printf "%s\\n" "$rel"\n'
+        f"  fi\n"
+        f"fi\n"
     )
-    current = proc.stdout.decode("utf-8", errors="replace").strip()
-    return current or None
+    proc = run_ssh(target, "bash -s", input_bytes=script.encode("utf-8"), env_secrets=env_secrets)
+    healthy_rel = proc.stdout.decode("utf-8", errors="replace").strip()
+    return healthy_rel or None
+
+
+def clear_failed_initial_current(target: DeployTarget, env_secrets: dict[str, str]) -> None:
+    """Удаляет симлинк `current`, если самый первый деплой завершился ошибкой."""
+    q_dir = shlex.quote(target.remote_dir)
+    run_ssh(
+        target,
+        f"rm -f {q_dir}/current",
+        env_secrets=env_secrets,
+        check=False,
+    )
 
 
 def stream_release_archive(
@@ -612,12 +639,24 @@ def stream_release_archive(
     )
 
 
-def _compose_cmd_prefix(remote_dir: str, sudo_prefix: str) -> str:
+def _release_tag_from_path(release_dir: str) -> str:
+    """Извлекает тег Docker-образа из имени директории релиза."""
+    name = Path(release_dir.rstrip("/")).name
+    return name or "latest"
+
+
+def _compose_cmd_prefix(
+    remote_dir: str,
+    sudo_prefix: str,
+    *,
+    release_tag: str = "latest",
+) -> str:
     q_env = shlex.quote(f"{remote_dir}/.env")
     q_file = shlex.quote(f"{remote_dir}/current/docker-compose.prod.yml")
+    q_tag = shlex.quote(release_tag)
     sudo = f"{sudo_prefix} " if sudo_prefix else ""
     return (
-        f"UPIVO_ENV_FILE={q_env} {sudo}docker compose "
+        f"{sudo}env UPIVO_ENV_FILE={q_env} UPIVO_RELEASE_TAG={q_tag} docker compose "
         f"-p {COMPOSE_PROJECT} -f {q_file} --env-file {q_env}"
     )
 
@@ -629,17 +668,23 @@ def activate_and_compose_up(
     env_secrets: dict[str, str],
     *,
     build: bool = True,
+    rollback: bool = False,
 ) -> None:
-    """Переключает симлинк `current` и поднимает стек `upivo-prod`."""
+    """Переключает симлинк `current` и поднимает стек `upivo-prod` с тегом релиза."""
     q_dir = shlex.quote(target.remote_dir)
     q_rel = shlex.quote(release_dir)
-    compose = _compose_cmd_prefix(target.remote_dir, sudo_prefix)
-    build_flag = "--build " if build else ""
-    script = (
-        f"set -euo pipefail\n"
-        f"ln -sfn {q_rel} {q_dir}/current\n"
-        f"{compose} up -d {build_flag}--remove-orphans\n"
-    )
+    release_tag = _release_tag_from_path(release_dir)
+    compose = _compose_cmd_prefix(target.remote_dir, sudo_prefix, release_tag=release_tag)
+    if rollback:
+        # При откате поднимаем образы предыдущего релиза без повторного migrate / alembic downgrade
+        up_cmds = (
+            f"{compose} up -d postgres redis\n"
+            f"{compose} up -d --no-deps --remove-orphans api worker beat web\n"
+        )
+    else:
+        build_flag = "--build " if build else ""
+        up_cmds = f"{compose} up -d {build_flag}--remove-orphans\n"
+    script = f"set -euo pipefail\nln -sfn {q_rel} {q_dir}/current\n{up_cmds}"
     run_ssh(target, "bash -s", input_bytes=script.encode("utf-8"), env_secrets=env_secrets)
 
 
@@ -647,9 +692,11 @@ def capture_diagnostic_logs(
     target: DeployTarget,
     sudo_prefix: str,
     env_secrets: dict[str, str],
+    *,
+    release_tag: str = "latest",
 ) -> str:
     """Собирает статус контейнеров и последние логи стека для диагностики сбоя."""
-    compose = _compose_cmd_prefix(target.remote_dir, sudo_prefix)
+    compose = _compose_cmd_prefix(target.remote_dir, sudo_prefix, release_tag=release_tag)
     script = f"""set +e
 echo "--- Статус контейнеров ({COMPOSE_PROJECT}) ---"
 {compose} ps -a
@@ -713,7 +760,7 @@ def rollback_release(
     sudo_prefix: str,
     env_secrets: dict[str, str],
 ) -> bool:
-    """Откатывает симлинк `current` и контейнеры на предыдущий релиз без `alembic downgrade`."""
+    """Откатывает симлинк `current` и контейнеры на образы предыдущего релиза без downgrade БД."""
     print(f"Выполняется автоматический откат на предыдущий релиз: {previous_release}")
     try:
         activate_and_compose_up(
@@ -722,6 +769,7 @@ def rollback_release(
             sudo_prefix,
             env_secrets,
             build=False,
+            rollback=True,
         )
         print("Автоматический откат выполнен (миграции БД не откатывались).")
         return True
@@ -736,30 +784,38 @@ def finalize_release(
     previous_release: str | None,
     env_secrets: dict[str, str],
 ) -> None:
-    """Обновляет симлинк `previous` и удаляет старые релизы, оставляя последние 3."""
+    """Фиксирует здоровый релиз, обновляет `previous` и удаляет старые релизы (оставляя 3)."""
     q_dir = shlex.quote(target.remote_dir)
     q_new = shlex.quote(new_release)
     prev_cmd = ""
     if previous_release and previous_release != new_release:
         q_prev = shlex.quote(previous_release)
-        prev_cmd = f"ln -sfn {q_prev} {q_dir}/previous\n"
+        prev_cmd = f'ln -sfn {q_prev} "$REMOTE_DIR/previous"\n'
 
     script = f"""set -euo pipefail
-{prev_cmd}KEEP_CURRENT={q_new}
+REMOTE_DIR={q_dir}
+KEEP_CURRENT={q_new}
+{prev_cmd}printf '%s\\n' "$KEEP_CURRENT" > "$REMOTE_DIR/.last_healthy_release"
 KEEP_PREV=""
-if [ -L {q_dir}/previous ]; then
-  KEEP_PREV=$(readlink -f {q_dir}/previous || true)
+if [ -L "$REMOTE_DIR/previous" ]; then
+  KEEP_PREV=$(readlink -f "$REMOTE_DIR/previous" || true)
 fi
+mapfile -d '' -t dirs < <(
+  find "$REMOTE_DIR/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\0' 2>/dev/null \\
+    | sort -z -r -n \\
+    | cut -z -d' ' -f2-
+)
 count=0
-for dir in $(ls -1dt {q_dir}/releases/* 2>/dev/null || true); do
+for dir in "${{dirs[@]}}"; do
+  [ -n "$dir" ] || continue
   count=$((count + 1))
   if [ "$count" -le {RELEASES_TO_KEEP} ]; then
     continue
   fi
-  if [ "$dir" = "$KEEP_CURRENT" ] || [ -n "$KEEP_PREV" -a "$dir" = "$KEEP_PREV" ]; then
+  if [ "$dir" = "$KEEP_CURRENT" ] || {{ [ -n "$KEEP_PREV" ] && [ "$dir" = "$KEEP_PREV" ]; }}; then
     continue
   fi
-  rm -rf "$dir"
+  rm -rf -- "$dir"
 done
 """
     run_ssh(target, "bash -s", input_bytes=script.encode("utf-8"), env_secrets=env_secrets)
@@ -769,6 +825,7 @@ def cmd_status(target: DeployTarget, env_secrets: dict[str, str]) -> int:
     """Выводит текущий релиз, статус контейнеров и состояние health-эндпоинтов."""
     q_dir = shlex.quote(target.remote_dir)
     probe_script = f"""set -euo pipefail
+REMOTE_DIR={q_dir}
 if [ "$(id -u)" -eq 0 ]; then
   SUDO=""
 elif sudo -n true 2>/dev/null; then
@@ -778,21 +835,24 @@ else
 fi
 CURRENT="не установлен"
 PREVIOUS="отсутствует"
-if [ -L {q_dir}/current ]; then
-  CURRENT=$(readlink -f {q_dir}/current)
+RELEASE_TAG="latest"
+if [ -L "$REMOTE_DIR/current" ]; then
+  CURRENT=$(readlink -f "$REMOTE_DIR/current")
+  RELEASE_TAG=$(basename "$CURRENT")
 fi
-if [ -L {q_dir}/previous ]; then
-  PREVIOUS=$(readlink -f {q_dir}/previous)
+if [ -L "$REMOTE_DIR/previous" ]; then
+  PREVIOUS=$(readlink -f "$REMOTE_DIR/previous")
 fi
 echo "Текущий релиз: $CURRENT"
 echo "Предыдущий релиз: $PREVIOUS"
-if [ -f {q_dir}/current/docker-compose.prod.yml ] && [ -f {q_dir}/.env ]; then
-  UPIVO_ENV_FILE={q_dir}/.env $SUDO docker compose \\
+if [ -f "$REMOTE_DIR/current/docker-compose.prod.yml" ] && [ -f "$REMOTE_DIR/.env" ]; then
+  $SUDO env UPIVO_ENV_FILE="$REMOTE_DIR/.env" UPIVO_RELEASE_TAG="$RELEASE_TAG" \\
+    docker compose \\
     -p {COMPOSE_PROJECT} \\
-    -f {q_dir}/current/docker-compose.prod.yml \\
-    --env-file {q_dir}/.env ps
+    -f "$REMOTE_DIR/current/docker-compose.prod.yml" \\
+    --env-file "$REMOTE_DIR/.env" ps
 else
-  echo "Стек {COMPOSE_PROJECT} ещё не развёрнут в {target.remote_dir}."
+  echo "Стек {COMPOSE_PROJECT} ещё не развёрнут в $REMOTE_DIR."
 fi
 """
     proc = run_ssh(
@@ -814,6 +874,7 @@ def cmd_stop(target: DeployTarget, env_secrets: dict[str, str]) -> int:
     """Останавливает контейнеры `upivo-prod` без удаления томов данных."""
     q_dir = shlex.quote(target.remote_dir)
     script = f"""set -euo pipefail
+REMOTE_DIR={q_dir}
 if [ "$(id -u)" -eq 0 ]; then
   SUDO=""
 elif sudo -n true 2>/dev/null; then
@@ -822,14 +883,19 @@ else
   echo "Требуется root или passwordless sudo для остановки контейнеров" >&2
   exit 1
 fi
-if [ -f {q_dir}/current/docker-compose.prod.yml ] && [ -f {q_dir}/.env ]; then
-  UPIVO_ENV_FILE={q_dir}/.env $SUDO docker compose \\
+RELEASE_TAG="latest"
+if [ -L "$REMOTE_DIR/current" ]; then
+  RELEASE_TAG=$(basename "$(readlink -f "$REMOTE_DIR/current")")
+fi
+if [ -f "$REMOTE_DIR/current/docker-compose.prod.yml" ] && [ -f "$REMOTE_DIR/.env" ]; then
+  $SUDO env UPIVO_ENV_FILE="$REMOTE_DIR/.env" UPIVO_RELEASE_TAG="$RELEASE_TAG" \\
+    docker compose \\
     -p {COMPOSE_PROJECT} \\
-    -f {q_dir}/current/docker-compose.prod.yml \\
-    --env-file {q_dir}/.env down
+    -f "$REMOTE_DIR/current/docker-compose.prod.yml" \\
+    --env-file "$REMOTE_DIR/.env" down
   echo "Контейнеры {COMPOSE_PROJECT} остановлены. Тома postgres-data и media-data сохранены."
 else
-  echo "Стек {COMPOSE_PROJECT} не найден в {target.remote_dir}."
+  echo "Стек {COMPOSE_PROJECT} не найден в $REMOTE_DIR."
 fi
 """
     proc = run_ssh(target, "bash -s", input_bytes=script.encode("utf-8"), env_secrets=env_secrets)
@@ -963,8 +1029,9 @@ def run_deploy(args: argparse.Namespace, *, repo_root: Path | None = None) -> in
         cli_remote_dir=args.remote_dir,
     )
 
-    full_sha, short_sha = resolve_git_ref(root, args.ref, fetch=not args.no_fetch)
-    if not confirm_non_main_ref(args.ref, short_sha, assume_yes=args.yes):
+    effective_ref = normalize_git_ref(args.ref, fetch=not args.no_fetch)
+    full_sha, short_sha = resolve_git_ref(root, effective_ref, fetch=not args.no_fetch)
+    if not confirm_non_main_ref(effective_ref, short_sha, assume_yes=args.yes):
         print("Деплой отменён пользователем.", file=sys.stderr)
         return EXIT_VALIDATION_ERROR
 
@@ -975,7 +1042,7 @@ def run_deploy(args: argparse.Namespace, *, repo_root: Path | None = None) -> in
 
     if args.dry_run:
         print("Режим --dry-run: локальная проверка успешно пройдена (сервер не изменялся).")
-        print(f"  Ревизия: {args.ref} -> {full_sha} ({short_sha})")
+        print(f"  Ревизия: {effective_ref} -> {full_sha} ({short_sha})")
         print(f"  Сервер: {target.host} (SSH-порт {target.ssh_port})")
         print(f"  Директория релиза: {release_dir}")
         print(f"  Публичный URL: {target.public_base_url}")
@@ -996,12 +1063,12 @@ def run_deploy(args: argparse.Namespace, *, repo_root: Path | None = None) -> in
     print("[2/6] Проверка окружения на сервере (Docker, Compose, UFW, директории)...")
     bootstrap_server(target, sudo_prefix, env_values)
 
-    previous_release = get_current_release(target, env_values)
+    previous_release = get_last_healthy_release(target, env_values)
 
     print(f"[3/6] Атомарная загрузка {target.remote_dir}/.env (права 0600)...")
     upload_server_env(target, server_env_content, env_values)
 
-    print(f"[4/6] Передача релиза {release_id} ({args.ref}) на сервер...")
+    print(f"[4/6] Передача релиза {release_id} ({effective_ref}) на сервер...")
     stream_release_archive(root, full_sha, target, release_dir, env_values)
 
     print(f"[5/6] Сборка и запуск стека {COMPOSE_PROJECT}...")
@@ -1009,11 +1076,13 @@ def run_deploy(args: argparse.Namespace, *, repo_root: Path | None = None) -> in
         activate_and_compose_up(target, release_dir, sudo_prefix, env_values, build=True)
     except RuntimeDeployError as exc:
         print(f"Сбой при запуске стека: {exc}", file=sys.stderr)
-        logs = capture_diagnostic_logs(target, sudo_prefix, env_values)
+        logs = capture_diagnostic_logs(target, sudo_prefix, env_values, release_tag=release_id)
         if logs:
             print(logs, file=sys.stderr)
         if previous_release:
             rollback_release(target, previous_release, sudo_prefix, env_values)
+        else:
+            clear_failed_initial_current(target, env_values)
         return EXIT_RUNTIME_ERROR
 
     print(
@@ -1025,16 +1094,18 @@ def run_deploy(args: argparse.Namespace, *, repo_root: Path | None = None) -> in
         print("Проверка health-check не пройдена:", file=sys.stderr)
         for path, status in results.items():
             print(f"  - {path}: {status}", file=sys.stderr)
-        logs = capture_diagnostic_logs(target, sudo_prefix, env_values)
+        logs = capture_diagnostic_logs(target, sudo_prefix, env_values, release_tag=release_id)
         if logs:
             print(logs, file=sys.stderr)
         if previous_release:
             rollback_release(target, previous_release, sudo_prefix, env_values)
+        else:
+            clear_failed_initial_current(target, env_values)
         return EXIT_RUNTIME_ERROR
 
     finalize_release(target, release_dir, previous_release, env_values)
     print("Деплой успешно завершён.")
-    print(f"  Ревизия: {args.ref} ({short_sha})")
+    print(f"  Ревизия: {effective_ref} ({short_sha})")
     print(f"  Релиз: {release_id}")
     print(f"  Публичный URL: {target.public_base_url}")
     for path, status in results.items():
