@@ -413,8 +413,8 @@ def test_migration_0017_postgres_caption_and_favorite_folder() -> None:
             ).scalar_one()
             source_id = conn.execute(
                 text(
-                    "INSERT INTO sources (type, name, canonical_url) "
-                    "VALUES ('habr', 'Habr', 'https://habr.com') RETURNING id"
+                    "INSERT INTO sources (type, name, canonical_url, external_id) "
+                    "VALUES ('habr', 'Habr', 'https://habr.com', 'habr_main') RETURNING id"
                 )
             ).scalar_one()
             item_id = conn.execute(
