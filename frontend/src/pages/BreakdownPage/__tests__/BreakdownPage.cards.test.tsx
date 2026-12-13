@@ -268,9 +268,11 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(summarySection.querySelector('li')).toBeNull();
     expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
 
-    // Empty images placeholder
-    expect(screen.getByText('Материал: Habr')).toBeInTheDocument();
-    expect(screen.getByText('Изображение не загружено')).toBeInTheDocument();
+    // Empty images list renders no media placeholder
+    expect(screen.queryByText('Материал: Habr')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Изображение не загружено'),
+    ).not.toBeInTheDocument();
 
     // Missing community opinion visible state
     expect(screen.getByText('Мнение сообщества')).toBeInTheDocument();
@@ -368,7 +370,9 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(
       await screen.findByText('Выжимка для этого материала пока не готова.'),
     ).toBeInTheDocument();
-    expect(screen.getByText('Изображение не загружено')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Изображение не загружено'),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByText('Мнение сообщества пока не сформировано.'),
     ).toBeInTheDocument();

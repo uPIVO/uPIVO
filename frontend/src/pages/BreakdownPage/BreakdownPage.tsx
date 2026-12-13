@@ -94,6 +94,10 @@ function MediaBlock({
   failedImageIds: Record<string, boolean>;
   onImageError: (imageKey: string) => void;
 }) {
+  if (images.length === 0) {
+    return null;
+  }
+
   const visibleImages = images.filter(
     (img) => isSafeImageUrl(img.url) && !failedImageIds[`${itemId}:${img.id}`],
   );
