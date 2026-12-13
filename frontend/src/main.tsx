@@ -9,7 +9,6 @@ import { sessionExpired } from './store/authSlice';
 import './index.css';
 
 configureApiClient({
-  getToken: () => store.getState().auth.session?.token ?? null,
   onUnauthorized: () => {
     store.dispatch(sessionExpired());
   },

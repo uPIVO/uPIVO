@@ -22,6 +22,11 @@ export interface LoginResponse {
   email: string;
 }
 
+export interface CurrentUserResponse {
+  user_id: number;
+  email: string;
+}
+
 export interface SourceBrief {
   id: number;
   name: string;
@@ -204,7 +209,6 @@ export interface DigestToggleFavoriteResponse {
 }
 
 export interface UserSession {
-  token: string;
   userId: number;
   email: string;
 }

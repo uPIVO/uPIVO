@@ -1,6 +1,6 @@
 # Implementation Plan: HttpOnly JWT Cookie Authentication & Explicit CORS
 
-**Branch**: `feat/cards-4-formats` | **Date**: 2026-12-13 | **Spec**: [spec.md](./spec.md)
+**Branch**: `feat/httponly-jwt-cookie-auth` | **Date**: 2026-12-13 | **Spec**: [spec.md](./spec.md)
 
 **Input**: Feature specification from `/specs/003-httponly-jwt-cookie-auth/spec.md`
 

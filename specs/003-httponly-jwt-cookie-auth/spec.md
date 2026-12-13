@@ -1,6 +1,6 @@
 # Feature Specification: HttpOnly JWT Cookie Authentication & Explicit CORS
 
-**Feature Branch**: `feat/cards-4-formats`
+**Feature Branch**: `feat/httponly-jwt-cookie-auth`
 
 **Created**: 2026-12-13
 

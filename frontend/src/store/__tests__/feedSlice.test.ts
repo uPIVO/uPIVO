@@ -6,7 +6,7 @@ import {
   axiosHttpError,
   axiosResponse,
 } from '../../test/httpMock';
-import { loginThunk } from '../authSlice';
+import { loginThunk, logoutThunk } from '../authSlice';
 import {
   loadFeedPage,
   loadItemDetail,
@@ -20,7 +20,6 @@ describe('feedSlice', () => {
     localStorage.clear();
     vi.restoreAllMocks();
     configureApiClient({
-      getToken: () => 'tok-1',
       onUnauthorized: () => {},
     });
   });
@@ -524,5 +523,55 @@ describe('feedSlice', () => {
 
     expect(store.getState().feed.detailStatus[77]).toBe('succeeded');
     expect(store.getState().feed.detailsById[77]?.title).toBe('Свежий пост');
+  });
+
+  it('resets feed state when logoutThunk fulfills', async () => {
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 'tok-1',
+          token_type: 'bearer',
+          user_id: 1,
+          email: 'a@b.ru',
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          items: [
+            {
+              id: 10,
+              title: 'Пост на Habr',
+              summary: 'Кратко',
+              published_at: '2026-12-11T10:00:00Z',
+              source: { id: 1, name: 'Habr', type: 'habr' },
+              original_url: 'https://habr.com/ru/articles/10/',
+              is_cluster: false,
+              cluster_id: null,
+              items_count: 1,
+              related_sources: [],
+              preview_image: null,
+            },
+          ],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+      )
+      .mockResolvedValueOnce(axiosResponse([]))
+      .mockResolvedValueOnce(axiosResponse(undefined, 204));
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'a@b.ru', password: '123' }));
+    await store.dispatch(loadFeedPage({ reset: true }));
+    expect(store.getState().feed.items).toHaveLength(1);
+
+    await store.dispatch(logoutThunk());
+    expect(store.getState().feed.items).toEqual([]);
+    expect(store.getState().feed.status).toBe('idle');
+    expect(store.getState().feed.bookmarkedKeys).toEqual({});
+    expect(store.getState().feed.reactionsByKey).toEqual({});
   });
 });

@@ -17,7 +17,6 @@ describe('apiRequest (axios client)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     configureApiClient({
-      getToken: () => null,
       onUnauthorized: () => {},
     });
   });
@@ -63,11 +62,8 @@ describe('apiRequest (axios client)', () => {
     expect(isAbortError(caught)).toBe(true);
   });
 
-  it('attaches Bearer token by default and omits it when skipAuth is true', async () => {
-    configureApiClient({
-      getToken: () => 'secret-token',
-      onUnauthorized: () => {},
-    });
+  it('enables withCredentials and never attaches an Authorization header', async () => {
+    expect(httpClient.defaults.withCredentials).toBe(true);
 
     const requestSpy = vi
       .spyOn(httpClient, 'request')
@@ -75,14 +71,8 @@ describe('apiRequest (axios client)', () => {
       .mockResolvedValueOnce(axiosResponse({ ok: true }));
 
     await apiRequest('/api/feed');
-    expect(requestSpy).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: 'Bearer secret-token',
-        }),
-      }),
-    );
+    const firstCallConfig = requestSpy.mock.calls[0]?.[0];
+    expect(firstCallConfig?.headers).not.toHaveProperty('Authorization');
 
     await apiRequest('/api/auth/login', {
       method: 'POST',
@@ -100,7 +90,6 @@ describe('apiRequest (axios client)', () => {
   it('calls onUnauthorized on 401 when skipAuth is false, and skips it when skipAuth is true', async () => {
     const onUnauthorized = vi.fn();
     configureApiClient({
-      getToken: () => 'expired-token',
       onUnauthorized,
     });
 
