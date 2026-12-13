@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
@@ -64,6 +65,7 @@ from app.services.analyze_feed_item import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_AI_LIMIT = 50
+DEFAULT_AI_CONCURRENCY = 8
 UnitKind = Literal["feed_item", "cluster"]
 SessionFactory = Callable[[], Session]
 Dispatch = Callable[[str, int], Any]
@@ -142,6 +144,7 @@ async def run_common_analysis(
     *,
     session_factory: SessionFactory,
     ai_limit: int | None = DEFAULT_AI_LIMIT,
+    concurrency: int = DEFAULT_AI_CONCURRENCY,
     summarization_service: SummarizationService | None = None,
     importance_service: ImportanceService | None = None,
     repository: ContentUnitAnalysisRepository | None = None,
@@ -151,11 +154,14 @@ async def run_common_analysis(
 
     ``ai_limit`` ограничивает количество единиц за запуск; ``None`` — явный
     полный проход по всему backlog с соответствующей стоимостью платных
-    вызовов. Единицы, не требующие ни анализа, ни подтверждения статуса, лимит
-    не занимают.
+    вызовов. ``concurrency`` ограничивает число одновременно обрабатываемых
+    единиц контента. Единицы, не требующие ни анализа, ни подтверждения
+    статуса, лимит не занимают.
     """
     if ai_limit is not None and ai_limit < 1:
         raise ValueError("ai_limit must be >= 1")
+    if isinstance(concurrency, bool) or concurrency < 1:
+        raise ValueError("concurrency must be >= 1")
 
     analysis_repository = repository if repository is not None else ContentUnitAnalysisRepository()
     summarization = (
@@ -176,16 +182,22 @@ async def run_common_analysis(
         limit=ai_limit,
     )
     counters = _Counters(selected=len(units), skipped=invalid)
-    for unit in units:
-        await _process_unit(
-            unit,
-            counters=counters,
-            session_factory=session_factory,
-            repository=analysis_repository,
-            summarization=summarization,
-            importance=importance,
-            dispatch=send,
-        )
+    if units:
+        semaphore = asyncio.Semaphore(concurrency)
+
+        async def _bounded_process(unit: _SelectedUnit) -> None:
+            async with semaphore:
+                await _process_unit(
+                    unit,
+                    counters=counters,
+                    session_factory=session_factory,
+                    repository=analysis_repository,
+                    summarization=summarization,
+                    importance=importance,
+                    dispatch=send,
+                )
+
+        await asyncio.gather(*(_bounded_process(unit) for unit in units))
 
     stats = counters.build()
     logger.info(
@@ -258,7 +270,7 @@ def _select_units(
 
 
 def _iter_candidates(session: Session) -> Iterator[_Candidate]:
-    """Глобальный обход: сначала кластеры, затем одиночные публикации, по id."""
+    """Глобальный обход: сначала свежие кластеры, затем свежие одиночные публикации (id DESC)."""
     clusters = session.execute(
         select(
             ContentCluster.id,
@@ -269,7 +281,7 @@ def _iter_candidates(session: Session) -> Iterator[_Candidate]:
         .join(FeedItem, FeedItem.id == ClusterItem.feed_item_id)
         .group_by(ContentCluster.id)
         .having(func.count(FeedItem.id) >= 2)
-        .order_by(ContentCluster.id)
+        .order_by(ContentCluster.id.desc())
     ).all()
     for cluster_id, has_invalid, has_unfinished in clusters:
         yield _Candidate(
@@ -286,7 +298,7 @@ def _iter_candidates(session: Session) -> Iterator[_Candidate]:
             FeedItem.processing_status.in_(_ANALYZABLE_STATUSES),
             ~member_cluster.exists(),
         )
-        .order_by(FeedItem.id)
+        .order_by(FeedItem.id.desc())
     ).all()
     for item_id, status in items:
         yield _Candidate(
