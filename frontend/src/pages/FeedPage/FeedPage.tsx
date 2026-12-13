@@ -98,7 +98,7 @@ export function FeedPage() {
               type="button"
               variant="outline"
               size="icon"
-              className="size-11 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary"
+              className="size-11 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary"
               onClick={() => handleStub('Поиск')}
               aria-label="Поиск"
             >
@@ -108,7 +108,7 @@ export function FeedPage() {
               type="button"
               variant="outline"
               size="icon"
-              className="size-11 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary"
+              className="size-11 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary"
               onClick={() => handleStub('Фильтры')}
               aria-label="Фильтры"
             >

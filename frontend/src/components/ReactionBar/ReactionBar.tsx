@@ -31,7 +31,7 @@ export function ReactionBar({ leftSlot, reaction, onReact }: ReactionBarProps) {
           variant="outline"
           size="icon"
           className={cn(
-            'size-11 rounded-xl border-border bg-card text-zinc-600 shadow-none hover:bg-secondary hover:text-foreground',
+            'size-11 rounded-lg border-border bg-card text-zinc-600 shadow-none hover:bg-secondary hover:text-foreground',
             isInterested &&
               'bg-positive-bg text-positive hover:bg-positive-bg hover:text-positive',
           )}
@@ -46,7 +46,7 @@ export function ReactionBar({ leftSlot, reaction, onReact }: ReactionBarProps) {
           variant="outline"
           size="icon"
           className={cn(
-            'size-11 rounded-xl border-border bg-card text-zinc-600 shadow-none hover:bg-secondary hover:text-foreground',
+            'size-11 rounded-lg border-border bg-card text-zinc-600 shadow-none hover:bg-secondary hover:text-foreground',
             isNotInterested &&
               'bg-destructive-bg text-destructive hover:bg-destructive-bg hover:text-destructive',
           )}

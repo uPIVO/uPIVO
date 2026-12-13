@@ -43,14 +43,14 @@ export function TopBar({
         <Button
           type="button"
           variant="ghost"
-          className="h-11 shrink-0 rounded-lg px-2 text-sm leading-5 font-semibold text-foreground hover:bg-secondary"
+          className="h-11 shrink-0 rounded-sm px-2 text-sm leading-5 font-semibold text-foreground hover:bg-secondary"
           onClick={onBack}
           aria-label="Готово"
         >
           Готово
         </Button>
         <span
-          className="inline-flex h-[34px] min-w-0 flex-1 items-center justify-center truncate rounded-lg bg-secondary px-2.5 text-xs leading-4 font-medium text-zinc-600"
+          className="inline-flex h-[34px] min-w-0 flex-1 items-center justify-center truncate rounded-sm bg-secondary px-2.5 text-xs leading-4 font-medium text-zinc-600"
           title={title}
         >
           {title}
@@ -60,7 +60,7 @@ export function TopBar({
             variant="ghost"
             size="icon"
             asChild
-            className="size-11 shrink-0 rounded-lg text-foreground hover:bg-secondary"
+            className="size-11 shrink-0 rounded-sm text-foreground hover:bg-secondary"
           >
             <a
               href={safeUrl}
@@ -86,7 +86,7 @@ export function TopBar({
             type="button"
             variant="outline"
             size="icon"
-            className="size-11 shrink-0 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary active:bg-border"
+            className="size-11 shrink-0 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary active:bg-border"
             onClick={onBack}
             aria-label="Назад"
           >

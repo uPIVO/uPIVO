@@ -209,7 +209,7 @@ export function ReaderPage() {
                 key={img.id}
                 src={img.url}
                 alt={detail.title}
-                className="w-full rounded-xl border border-border object-cover"
+                className="w-full rounded-lg border border-border object-cover"
                 loading="lazy"
               />
             ))}

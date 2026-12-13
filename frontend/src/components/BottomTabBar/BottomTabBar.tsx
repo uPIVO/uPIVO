@@ -5,7 +5,7 @@ import { useAppDispatch } from '@/store';
 import { showToast } from '@/store/uiSlice';
 
 const tabBaseClass =
-  'h-12 flex-1 flex-col gap-1 rounded-lg px-2 text-xs leading-4 font-medium text-zinc-600 hover:bg-transparent hover:text-foreground';
+  'h-12 flex-1 flex-col gap-1 rounded-sm px-2 text-xs leading-4 font-medium text-zinc-600 hover:bg-transparent hover:text-foreground';
 
 export function BottomTabBar() {
   const dispatch = useAppDispatch();

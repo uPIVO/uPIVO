@@ -81,7 +81,7 @@ export function LoginPage() {
       <main className="flex flex-1 flex-col gap-4 p-4">
         {sessionNotice && (
           <div
-            className="rounded-xl border border-border-strong bg-secondary px-3.5 py-3 text-sm leading-5 text-foreground"
+            className="rounded-lg border border-border-strong bg-secondary px-3.5 py-3 text-sm leading-5 text-foreground"
             role="status"
           >
             {sessionNotice}
@@ -108,7 +108,7 @@ export function LoginPage() {
                 autoComplete="email"
                 placeholder="name@example.com"
                 className={cn(
-                  'h-12 rounded-xl border-border-strong bg-card px-3 text-sm leading-5 text-foreground shadow-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-ring/30',
+                  'h-12 rounded-lg border-border-strong bg-card px-3 text-sm leading-5 text-foreground shadow-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-ring/30',
                   emailError && 'border-destructive',
                 )}
                 value={email}
@@ -154,7 +154,7 @@ export function LoginPage() {
                   autoComplete="current-password"
                   placeholder="Введите пароль"
                   className={cn(
-                    'h-12 rounded-xl border-border-strong bg-card py-0.5 pr-12 pl-4 text-sm leading-5 text-foreground shadow-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-ring/30',
+                    'h-12 rounded-lg border-border-strong bg-card py-0.5 pr-12 pl-4 text-sm leading-5 text-foreground shadow-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-ring/30',
                     passwordError && 'border-destructive',
                   )}
                   value={password}
@@ -175,7 +175,7 @@ export function LoginPage() {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="absolute right-0.5 size-11 rounded-lg text-zinc-600 hover:bg-transparent hover:text-foreground"
+                  className="absolute right-0.5 size-11 rounded-sm text-zinc-600 hover:bg-transparent hover:text-foreground"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={
                     showPassword ? 'Скрыть пароль' : 'Показать пароль'
@@ -220,7 +220,7 @@ export function LoginPage() {
           <div className="mt-auto flex flex-col gap-4">
             {bannerError && (
               <div
-                className="flex items-center gap-2 rounded-xl border border-destructive-border bg-destructive-bg px-3 py-2.5 text-[13px] leading-[18px] font-medium text-destructive"
+                className="flex items-center gap-2 rounded-lg border border-destructive-border bg-destructive-bg px-3 py-2.5 text-[13px] leading-[18px] font-medium text-destructive"
                 role="alert"
               >
                 <AlertCircle

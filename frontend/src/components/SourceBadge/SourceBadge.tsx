@@ -22,7 +22,7 @@ export interface SourceBadgeProps {
 }
 
 const badgeBaseClass =
-  'h-6 max-w-full gap-1 rounded-lg border border-border bg-secondary px-2 py-1 text-xs leading-4 font-medium text-zinc-600';
+  'h-6 max-w-full gap-1 rounded-sm border border-border bg-secondary px-2 py-1 text-xs leading-4 font-medium text-zinc-600';
 
 export function SourceBadge({
   isCluster = false,

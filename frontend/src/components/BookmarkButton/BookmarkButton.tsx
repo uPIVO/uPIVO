@@ -25,7 +25,7 @@ export function BookmarkButton({
       variant={active ? 'default' : 'outline'}
       size="icon"
       className={cn(
-        'size-11 shrink-0 rounded-xl shadow-none',
+        'size-11 shrink-0 rounded-lg shadow-none',
         active
           ? 'border border-primary bg-primary text-primary-foreground hover:border-primary/90 hover:bg-primary/90'
           : 'border-border bg-card text-foreground hover:bg-secondary',

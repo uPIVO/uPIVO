@@ -34,10 +34,6 @@
   --destructive-border: #fecaca;
   --cluster-bg: #f4f4f5;
   --cluster-text: #63636e;
-
-  --shadow-card: 0 1px 3px 0 rgba(9, 9, 11, 0.07);
-  --shadow-shell: 0 8px 30px rgba(9, 9, 11, 0.08);
-  --shadow-toast: 0 6px 20px rgba(9, 9, 11, 0.16);
 }
 
 .dark {
@@ -102,9 +98,9 @@
   --radius-card: 16px;
   --radius-sheet: 24px;
 
-  --shadow-card: var(--shadow-card);
-  --shadow-shell: var(--shadow-shell);
-  --shadow-toast: var(--shadow-toast);
+  --shadow-card: 0 1px 3px 0 rgba(9, 9, 11, 0.07);
+  --shadow-shell: 0 8px 30px rgba(9, 9, 11, 0.08);
+  --shadow-toast: 0 6px 20px rgba(9, 9, 11, 0.16);
 }
 
 @layer base {

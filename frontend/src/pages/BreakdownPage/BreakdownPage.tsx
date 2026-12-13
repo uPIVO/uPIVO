@@ -59,7 +59,7 @@ function extractEntityChips(detail: FeedItemDetail): string[] {
 }
 
 const iconButtonClass =
-  'size-11 shrink-0 rounded-xl border-border bg-card text-foreground shadow-none hover:bg-secondary';
+  'size-11 shrink-0 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary';
 
 export function BreakdownPage() {
   const { id } = useParams<{ id: string }>();
@@ -355,9 +355,11 @@ export function BreakdownPage() {
               Ключевые выводы ИИ
             </h2>
             {takeaways.length > 1 ? (
-              <ul className="m-0 flex list-disc flex-col gap-2 pl-[18px] text-sm leading-5 font-normal text-foreground">
+              <ul className="m-0 flex list-disc flex-col gap-2 pl-[18px] break-words text-sm leading-5 font-normal text-foreground">
                 {takeaways.map((point, index) => (
-                  <li key={index}>{point}</li>
+                  <li key={index} className="break-words">
+                    {point}
+                  </li>
                 ))}
               </ul>
             ) : (
