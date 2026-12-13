@@ -4,6 +4,7 @@ import type { FeedItemListItem, FeedbackType } from '@/types/api';
 import { formatRelativeTime } from '@/utils/formatTime';
 import { BookmarkButton } from '../BookmarkButton/BookmarkButton';
 import { ReactionBar } from '../ReactionBar/ReactionBar';
+import { SafeMarkdownText } from '../SafeMarkdownText/SafeMarkdownText';
 import { SourceBadge } from '../SourceBadge/SourceBadge';
 
 export interface FeedCardProps {
@@ -61,13 +62,23 @@ export function FeedCard({
 
         {item.summary && (
           <p className="m-0 line-clamp-3 break-words text-sm leading-5 font-normal tracking-normal text-zinc-600">
-            {item.summary}
+            <SafeMarkdownText text={item.summary} inline />
           </p>
         )}
 
         <div className="border-t border-border pt-3">
           <ReactionBar
-            leftSlot={<span>{formatRelativeTime(item.published_at)}</span>}
+            leftSlot={
+              <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
+                <span>{formatRelativeTime(item.published_at)}</span>
+                <span className="text-muted-foreground/70" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-medium text-foreground">
+                  Читать разбор →
+                </span>
+              </span>
+            }
             reaction={reaction}
             onReact={onReact}
           />

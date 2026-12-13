@@ -69,4 +69,38 @@ describe('SafeMarkdownText security & formatting', () => {
     expect(paragraphs[1].querySelector('code')).toHaveTextContent('uv sync');
     expect(paragraphs[2]).toHaveTextContent('Третий абзац.');
   });
+
+  it('handles long unclosed markdown links and delimiters in linear time without ReDoS', () => {
+    const payloads = [
+      `[x](${'a'.repeat(5000)}`,
+      '[x]('.repeat(2000),
+      `**${'a'.repeat(5000)}`,
+      '**a'.repeat(2000),
+      `\`${'a'.repeat(5000)}`,
+    ];
+
+    const startedAt = performance.now();
+    for (const payload of payloads) {
+      const { container, unmount } = render(
+        <SafeMarkdownText text={payload} />,
+      );
+      expect(container.textContent?.length).toBeGreaterThan(0);
+      unmount();
+    }
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it('supports safe links containing balanced parentheses in URL', () => {
+    render(
+      <SafeMarkdownText text="Статья [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))." />,
+    );
+
+    const link = screen.getByRole('link', { name: 'Rust' });
+    expect(link).toHaveAttribute(
+      'href',
+      'https://en.wikipedia.org/wiki/Rust_(programming_language)',
+    );
+  });
 });

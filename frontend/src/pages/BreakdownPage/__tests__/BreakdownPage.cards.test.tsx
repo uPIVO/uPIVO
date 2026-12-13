@@ -3,23 +3,18 @@ import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { httpClient } from '../../../api/client';
 import { createAppStore } from '../../../store';
 import { loginThunk } from '../../../store/authSlice';
+import { axiosResponse } from '../../../test/httpMock';
 import type { FeedItemDetail } from '../../../types/api';
 import { BreakdownPage } from '../BreakdownPage';
 
-function jsonResponse(body: unknown) {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
 function mockDetailApi(detail: FeedItemDetail) {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-    const url = typeof input === 'string' ? input : input.toString();
+  vi.spyOn(httpClient, 'request').mockImplementation(async (config) => {
+    const url = config.url ?? '';
     if (url.includes('/api/auth/login')) {
-      return jsonResponse({
+      return axiosResponse({
         token: 'test-token',
         token_type: 'bearer',
         user_id: 1,
@@ -27,15 +22,15 @@ function mockDetailApi(detail: FeedItemDetail) {
       });
     }
     if (url.includes(`/api/feed/${detail.id}`)) {
-      return jsonResponse(detail);
+      return axiosResponse(detail);
     }
     if (url.includes('/api/favorites')) {
-      return jsonResponse({ items: [], total: 0, limit: 100, offset: 0 });
+      return axiosResponse({ items: [], total: 0, limit: 100, offset: 0 });
     }
     if (url.includes('/feedback')) {
-      return jsonResponse([]);
+      return axiosResponse([]);
     }
-    return jsonResponse({});
+    return axiosResponse({});
   });
 }
 
@@ -103,7 +98,8 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
         },
       ],
       community_opinion: {
-        summary: 'Инженеры хвалят **прирост скорости**, но советуют проверить `json_encoders`.',
+        summary:
+          'Инженеры хвалят **прирост скорости**, но советуют проверить `json_encoders`.',
         comment_count: 12,
         generated_at: '2026-12-11T11:00:00Z',
       },
@@ -176,8 +172,11 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(screen.getByText('json_encoders').tagName).toBe('CODE');
 
     // Comments <details>: collapsed by default -> click -> opened, depths & scores
-    const detailsEl = container.querySelector('details') as HTMLDetailsElement;
+    const detailsEl = container.querySelector('details');
     expect(detailsEl).not.toBeNull();
+    if (!detailsEl) {
+      throw new Error('Expected <details> element');
+    }
     expect(detailsEl.open).toBe(false);
 
     await user.click(screen.getByText('Показать комментарии (3)'));
@@ -197,7 +196,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(articles[2]).toHaveStyle({ marginLeft: '56px' });
   });
 
-  it('renders cluster fallback summary without "Ключевые выводы ИИ" or <ul><li>, empty image/opinion placeholders, related_items, footer Источники, and XSS protection', async () => {
+  it('renders cluster fallback summary without "Ключевые выводы ИИ" or <ul><li>, empty image/opinion states, related_items, footer Источники, and XSS protection', async () => {
     const clusterDetail: FeedItemDetail = {
       id: 401,
       title: 'Кластер: uv + duckdb',
@@ -244,7 +243,8 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
         {
           id: 403,
           title: 'Опасный источник',
-          summary: '<img src=x onerror=alert(1)> [злая ссылка](javascript:alert(1))',
+          summary:
+            '<img src=x onerror=alert(1)> [злая ссылка](javascript:alert(1))',
           published_at: '2026-12-11T10:20:00Z',
           source: { id: 3, name: 'EvilSite', type: 'website' },
           original_url: 'javascript:alert(99)',
@@ -272,10 +272,10 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(screen.getByText('Материал: Habr')).toBeInTheDocument();
     expect(screen.getByText('Изображение не загружено')).toBeInTheDocument();
 
-    // Missing community opinion placeholder
+    // Missing community opinion visible state
     expect(screen.getByText('Мнение сообщества')).toBeInTheDocument();
     expect(
-      screen.getByLabelText('Мнение сообщества не загружено'),
+      screen.getByText('Мнение сообщества пока не сформировано.'),
     ).toBeInTheDocument();
 
     // Related items & '...' hidden
@@ -293,7 +293,9 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
       'href',
       'https://t.me/data/402',
     );
-    expect(screen.queryByRole('link', { name: 'EvilSite' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: 'EvilSite' }),
+    ).not.toBeInTheDocument();
 
     // XSS protection
     expect(container.querySelector('script')).toBeNull();
@@ -304,7 +306,43 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     }
   });
 
-  it('handles deep_summary: null on single post gracefully without crashing', async () => {
+  it('renders single post fallback summary via SafeMarkdownText without "Ключевые выводы ИИ" when deep_summary is null', async () => {
+    const singleWithSummary: FeedItemDetail = {
+      id: 405,
+      title: 'Одиночный пост со сводкой и без deep_summary',
+      summary:
+        'Короткий разбор **Vite 6** с новым `Environment API`.\n\nВторой абзац сводки.',
+      deep_summary: null,
+      body_text: 'Полный текст материала.',
+      author: null,
+      published_at: '2026-12-11T10:00:00Z',
+      original_url: 'https://habr.com/ru/articles/405/',
+      source: { id: 1, name: 'Habr', type: 'habr' },
+      tags: [],
+      extracted_entities: null,
+      is_cluster: false,
+      cluster_id: null,
+      items_count: 1,
+      related_items: [],
+      images: [],
+      community_opinion: {
+        summary: 'Первое впечатление положительное.',
+        comment_count: 1,
+        generated_at: '2026-12-11T11:00:00Z',
+      },
+      comments: [],
+    };
+
+    await renderBreakdown(singleWithSummary);
+    const summarySection = await screen.findByLabelText('Сводка');
+    expect(summarySection.querySelectorAll('p')).toHaveLength(2);
+    expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
+    expect(screen.getByText('Vite 6').tagName).toBe('STRONG');
+    expect(screen.getByText('Environment API').tagName).toBe('CODE');
+    expect(screen.getByText('· по 1 комментарию')).toBeInTheDocument();
+  });
+
+  it('handles deep_summary: null and summary: null on single post gracefully without crashing', async () => {
     const singleFallback: FeedItemDetail = {
       id: 404,
       title: 'Одиночный пост без deep_summary',
@@ -332,7 +370,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Изображение не загружено')).toBeInTheDocument();
     expect(
-      screen.getByLabelText('Мнение сообщества не загружено'),
+      screen.getByText('Мнение сообщества пока не сформировано.'),
     ).toBeInTheDocument();
   });
 });

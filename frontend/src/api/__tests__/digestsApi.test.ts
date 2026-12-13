@@ -1,18 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, configureApiClient } from '../client';
+import { axiosHttpError, axiosResponse } from '../../test/httpMock';
+import { ApiError, configureApiClient, httpClient } from '../client';
 import {
   fetchDigestDetail,
   fetchDigests,
   generateDigest,
   toggleDigestFavorite,
 } from '../digestsApi';
-
-function jsonResponse(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
 
 describe('digestsApi', () => {
   const onUnauthorized = vi.fn();
@@ -26,7 +20,7 @@ describe('digestsApi', () => {
     });
   });
 
-  it('fetchDigests builds query params, sends auth header, and returns list items', async () => {
+  it('fetchDigests builds query params, sends auth header and signal, and returns list items', async () => {
     const sampleList = [
       {
         id: 10,
@@ -46,18 +40,23 @@ describe('digestsApi', () => {
       },
     ];
 
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse(sampleList))
-      .mockResolvedValueOnce(jsonResponse(sampleList));
+    const requestMock = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse(sampleList))
+      .mockResolvedValueOnce(axiosResponse(sampleList));
 
-    const resMinimal = await fetchDigests({ userId: 7 });
+    const controller = new AbortController();
+    const resMinimal = await fetchDigests({
+      userId: 7,
+      signal: controller.signal,
+    });
     expect(resMinimal).toEqual(sampleList);
-    expect(fetchMock).toHaveBeenNthCalledWith(
+    expect(requestMock).toHaveBeenNthCalledWith(
       1,
-      '/api/digests?user_id=7',
       expect.objectContaining({
+        url: '/api/digests?user_id=7',
         method: 'GET',
+        signal: controller.signal,
         headers: {
           Accept: 'application/json',
           Authorization: 'Bearer jwt-token-123',
@@ -71,10 +70,10 @@ describe('digestsApi', () => {
       onlyFavorites: true,
     });
     expect(resFiltered).toEqual(sampleList);
-    expect(fetchMock).toHaveBeenNthCalledWith(
+    expect(requestMock).toHaveBeenNthCalledWith(
       2,
-      '/api/digests?user_id=7&type=topic&only_favorites=true',
       expect.objectContaining({
+        url: '/api/digests?user_id=7&type=topic&only_favorites=true',
         method: 'GET',
         headers: {
           Accept: 'application/json',
@@ -118,15 +117,15 @@ describe('digestsApi', () => {
       items: [],
     };
 
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse(sampleDetail));
+    const requestMock = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse(sampleDetail));
 
     const result = await fetchDigestDetail(42, 7);
     expect(result).toEqual(sampleDetail);
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/digests/42?user_id=7',
+    expect(requestMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        url: '/api/digests/42?user_id=7',
         method: 'GET',
         headers: {
           Accept: 'application/json',
@@ -163,22 +162,22 @@ describe('digestsApi', () => {
       items: [],
     };
 
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse(createdDetail, 201));
+    const requestMock = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse(createdDetail, 201));
 
     const result = await generateDigest(payload);
     expect(result).toEqual(createdDetail);
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/digests/generate',
+    expect(requestMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        url: '/api/digests/generate',
         method: 'POST',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
           Authorization: 'Bearer jwt-token-123',
         },
-        body: JSON.stringify(payload),
+        data: payload,
       }),
     );
   });
@@ -190,17 +189,17 @@ describe('digestsApi', () => {
       message: 'Дайджест сохранён в избранное и не будет удален через 3 дня',
     };
 
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse(toggleResp))
-      .mockResolvedValueOnce(jsonResponse({ detail: 'Unauthorized' }, 401));
+    const requestMock = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse(toggleResp))
+      .mockRejectedValueOnce(axiosHttpError({ detail: 'Unauthorized' }, 401));
 
     const res = await toggleDigestFavorite(42, 7);
     expect(res).toEqual(toggleResp);
-    expect(fetchMock).toHaveBeenNthCalledWith(
+    expect(requestMock).toHaveBeenNthCalledWith(
       1,
-      '/api/digests/42/favorite?user_id=7',
       expect.objectContaining({
+        url: '/api/digests/42/favorite?user_id=7',
         method: 'PATCH',
         headers: {
           Accept: 'application/json',

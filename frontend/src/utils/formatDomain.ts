@@ -40,3 +40,13 @@ export function pluralizeSources(count: number): string {
   }
   return `${count} источников`;
 }
+
+export function pluralizeCommentsBy(count: number): string {
+  const abs = Math.abs(count);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod10 === 1 && mod100 !== 11) {
+    return `по ${count} комментарию`;
+  }
+  return `по ${count} комментариям`;
+}
