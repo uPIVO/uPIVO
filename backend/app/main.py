@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
 from app.api.digest import router as digest_router
@@ -13,7 +14,7 @@ from app.api.health import router as health_router
 from app.api.interests import router as interests_router
 from app.api.media import router as media_router
 from app.api.users import sources_router, topics_router
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import get_engine
 
@@ -26,23 +27,39 @@ async def lifespan(app: FastAPI):
         get_engine().dispose()
 
 
-app = FastAPI(
-    title="Upivo Backend",
-    version="0.1.0",
-    lifespan=lifespan,
-)
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Создаёт экземпляр FastAPI с явным CORSMiddleware и маршрутами приложения."""
+    resolved_settings = settings or get_settings()
+    allow_origins = resolved_settings.resolved_cors_allow_origins
 
-app.include_router(health_router)
-app.include_router(media_router)
-app.include_router(auth_router, prefix="/api")
-app.include_router(habr_router, prefix="/api")
-app.include_router(sources_router, prefix="/api")
-app.include_router(topics_router, prefix="/api")
-app.include_router(interests_router, prefix="/api")
-app.include_router(feedback_router, prefix="/api")
-app.include_router(feed_router, prefix="/api")
-app.include_router(digest_router, prefix="/api")
-app.include_router(favorites_router, prefix="/api")
+    application = FastAPI(
+        title="Upivo Backend",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=allow_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "Accept"],
+    )
+
+    application.include_router(health_router)
+    application.include_router(media_router)
+    application.include_router(auth_router, prefix="/api")
+    application.include_router(habr_router, prefix="/api")
+    application.include_router(sources_router, prefix="/api")
+    application.include_router(topics_router, prefix="/api")
+    application.include_router(interests_router, prefix="/api")
+    application.include_router(feedback_router, prefix="/api")
+    application.include_router(feed_router, prefix="/api")
+    application.include_router(digest_router, prefix="/api")
+    application.include_router(favorites_router, prefix="/api")
+    return application
+
+
+app = create_app()
 
 if __name__ == "__main__":
     settings = get_settings()

@@ -176,6 +176,9 @@ def test_scheduled_pipeline_to_ranked_feed_and_frozen_digest(monkeypatch, tmp_pa
                     user_ids.append(uid)
                     login = client.post("/api/auth/login", json=credentials)
                     assert login.status_code == 200, login.text
+                    # Один TestClient логинится за двух пользователей подряд, поэтому
+                    # очищаем cookie jar перед запросами с явным Authorization: Bearer.
+                    client.cookies.clear()
                     header = {"Authorization": f"Bearer {login.json()['token']}"}
                     headers.append(header)
                     attached = client.post(

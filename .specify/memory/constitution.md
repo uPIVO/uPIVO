@@ -34,12 +34,19 @@ adapter boundary protects the pipeline and API from vendor lock-in.
 
 ### III. Security, Auth & Secret Hygiene
 
-All user-scoped API routes MUST require a signed HMAC-SHA256 Bearer token (`AUTH_TOKEN_SECRET`,
-at least 32 characters) and MUST enforce token-owner matching (401 on missing/invalid owner,
-403 on cross-user access). Only registration, login, and health endpoints may remain public.
-Secrets, API keys, passwords, tokens, and Telegram `.session` files MUST NEVER be committed,
-logged, or exposed in API error responses. Database and internal infrastructure error details
-MUST NOT leak to clients.
+All user-scoped API routes and `/api/auth/me` MUST require a signed RFC 7519 `HS256` JWT
+(`AUTH_TOKEN_SECRET`, at least 32 characters) and MUST enforce token-owner matching (401 on
+missing, invalid, or expired token or deleted user; 403 on cross-user access). Authentication
+MUST support dual-mode transport: an `HttpOnly; SameSite=Lax` session cookie (with `Secure`
+enabled by default outside `development`) is primary and MUST fail closed with 401 when
+present and invalid/expired without falling back to `Authorization: Bearer`; `Authorization:
+Bearer` fallback is permitted only when no session cookie is present. Only registration
+(`/api/auth/register`), login (`/api/auth/login`), stateless logout (`/api/auth/logout`), and
+health endpoints may remain public. Cross-origin browser access MUST use explicit
+`CORS_ALLOW_ORIGINS` with `allow_credentials=true` and MUST fail fast at startup if `*` is
+configured. Secrets, API keys, passwords, tokens, and Telegram `.session` files MUST NEVER be
+committed, logged, or exposed in API error responses. Database and internal infrastructure
+error details MUST NOT leak to clients.
 
 **Rationale**: User feeds, interests, and API credentials are sensitive; failing closed on
 auth and redacting internals prevents accidental data exposure.
@@ -126,4 +133,4 @@ and strict scope keep the codebase maintainable and defensible.
 - Every implementation plan and PR review MUST verify compliance with these principles;
   any intentional exception MUST be documented with explicit justification in the plan or PR.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-11
+**Version**: 1.2.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-13

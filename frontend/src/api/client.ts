@@ -30,21 +30,18 @@ export function isAbortError(err: unknown): boolean {
   );
 }
 
-type TokenGetter = () => string | null;
 type UnauthorizedHandler = () => void;
 
-let getToken: TokenGetter = () => null;
 let onUnauthorized: UnauthorizedHandler | null = null;
 
 export function configureApiClient(options: {
-  getToken: TokenGetter;
   onUnauthorized: UnauthorizedHandler;
 }): void {
-  getToken = options.getToken;
   onUnauthorized = options.onUnauthorized;
 }
 
 export const httpClient = axios.create({
+  withCredentials: true,
   headers: {
     Accept: 'application/json',
   },
@@ -94,13 +91,6 @@ export async function apiRequest<T>(
 
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
-  }
-
-  if (!skipAuth) {
-    const token = getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
   }
 
   try {

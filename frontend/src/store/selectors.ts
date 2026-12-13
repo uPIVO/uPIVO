@@ -14,6 +14,8 @@ export interface FeedCardViewItem {
 }
 
 export const selectAuthSession = (state: RootState) => state.auth.session;
+export const selectAuthInitStatus = (state: RootState) => state.auth.initStatus;
+export const selectAuthInitError = (state: RootState) => state.auth.initError;
 export const selectAuthStatus = (state: RootState) => state.auth.status;
 export const selectAuthError = (state: RootState) => state.auth.error;
 export const selectAuthErrorField = (state: RootState) => state.auth.errorField;

@@ -1,20 +1,31 @@
+import { AxiosError } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiRequest, configureApiClient, httpClient } from '../../api/client';
 import { axiosHttpError, axiosResponse } from '../../test/httpMock';
 import {
-  SESSION_STORAGE_KEY,
+  LEGACY_SESSION_STORAGE_KEY,
+  checkSessionThunk,
   loginThunk,
+  logoutThunk,
   sessionExpired,
 } from '../authSlice';
 import { createAppStore } from '../index';
 
-describe('authSlice and 401 handling', () => {
+describe('authSlice, cookie session hydration, logout, and 401 handling', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
+    configureApiClient({
+      onUnauthorized: () => {},
+    });
   });
 
-  it('persists session on successful loginThunk', async () => {
+  it('stores only userId and email in memory on loginThunk and never writes tokens to storage', async () => {
+    localStorage.setItem(
+      LEGACY_SESSION_STORAGE_KEY,
+      JSON.stringify({ token: 'legacy-tok', userId: 1, email: 'old@e.ru' }),
+    );
     vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
       axiosResponse({
         token: 'tok-123',
@@ -30,22 +41,132 @@ describe('authSlice and 401 handling', () => {
     );
 
     expect(store.getState().auth.session).toEqual({
-      token: 'tok-123',
       userId: 7,
       email: 'user@example.com',
     });
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toContain('tok-123');
+    expect(store.getState().auth.initStatus).toBe('ready');
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
   });
 
-  it('clears session and sets Russian notice on 401', async () => {
+  it('hydrates session on checkSessionThunk 200 and clears legacy localStorage key', async () => {
+    localStorage.setItem(
+      LEGACY_SESSION_STORAGE_KEY,
+      JSON.stringify({ token: 'legacy', userId: 99, email: 'legacy@e.ru' }),
+    );
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({ user_id: 7, email: 'user@example.com' }),
+      );
+
+    const store = createAppStore();
+    await store.dispatch(checkSessionThunk());
+
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/api/auth/me',
+        method: 'GET',
+      }),
+    );
+    expect(store.getState().auth.session).toEqual({
+      userId: 7,
+      email: 'user@example.com',
+    });
+    expect(store.getState().auth.initStatus).toBe('ready');
+    expect(store.getState().auth.initError).toBeNull();
+    expect(store.getState().auth.sessionNotice).toBeNull();
+    expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('treats 401 on checkSessionThunk as silent guest without sessionExpired notice', async () => {
+    const onUnauthorized = vi.fn();
+    configureApiClient({ onUnauthorized });
+
+    localStorage.setItem(
+      LEGACY_SESSION_STORAGE_KEY,
+      JSON.stringify({ token: 'legacy', userId: 7, email: 'user@example.com' }),
+    );
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Not authenticated' }, 401),
+    );
+
+    const store = createAppStore();
+    await store.dispatch(checkSessionThunk());
+
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(store.getState().auth.session).toBeNull();
+    expect(store.getState().auth.initStatus).toBe('ready');
+    expect(store.getState().auth.initError).toBeNull();
+    expect(store.getState().auth.sessionNotice).toBeNull();
+    expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('sets initStatus to error on checkSessionThunk network or 5xx failure', async () => {
+    vi.spyOn(httpClient, 'request')
+      .mockRejectedValueOnce(
+        new AxiosError('Network Error', AxiosError.ERR_NETWORK),
+      )
+      .mockRejectedValueOnce(
+        axiosHttpError({ detail: 'Internal Server Error' }, 500),
+      );
+
+    const store = createAppStore();
+    await store.dispatch(checkSessionThunk());
+
+    expect(store.getState().auth.initStatus).toBe('error');
+    expect(store.getState().auth.initError).toBe(
+      'Нет связи с сервером. Проверьте подключение.',
+    );
+
+    await store.dispatch(checkSessionThunk());
+    expect(store.getState().auth.initStatus).toBe('error');
+    expect(store.getState().auth.initError).toBe('Internal Server Error');
+  });
+
+  it('calls POST /api/auth/logout and clears session on logoutThunk', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 'tok-123',
+          token_type: 'bearer',
+          user_id: 7,
+          email: 'user@example.com',
+        }),
+      )
+      .mockResolvedValueOnce(axiosResponse(undefined, 204));
+
+    const store = createAppStore();
+    await store.dispatch(
+      loginThunk({ email: 'user@example.com', password: 'secret' }),
+    );
+    expect(store.getState().auth.session).not.toBeNull();
+
+    localStorage.setItem(LEGACY_SESSION_STORAGE_KEY, 'stale');
+    await store.dispatch(logoutThunk());
+
+    expect(requestSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        url: '/api/auth/logout',
+        method: 'POST',
+      }),
+    );
+    expect(store.getState().auth.session).toBeNull();
+    expect(store.getState().auth.sessionNotice).toBeNull();
+    expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('clears session and sets Russian notice on 401 from protected endpoint', async () => {
     const store = createAppStore();
     localStorage.setItem(
-      SESSION_STORAGE_KEY,
+      LEGACY_SESSION_STORAGE_KEY,
       JSON.stringify({ token: 'old', userId: 7, email: 'user@example.com' }),
     );
 
     configureApiClient({
-      getToken: () => 'old',
       onUnauthorized: () => {
         store.dispatch(sessionExpired());
       },
@@ -62,6 +183,6 @@ describe('authSlice and 401 handling', () => {
     expect(store.getState().auth.sessionNotice).toBe(
       'Сессия истекла, войдите снова',
     );
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
   });
 });

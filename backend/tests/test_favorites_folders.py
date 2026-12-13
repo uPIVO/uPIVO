@@ -22,7 +22,7 @@ from tests.auth_helpers import auth_headers
 _PG_URL = os.environ.get("ITD17_TEST_DATABASE_URL")
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 _REV_0016 = "0016_parser_images_and_comments"
-_REV_0017 = "0017_cards_caption_and_favorite_folder"
+_REV_0017 = "0017_cards_caption_folder"
 
 
 @pytest.fixture
@@ -413,8 +413,8 @@ def test_migration_0017_postgres_caption_and_favorite_folder() -> None:
             ).scalar_one()
             source_id = conn.execute(
                 text(
-                    "INSERT INTO sources (type, name, canonical_url) "
-                    "VALUES ('habr', 'Habr', 'https://habr.com') RETURNING id"
+                    "INSERT INTO sources (type, name, canonical_url, external_id) "
+                    "VALUES ('habr', 'Habr', 'https://habr.com', 'habr_main') RETURNING id"
                 )
             ).scalar_one()
             item_id = conn.execute(

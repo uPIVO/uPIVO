@@ -1,4 +1,9 @@
-"""Real signed authentication and ownership boundaries across integrated routers."""
+"""Проверка аутентификации (cookie и Bearer) и границ доступа на защищённых маршрутах."""
+
+import base64
+import hashlib
+import hmac
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -6,7 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.auth.tokens import issue_token
+from app.auth.tokens import InvalidTokenError, issue_token, read_user_id
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.main import app
@@ -38,6 +43,7 @@ USER_ROUTES = [
     ("POST", "/api/digests/generate", {"user_id": 2}),
 ]
 OTHER_ROUTES = [
+    ("GET", "/api/auth/me", None),
     ("GET", "/api/favorites", None),
     ("POST", "/api/favorites", {"feed_item_id": 1}),
     ("PATCH", "/api/favorites/1", {"note": "test"}),
@@ -109,7 +115,7 @@ def test_invalid_signed_tokens(client, case):
     secret = get_settings().auth_token_secret.get_secret_value()
     token = issue_token(
         user_id=999 if case == "deleted_user" else 1,
-        secret="other-secret" if case == "wrong_secret" else secret,
+        secret="other-secret-with-at-least-32-bytes" if case == "wrong_secret" else secret,
         ttl_seconds=1,
         now=0 if case == "expired" else None,
     )
@@ -117,6 +123,74 @@ def test_invalid_signed_tokens(client, case):
         client.get("/api/favorites", headers={"Authorization": f"Bearer {token}"}).status_code
         == 401
     )
+
+
+def test_cookie_auth_works_and_enforces_ownership(client):
+    secret = get_settings().auth_token_secret.get_secret_value()
+    token = issue_token(user_id=1, secret=secret, ttl_seconds=3600)
+    cookie_name = get_settings().auth_cookie_name
+
+    client.cookies.set(cookie_name, token)
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.json() == {"user_id": 1, "email": "first@example.test"}
+
+    forbidden = client.get("/api/users/2/sources")
+    assert forbidden.status_code == 403
+
+
+def test_cookie_takes_precedence_and_fails_closed_over_bearer(client):
+    secret = get_settings().auth_token_secret.get_secret_value()
+    cookie_name = get_settings().auth_cookie_name
+    user1_token = issue_token(user_id=1, secret=secret, ttl_seconds=3600)
+    expired_token = issue_token(user_id=1, secret=secret, ttl_seconds=1, now=0)
+
+    # При валидной cookie и валидном Bearer побеждает cookie.
+    client.cookies.set(cookie_name, user1_token)
+    both_valid = client.get("/api/auth/me", headers=auth_headers(2))
+    assert both_valid.status_code == 200
+    assert both_valid.json()["user_id"] == 1
+
+    # При невалидной, просроченной или пустой cookie возвращается 401 без fallback на Bearer.
+    for bad_cookie in ["not-a-jwt", expired_token, ""]:
+        client.cookies.set(cookie_name, bad_cookie)
+        response = client.get("/api/auth/me", headers=auth_headers(1))
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_alg_none_and_legacy_tokens_rejected_on_api(client):
+    secret = get_settings().auth_token_secret.get_secret_value()
+    cookie_name = get_settings().auth_cookie_name
+
+    none_header = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")
+    none_payload = (
+        base64.urlsafe_b64encode(b'{"sub":"1","iat":100,"exp":9999999999}').decode().rstrip("=")
+    )
+    alg_none = f"{none_header}.{none_payload}."
+
+    legacy_body = (
+        base64.urlsafe_b64encode(json.dumps({"sub": 1, "exp": 9999999999}).encode())
+        .decode()
+        .rstrip("=")
+    )
+    legacy_sig = (
+        base64.urlsafe_b64encode(
+            hmac.new(secret.encode(), legacy_body.encode(), hashlib.sha256).digest()
+        )
+        .decode()
+        .rstrip("=")
+    )
+    legacy_token = f"{legacy_body}.{legacy_sig}"
+
+    for bad_token in [alg_none, legacy_token]:
+        client.cookies.clear()
+        assert (
+            client.get("/api/auth/me", headers={"Authorization": f"Bearer {bad_token}"}).status_code
+            == 401
+        )
+        client.cookies.set(cookie_name, bad_token)
+        assert client.get("/api/auth/me").status_code == 401
 
 
 def test_auth_fails_closed_without_secret(client, monkeypatch):
@@ -127,7 +201,5 @@ def test_auth_fails_closed_without_secret(client, monkeypatch):
 
 
 def test_non_ascii_token_is_rejected_without_server_error():
-    from app.auth.tokens import InvalidTokenError, read_user_id
-
     with pytest.raises(InvalidTokenError):
-        read_user_id("не-токен.signature", "test-secret")
+        read_user_id("не-токен.signature", "test-secret-with-at-least-32-bytes")

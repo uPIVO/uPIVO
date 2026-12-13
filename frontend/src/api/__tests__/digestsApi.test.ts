@@ -15,12 +15,11 @@ describe('digestsApi', () => {
     vi.restoreAllMocks();
     onUnauthorized.mockReset();
     configureApiClient({
-      getToken: () => 'jwt-token-123',
       onUnauthorized,
     });
   });
 
-  it('fetchDigests builds query params, sends auth header and signal, and returns list items', async () => {
+  it('fetchDigests builds query params, forwards signal without Authorization header, and returns list items', async () => {
     const sampleList = [
       {
         id: 10,
@@ -59,7 +58,6 @@ describe('digestsApi', () => {
         signal: controller.signal,
         headers: {
           Accept: 'application/json',
-          Authorization: 'Bearer jwt-token-123',
         },
       }),
     );
@@ -77,7 +75,6 @@ describe('digestsApi', () => {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          Authorization: 'Bearer jwt-token-123',
         },
       }),
     );
@@ -129,7 +126,6 @@ describe('digestsApi', () => {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          Authorization: 'Bearer jwt-token-123',
         },
       }),
     );
@@ -175,7 +171,6 @@ describe('digestsApi', () => {
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          Authorization: 'Bearer jwt-token-123',
         },
         data: payload,
       }),
@@ -203,7 +198,6 @@ describe('digestsApi', () => {
         method: 'PATCH',
         headers: {
           Accept: 'application/json',
-          Authorization: 'Bearer jwt-token-123',
         },
       }),
     );

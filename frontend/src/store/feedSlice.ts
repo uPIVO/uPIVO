@@ -18,7 +18,7 @@ import {
   type FeedbackType,
   type TargetType,
 } from '../types/api';
-import { logout, sessionExpired } from './authSlice';
+import { logout, logoutThunk, sessionExpired } from './authSlice';
 import { showToast } from './uiSlice';
 import type { RootState } from './index';
 
@@ -467,7 +467,8 @@ const feedSlice = createSlice({
         }
       })
       .addCase(sessionExpired, () => initialState)
-      .addCase(logout, () => initialState);
+      .addCase(logout, () => initialState)
+      .addCase(logoutThunk.fulfilled, () => initialState);
   },
 });
 

@@ -1,14 +1,21 @@
-"""Register and log in with email and password. These routes stay public."""
+"""Маршруты регистрации, входа, проверки текущей сессии и выхода."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_auth_secret
+from app.core.auth import get_auth_secret, get_current_user
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.schemas.auth import LoginRequest, LoginResponse, RegisteredUser, RegisterRequest
+from app.models.user import User
+from app.schemas.auth import (
+    CurrentUserResponse,
+    LoginRequest,
+    LoginResponse,
+    RegisteredUser,
+    RegisterRequest,
+)
 from app.services.auth import (
     DuplicateEmailError,
     InvalidRegistrationError,
@@ -58,12 +65,13 @@ def post_register(
     response_model=LoginResponse,
     summary="Вход",
     description=(
-        "Проверяет email и пароль и возвращает подписанный токен. "
-        "Неизвестный email или неверный пароль — 401."
+        "Проверяет email и пароль, устанавливает HttpOnly JWT cookie и возвращает токен в теле "
+        "ответа для совместимости с API-клиентами. Неизвестный email или неверный пароль — 401."
     ),
 )
 def post_login(
     payload: LoginRequest,
+    response: Response,
     session: Annotated[Session, Depends(get_db)],
 ) -> LoginResponse:
     settings = get_settings()
@@ -78,4 +86,46 @@ def post_login(
     except (UnknownLoginError, WrongPasswordError, InvalidRegistrationError) as exc:
         _raise_http(exc)
         raise
+    response.set_cookie(
+        key=settings.auth_cookie_name,
+        value=result.token,
+        max_age=settings.auth_token_ttl_seconds,
+        path="/",
+        httponly=True,
+        secure=settings.effective_auth_cookie_secure,
+        samesite=settings.auth_cookie_samesite,
+    )
     return LoginResponse(token=result.token, user_id=result.user.id, email=result.user.email)
+
+
+@router.get(
+    "/me",
+    response_model=CurrentUserResponse,
+    summary="Текущий пользователь",
+    description=(
+        "Возвращает user_id и email аутентифицированного пользователя по cookie или Bearer."
+    ),
+)
+def get_me(
+    user: Annotated[User, Depends(get_current_user)],
+) -> CurrentUserResponse:
+    return CurrentUserResponse(user_id=user.id, email=user.email)
+
+
+@router.post(
+    "/logout",
+    status_code=204,
+    summary="Выход",
+    description=(
+        "Идемпотентно очищает HttpOnly session cookie без обращения к серверному хранилищу."
+    ),
+)
+def post_logout(response: Response) -> None:
+    settings = get_settings()
+    response.delete_cookie(
+        key=settings.auth_cookie_name,
+        path="/",
+        httponly=True,
+        secure=settings.effective_auth_cookie_secure,
+        samesite=settings.auth_cookie_samesite,
+    )

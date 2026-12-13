@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '../../../api/client';
 import { createAppStore } from '../../../store';
-import { axiosHttpError } from '../../../test/httpMock';
+import { axiosHttpError, axiosResponse } from '../../../test/httpMock';
 import { LoginPage } from '../LoginPage';
 
 function renderLoginPage() {
@@ -23,6 +23,7 @@ function renderLoginPage() {
 describe('LoginPage', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -124,5 +125,35 @@ describe('LoginPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Сервис авторизации временно недоступен. Попробуйте позже.',
     );
+  });
+
+  it('signs in into in-memory session without writing tokens to localStorage or sessionStorage', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({
+        token: 'jwt-should-not-be-stored',
+        token_type: 'bearer',
+        user_id: 7,
+        email: 'test@example.com',
+      }),
+    );
+
+    const store = renderLoginPage();
+
+    await user.type(
+      screen.getByLabelText('Электронная почта'),
+      'test@example.com',
+    );
+    await user.type(screen.getByLabelText('Пароль'), 'secret');
+    await user.click(screen.getByRole('button', { name: 'Войти' }));
+
+    await vi.waitFor(() => {
+      expect(store.getState().auth.session).toEqual({
+        userId: 7,
+        email: 'test@example.com',
+      });
+    });
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
   });
 });
