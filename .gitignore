@@ -21,3 +21,4 @@ celerybeat-schedule*
 .coverage
 htmlcov/
 .test-artifacts/
+.local/

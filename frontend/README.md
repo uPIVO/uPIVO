@@ -26,6 +26,17 @@ npm run dev
 
 Запросы `/api` и `/media` проксируются на `http://127.0.0.1:8000` через `vite.config.ts`.
 
+### Демо-данные
+
+Чтобы сразу увидеть заполненную ленту (вход `demo@upivo.ru` / `demo12345`), выполните из `backend/`:
+
+```bash
+cd backend
+uv run python scripts/seed_demo_feed.py
+```
+
+Скрипт подхватит локальный кэш `.local/demo_snapshot.json` (вместе с картинками из `.local/demo_media/`) или общий снимок `backend/scripts/demo_feed.json`. Для свежего прогона реального конвейера используйте `uv run python scripts/seed_demo_feed.py --live --limit 5`.
+
 ## Команды
 
 - `npm run dev` — локальный dev-сервер (`http://localhost:5173`)

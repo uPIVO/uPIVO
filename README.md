@@ -38,6 +38,36 @@ npm run dev
 
 Запросы `/api` и `/media` проксируются на бэкенд. Подробнее — в [frontend/README.md](frontend/README.md).
 
+## Демо-данные и живой конвейер
+
+После поднятия БД и применения миграций можно быстро заполнить ленту для аккаунта `demo@upivo.ru` / `demo12345` из `backend/`:
+
+```bash
+cd backend
+# Восстановить ленту из локального кэша (.local/demo_snapshot.json) или снимка репозитория (scripts/demo_feed.json)
+uv run python scripts/seed_demo_feed.py
+
+# Восстановить из конкретного файла снимка
+uv run python scripts/seed_demo_feed.py --input path/to/snapshot.json
+
+# Живой прогон конвейера по всем 4 источникам (Habr, Reddit, YouTube, Telegram) + «Мнение общества»
+# с автоматическим сохранением кэша в .local/demo_snapshot.json и .local/demo_media/
+uv run python scripts/seed_demo_feed.py --live --limit 5
+
+# Обновить общий снимок репозитория backend/scripts/demo_feed.json (метаданные без бинарных файлов)
+uv run python scripts/seed_demo_feed.py --export-repo
+
+# Или совместить живой прогон с обновлением снимка репозитория
+uv run python scripts/seed_demo_feed.py --live --limit 5 --export-repo
+```
+
+Для ручного запуска конвейера по уже подключённым источникам произвольного пользователя используется модуль `app.pipeline`:
+
+```bash
+cd backend
+uv run python -m app.pipeline --user demo@upivo.ru --limit 5
+```
+
 ## Проверки
 
 Нужен uv. Из корня проекта:

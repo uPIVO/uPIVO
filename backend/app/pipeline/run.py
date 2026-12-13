@@ -31,7 +31,7 @@ from app.models.enums import ProcessingStatus
 from app.models.feed_item import FeedItem
 from app.models.source import Source
 from app.models.user_source import UserSource
-from app.pipeline.analysis import DEFAULT_AI_LIMIT, AnalysisStats, run_common_analysis
+from app.pipeline.analysis import DEFAULT_AI_LIMIT, AnalysisStats, Dispatch, run_common_analysis
 from app.pipeline.lock import (
     PipelineLockBusy,
     PostgresAdvisoryLock,
@@ -197,6 +197,7 @@ async def run_pipeline(
     ai_limit: int | None = DEFAULT_AI_LIMIT,
     dry_run: bool = False,
     lock: RunLock | None = None,
+    dispatch: Dispatch | None = None,
 ) -> PipelineResult:
     """Собрать источники пользователя, нормализовать, склеить и запустить AI-этап.
 
@@ -240,6 +241,7 @@ async def run_pipeline(
             run_analysis=not dry_run,
             analysis_skip_reason=None,
             lock=run_lock,
+            dispatch=dispatch,
         )
     finally:
         if run_lock is not None:
@@ -374,6 +376,7 @@ async def _run_global_stages(
     run_analysis: bool,
     analysis_skip_reason: str | None,
     lock: RunLock | None,
+    dispatch: Dispatch | None = None,
 ) -> _GlobalStages:
     """Нормализация, сущности, склейка и общий AI-этап по общей БД."""
     ensure_lock(lock)
@@ -386,8 +389,15 @@ async def _run_global_stages(
     ensure_lock(lock)
     if not run_analysis:
         return _GlobalStages(stats, views, unclustered, None, analysis_skip_reason)
+    analysis_kwargs: dict[str, Any] = {
+        "session_factory": session_factory,
+        "ai_limit": ai_limit,
+    }
+    if dispatch is not None:
+        analysis_kwargs["dispatch"] = dispatch
     analysis = await run_with_lock_watchdog(
-        lock, run_common_analysis(session_factory=session_factory, ai_limit=ai_limit)
+        lock,
+        run_common_analysis(**analysis_kwargs),
     )
     ensure_lock(lock)
     return _GlobalStages(stats, views, unclustered, analysis, None)
