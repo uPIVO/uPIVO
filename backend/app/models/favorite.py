@@ -4,6 +4,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Identity,
     Index,
@@ -18,6 +19,7 @@ from app.db.base import Base
 from app.models.content_cluster import ContentCluster
 from app.models.enums import FavoriteTargetType
 from app.models.feed_item import FeedItem
+from app.models.folder import Folder
 from app.models.user import User
 
 
@@ -25,6 +27,7 @@ class Favorite(Base):
     """Личное избранное пользователя (публикации FeedItem или инфоповоды ContentCluster)."""
 
     __tablename__ = "favorites"
+    __mapper_args__ = {"eager_defaults": False}
     __table_args__ = (
         CheckConstraint(
             "(target_type = 'feed_item' AND feed_item_id IS NOT NULL AND cluster_id IS NULL) OR "
@@ -48,6 +51,7 @@ class Favorite(Base):
         ),
         Index("idx_favorites_feed_item_id", "feed_item_id"),
         Index("idx_favorites_cluster_id", "cluster_id"),
+        Index("ix_favorites_folder_id", "folder_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -65,6 +69,13 @@ class Favorite(Base):
     cluster_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("content_clusters.id", ondelete="CASCADE"), nullable=True
     )
+    folder_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("folders.id", ondelete="SET NULL"),
+        nullable=True,
+        server_default=FetchedValue(),
+        deferred=True,
+    )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=False), nullable=False, server_default=text("CURRENT_TIMESTAMP")
@@ -73,3 +84,4 @@ class Favorite(Base):
     user: Mapped[User] = relationship("User", lazy="joined")
     feed_item: Mapped[FeedItem | None] = relationship("FeedItem", lazy="joined")
     cluster: Mapped[ContentCluster | None] = relationship("ContentCluster", lazy="joined")
+    folder: Mapped[Folder | None] = relationship("Folder")

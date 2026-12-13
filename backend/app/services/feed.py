@@ -3,9 +3,11 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import String, case, cast, inspect, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import String, case, cast, or_, select
+from sqlalchemy.orm import Session, defer
 
+from app.ai.analysis_metadata import extract_ai_title, extract_deep_summary
+from app.db.introspect import has_column, has_table
 from app.models.community_opinion import CommunityOpinionSummary
 from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.enums import SourceType
@@ -27,18 +29,12 @@ from app.services.media import build_media_public_url
 from app.services.ranking import calculate_card_rank
 from app.services.users import require_user
 from app.services.visibility import feed_item_visible
+from app.utils.text import truncate_complete_sentences
 
 logger = logging.getLogger(__name__)
 
 
-def _has_table(db: Session, table_name: str) -> bool:
-    try:
-        return inspect(db.get_bind()).has_table(table_name)
-    except Exception:
-        return False
-
-
-def _image_to_schema(img: FeedItemImage) -> FeedItemImageSchema:
+def _image_to_schema(img: FeedItemImage, *, include_caption: bool = True) -> FeedItemImageSchema:
     return FeedItemImageSchema(
         id=img.id,
         url=build_media_public_url(img.storage_key),
@@ -47,6 +43,7 @@ def _image_to_schema(img: FeedItemImage) -> FeedItemImageSchema:
         height=img.height,
         is_primary=img.is_primary,
         position=img.position,
+        caption=img.caption if include_caption else None,
     )
 
 
@@ -244,12 +241,17 @@ class FeedService:
             for f_item, _, _ in card["feed_items"]
         ]
         primary_images_by_item: dict[int, FeedItemImage] = {}
-        if page_item_ids and _has_table(self.db, "feed_item_images"):
-            img_rows = self.db.scalars(
+        has_image_caption = False
+        if page_item_ids and has_table(self.db, "feed_item_images"):
+            has_image_caption = has_column(self.db, "feed_item_images", "caption")
+            img_stmt = (
                 select(FeedItemImage)
                 .where(FeedItemImage.feed_item_id.in_(page_item_ids))
                 .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
-            ).all()
+            )
+            if not has_image_caption:
+                img_stmt = img_stmt.options(defer(FeedItemImage.caption))
+            img_rows = self.db.scalars(img_stmt).all()
             for img in img_rows:
                 if img.feed_item_id not in primary_images_by_item:
                     primary_images_by_item[img.feed_item_id] = img
@@ -275,13 +277,21 @@ class FeedService:
                     if candidate_img is not None:
                         preview_img_model = candidate_img
                         break
-            preview_image = _image_to_schema(preview_img_model) if preview_img_model else None
+            preview_image = (
+                _image_to_schema(preview_img_model, include_caption=has_image_caption)
+                if preview_img_model
+                else None
+            )
 
             # Title
             if card["is_cluster"] and card["cluster_title"]:
                 title_text = card["cluster_title"].strip()
             else:
-                title_text = (primary_item.title or "Без названия").strip()
+                title_text = (
+                    (primary_item.title or "").strip()
+                    or extract_ai_title(primary_item)
+                    or "Без названия"
+                )
 
             # Summary
             if card["is_cluster"] and card["cluster_summary"]:
@@ -289,11 +299,9 @@ class FeedService:
             else:
                 summary_text = primary_item.summary
                 if not summary_text:
-                    raw_body = (primary_item.body_text or "").strip()
-                    if len(raw_body) > summary_fallback_length:
-                        summary_text = raw_body[:summary_fallback_length].rstrip() + "..."
-                    else:
-                        summary_text = raw_body
+                    summary_text = truncate_complete_sentences(
+                        primary_item.body_text or "", summary_fallback_length
+                    )
 
             # Related sources list
             seen_source_ids = set()
@@ -314,6 +322,7 @@ class FeedService:
                     id=primary_item.id,
                     title=title_text,
                     summary=summary_text,
+                    author=primary_item.author,
                     published_at=primary_item.published_at,
                     source=SourceBrief(
                         id=primary_source.id,
@@ -362,13 +371,19 @@ class FeedService:
         related_items: list[FeedItemListItem] = []
         is_cluster = False
         items_count = 1
-        title = feed_item.title or "Без названия"
+        title = (
+            (feed_item.title or "").strip()
+            or extract_ai_title(feed_item)
+            or "Без названия"
+        )
         summary = feed_item.summary
 
         if cluster_id is not None:
             is_cluster = True
-            if cluster and cluster.title:
-                title = cluster.title
+            if cluster:
+                cluster_title = (cluster.title or "").strip() or extract_ai_title(cluster)
+                if cluster_title:
+                    title = cluster_title
             if cluster and cluster.summary:
                 summary = cluster.summary
 
@@ -389,16 +404,19 @@ class FeedService:
             member_rows = self.db.execute(cluster_members_query).all()
             items_count = len(member_rows)
             for m_item, m_src in member_rows:
-                m_summary = m_item.summary or (
-                    (m_item.body_text[:250].rstrip() + "...")
-                    if len(m_item.body_text or "") > 250
-                    else (m_item.body_text or "")
+                m_summary = m_item.summary or truncate_complete_sentences(
+                    m_item.body_text or "", 250
                 )
                 related_items.append(
                     FeedItemListItem(
                         id=m_item.id,
-                        title=m_item.title or "Без названия",
+                        title=(
+                            (m_item.title or "").strip()
+                            or extract_ai_title(m_item)
+                            or "Без названия"
+                        ),
                         summary=m_summary,
+                        author=m_item.author,
                         published_at=m_item.published_at,
                         source=SourceBrief(
                             id=m_src.id,
@@ -413,22 +431,25 @@ class FeedService:
                 )
 
         # Изображения, «Мнение общества» и комментарии (строго из БД, без внешних вызовов)
-        has_images_table = _has_table(self.db, "feed_item_images")
-        has_opinion_table = _has_table(self.db, "community_opinion_summaries")
-        has_comments_table = _has_table(self.db, "source_comments")
+        has_images_table = has_table(self.db, "feed_item_images")
+        has_image_caption = has_images_table and has_column(self.db, "feed_item_images", "caption")
+        has_opinion_table = has_table(self.db, "community_opinion_summaries")
+        has_comments_table = has_table(self.db, "source_comments")
 
         if is_cluster and cluster_id is not None:
             member_ids = [m_item.id for m_item, _ in member_rows] or [feed_item.id]
             member_order = {mid: idx for idx, mid in enumerate(member_ids)}
-            raw_images = (
-                self.db.scalars(
+            if has_images_table:
+                img_stmt = (
                     select(FeedItemImage)
                     .where(FeedItemImage.feed_item_id.in_(member_ids))
                     .order_by(FeedItemImage.position.asc())
-                ).all()
-                if has_images_table
-                else []
-            )
+                )
+                if not has_image_caption:
+                    img_stmt = img_stmt.options(defer(FeedItemImage.caption))
+                raw_images = self.db.scalars(img_stmt).all()
+            else:
+                raw_images = []
             raw_images.sort(
                 key=lambda img: (member_order.get(img.feed_item_id, 999999), img.position)
             )
@@ -439,7 +460,7 @@ class FeedService:
                     if img.sha256 in seen_hashes:
                         continue
                     seen_hashes.add(img.sha256)
-                deduped_images.append(_image_to_schema(img))
+                deduped_images.append(_image_to_schema(img, include_caption=has_image_caption))
             images_payload = deduped_images
 
             opinion_row = (
@@ -454,16 +475,20 @@ class FeedService:
             )
             comment_item_ids = member_ids
         else:
-            raw_images = (
-                self.db.scalars(
+            if has_images_table:
+                img_stmt = (
                     select(FeedItemImage)
                     .where(FeedItemImage.feed_item_id == feed_item.id)
                     .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
-                ).all()
-                if has_images_table
-                else []
-            )
-            images_payload = [_image_to_schema(img) for img in raw_images]
+                )
+                if not has_image_caption:
+                    img_stmt = img_stmt.options(defer(FeedItemImage.caption))
+                raw_images = self.db.scalars(img_stmt).all()
+            else:
+                raw_images = []
+            images_payload = [
+                _image_to_schema(img, include_caption=has_image_caption) for img in raw_images
+            ]
 
             opinion_row = (
                 self.db.scalar(
@@ -516,10 +541,15 @@ class FeedService:
             for c in comment_rows
         ]
 
+        deep_summary = extract_deep_summary(
+            cluster if (is_cluster and cluster is not None) else feed_item
+        )
+
         return FeedItemDetail(
             id=feed_item.id,
             title=title,
             summary=summary,
+            deep_summary=deep_summary,
             body_text=feed_item.body_text,
             author=feed_item.author,
             published_at=feed_item.published_at,

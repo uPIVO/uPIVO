@@ -76,7 +76,9 @@ class _LoadedUnit:
     containing_cluster_id: int | None = None
 
 
-def content_unit_from_feed_item(feed_item: FeedItem, source_name: str) -> ContentUnitInput:
+def content_unit_from_feed_item(
+    feed_item: FeedItem, source_name: str, *, include_title: bool = True
+) -> ContentUnitInput:
     try:
         return ContentUnitInput(
             kind="feed_item",
@@ -86,7 +88,7 @@ def content_unit_from_feed_item(feed_item: FeedItem, source_name: str) -> Conten
                     feed_item_id=feed_item.id,
                     body_text=feed_item.body_text,
                     original_url=feed_item.original_url,
-                    title=feed_item.title,
+                    title=feed_item.title if include_title else None,
                     published_at=feed_item.published_at,
                     source_name=source_name,
                     extracted_entities=feed_item.extracted_entities,
@@ -219,17 +221,31 @@ class ContentUnitAnalysisRepository:
             or previous.input_fingerprint != loaded.input_fingerprint
             or previous.result.fingerprint != validated_result.fingerprint
             or previous.result.summary != validated_result.summary
+            or previous.result.title != validated_result.title
+            or previous.result.deep_summary != validated_result.deep_summary
             or loaded.row.summary != validated_result.summary
         )
         if changed:
             metadata = self._invalidate_importance(loaded.row, metadata)
             self._invalidate_relevance(session, target_id, kind=kind)
 
+        was_blank_title = not (loaded.row.title or "").strip()
+        prev_ai_generated = (
+            previous is not None
+            and previous.title_generated_by_ai
+            and loaded.row.title == previous.result.title
+        )
+        title_generated_by_ai = False
+        if (was_blank_title or prev_ai_generated) and validated_result.title:
+            loaded.row.title = validated_result.title
+            title_generated_by_ai = True
+
         summary = SummaryResultHistory(
             last_good=StoredSummaryResult(
                 status="current",
                 input_fingerprint=loaded.input_fingerprint,
                 result=validated_result,
+                title_generated_by_ai=title_generated_by_ai,
             ),
             stale_candidate=metadata.summary.stale_candidate,
         )
@@ -538,11 +554,22 @@ class ContentUnitAnalysisRepository:
         if lock:
             members = members.with_for_update(of=(FeedItem, Source))
         rows = session.execute(members.execution_options(populate_existing=True)).all()
+        metadata = self._read_feed_metadata(cluster)
+        last_good = metadata.summary.last_good
+        cluster_title = (
+            None
+            if (
+                last_good is not None
+                and last_good.title_generated_by_ai
+                and cluster.title == last_good.result.title
+            )
+            else cluster.title
+        )
         try:
             unit = ContentUnitInput(
                 kind="cluster",
                 id=cluster.id,
-                title=cluster.title,
+                title=cluster_title,
                 feed_items=[
                     content_unit_from_feed_item(item, source_name)
                     .feed_items[0]
@@ -558,7 +585,7 @@ class ContentUnitAnalysisRepository:
             row=cluster,
             unit=unit,
             input_fingerprint=content_input_fingerprint(unit),
-            metadata=self._read_feed_metadata(cluster),
+            metadata=metadata,
         )
 
     def invalidate_target(self, session: Session, *, kind: str, unit_id: int) -> None:
@@ -616,12 +643,19 @@ class ContentUnitAnalysisRepository:
         if record is None:
             return None
         row, source_name = record
-        unit = content_unit_from_feed_item(row, source_name)
+        metadata = self._read_feed_metadata(row)
+        last_good = metadata.summary.last_good
+        include_title = not (
+            last_good is not None
+            and last_good.title_generated_by_ai
+            and row.title == last_good.result.title
+        )
+        unit = content_unit_from_feed_item(row, source_name, include_title=include_title)
         return _LoadedUnit(
             row=row,
             unit=unit,
             input_fingerprint=content_input_fingerprint(unit),
-            metadata=self._read_feed_metadata(row),
+            metadata=metadata,
             containing_cluster_id=session.scalar(
                 select(ClusterItem.cluster_id).where(ClusterItem.feed_item_id == feed_item_id)
             ),

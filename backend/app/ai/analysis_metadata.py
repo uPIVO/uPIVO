@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.ai.dto import ContentUnitInput, ImportanceResult, RelevanceResult, SummaryResult
+
+if TYPE_CHECKING:
+    from app.models.content_cluster import ContentCluster
+    from app.models.feed_item import FeedItem
 
 _INPUT_FINGERPRINT = r"^input-v1:[0-9a-f]{64}$"
 _INTERESTS_FINGERPRINT = r"^interests-v1:[0-9a-f]{64}$"
@@ -19,6 +23,8 @@ class StoredSummaryResult(BaseModel):
     status: Literal["current", "stale"]
     input_fingerprint: str = Field(pattern=_INPUT_FINGERPRINT)
     result: SummaryResult
+    # Добавлено аддитивно: метаданные без поля читаются как False.
+    title_generated_by_ai: bool = False
 
 
 class StaleSummaryCandidate(BaseModel):
@@ -123,14 +129,55 @@ class UserItemScoreAIMetadata(BaseModel):
 
 
 def summary_lineage_fingerprint(result: SummaryResult) -> str:
+    payload: dict[str, str] = {
+        "generation_fingerprint": result.fingerprint,
+        "summary_text": result.summary,
+    }
+    title = getattr(result, "title", None)
+    if title is not None:
+        payload["title"] = title
+    deep_summary = getattr(result, "deep_summary", None)
+    if deep_summary is not None:
+        payload["deep_summary"] = deep_summary
     encoded = json.dumps(
-        {"generation_fingerprint": result.fingerprint, "summary_text": result.summary},
+        payload,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
     )
     digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
     return f"summary-lineage-v1:{digest}"
+
+
+def _extract_summary_result_field(row: FeedItem | ContentCluster | None, field: str) -> str | None:
+    if row is None:
+        return None
+    metadata = getattr(row, "ai_metadata", None)
+    if not isinstance(metadata, dict):
+        return None
+    summary_section = metadata.get("summary")
+    if not isinstance(summary_section, dict):
+        return None
+    last_good = summary_section.get("last_good")
+    if not isinstance(last_good, dict):
+        return None
+    result = last_good.get("result")
+    if not isinstance(result, dict):
+        return None
+    value = result.get(field)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def extract_deep_summary(row: FeedItem | ContentCluster | None) -> str | None:
+    """Read `deep_summary` safely from `row.ai_metadata`."""
+    return _extract_summary_result_field(row, "deep_summary")
+
+
+def extract_ai_title(row: FeedItem | ContentCluster | None) -> str | None:
+    """Read AI-generated `title` safely from `row.ai_metadata`."""
+    return _extract_summary_result_field(row, "title")
 
 
 def content_input_fingerprint(unit: ContentUnitInput) -> str:

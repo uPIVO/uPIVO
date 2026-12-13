@@ -22,6 +22,7 @@ class FeedItemImageSchema(BaseModel):
     height: int | None = None
     is_primary: bool = False
     position: int = 0
+    caption: str | None = Field(default=None, description="Подпись к изображению")
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -52,6 +53,7 @@ class FeedItemListItem(BaseModel):
     id: int
     title: str = Field(description="Название поста с исходным регистром")
     summary: str = Field(description="Краткое изложение поста (саммари от ИИ или выдержка)")
+    author: str | None = Field(default=None, description="Автор публикации")
     published_at: datetime | None = Field(default=None, description="Дата и время поста")
     source: SourceBrief = Field(
         description="Источник публикации (для кластера — основной источник)"
@@ -81,6 +83,9 @@ class FeedItemDetail(BaseModel):
     id: int
     title: str = Field(description="Полное название поста")
     summary: str | None = Field(default=None, description="Краткое изложение поста")
+    deep_summary: str | None = Field(
+        default=None, description="Глубокий разбор публикации или инфоповода"
+    )
     body_text: str = Field(description="Полный текст публикации")
     author: str | None = Field(default=None, description="Автор")
     published_at: datetime | None = Field(default=None, description="Дата и время поста")

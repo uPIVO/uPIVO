@@ -17,6 +17,7 @@ from app.schemas.favorites import (
     PaginatedFavoritesResponse,
 )
 from app.services.favorites import (
+    FavoriteFolderNotFoundError,
     FavoriteItemNotFoundError,
     FavoritesService,
     TargetContentUnavailableError,
@@ -51,6 +52,11 @@ def add_to_favorites(
         return fav_item
     except UnknownUserError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown user") from exc
+    except FavoriteFolderNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Папка не найдена",
+        ) from exc
     except TargetContentUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -103,8 +109,11 @@ def get_user_favorites(
 @router.patch(
     "/{favorite_id}",
     response_model=FavoriteItemResponse,
-    summary="Обновить заметку к материалу в избранном",
-    description="Обновляет только текст заметки note. Передача null удаляет заметку.",
+    summary="Обновить заметку или папку материала в избранном",
+    description=(
+        "Обновляет заметку note и/или папку folder_id. "
+        "Передача null очищает соответствующее поле."
+    ),
 )
 def update_favorite_note(
     favorite_id: int,
@@ -121,6 +130,11 @@ def update_favorite_note(
         )
     except UnknownUserError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown user") from exc
+    except FavoriteFolderNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Папка не найдена",
+        ) from exc
     except FavoriteItemNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

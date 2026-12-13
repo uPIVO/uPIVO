@@ -178,6 +178,7 @@ def _create_sqlite_session_factory() -> sessionmaker[Session]:
                 "  is_primary BOOLEAN NOT NULL DEFAULT 0,"
                 "  source_url TEXT,"
                 "  sha256 TEXT,"
+                "  caption TEXT,"
                 "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
                 "  UNIQUE(feed_item_id, sha256)"
                 ")"
@@ -379,6 +380,7 @@ def _seed_rich_source_db(db: Session, storage_dir: Path) -> tuple[User, str]:
             is_primary=True,
             source_url="https://habr.com/img/1.png",
             sha256="c" * 64,
+            caption="Архитектура модели OpenLLM-3",
         )
     )
     db.commit()
@@ -466,6 +468,10 @@ def test_roundtrip_export_and_import_with_and_without_media(tmp_path: Path) -> N
 
         opinions = list(dst_db.scalars(select(CommunityOpinionSummary)).all())
         assert {op.target_kind for op in opinions} == {"cluster", "feed_item"}
+
+        imported_images = list(dst_db.scalars(select(FeedItemImage)).all())
+        assert len(imported_images) == 1
+        assert imported_images[0].caption == "Архитектура модели OpenLLM-3"
 
         # Повторный импорт должен быть полностью идемпотентным
         second_stats = import_demo_snapshot(
@@ -864,3 +870,75 @@ def test_image_duplicate_skips_before_copy_and_invalid_storage_keys_rejected(
         assert stats.images_skipped_missing_media == 2
         assert not (storage_dir / key_dup_sha).exists()
         assert len(db.scalars(select(FeedItemImage)).all()) == 1
+
+
+def test_import_v2_snapshot_without_image_caption_key_is_backwards_compatible(
+    tmp_path: Path,
+) -> None:
+    storage_key = "d" * 32 + ".png"
+    media_dir = tmp_path / "cache_media"
+    media_dir.mkdir()
+    (media_dir / storage_key).write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x02" * 16)
+
+    storage_dir = tmp_path / "storage"
+    snapshot_path = tmp_path / "snap_no_caption.json"
+    snapshot_path.write_text(
+        json.dumps(
+            {
+                "version": SNAPSHOT_VERSION,
+                "sources": [
+                    {
+                        "key": "habr:habr:articles",
+                        "type": "habr",
+                        "name": "Habr",
+                        "canonical_url": HabrClient.RSS_URL,
+                        "external_id": "habr:articles",
+                    }
+                ],
+                "feed_items": [
+                    {
+                        "source_key": "habr:habr:articles",
+                        "external_id": "item-no-cap",
+                        "title": "Post",
+                        "body_text": "Body",
+                        "original_url": "https://habr.com/ru/articles/2/",
+                        "processing_status": "processed",
+                    }
+                ],
+                "clusters": [],
+                "comments": [],
+                "community_opinions": [],
+                "images": [
+                    {
+                        "source_key": "habr:habr:articles",
+                        "feed_item_external_id": "item-no-cap",
+                        "storage_key": storage_key,
+                        "mime_type": "image/png",
+                        "size_bytes": 24,
+                        "position": 0,
+                        "is_primary": True,
+                        "sha256": "9" * 64,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    factory = _create_sqlite_session_factory()
+    with factory() as db:
+        user = User(email="demo@upivo.ru", password_hash="hashed")
+        db.add(user)
+        db.flush()
+        stats = import_demo_snapshot(
+            db,
+            user=user,
+            snapshot_path=snapshot_path,
+            media_dir=media_dir,
+            storage_dir=storage_dir,
+        )
+        db.commit()
+        assert stats.images_added == 1
+        img = db.scalar(select(FeedItemImage).where(FeedItemImage.storage_key == storage_key))
+        assert img is not None
+        assert img.caption is None

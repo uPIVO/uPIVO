@@ -19,6 +19,7 @@ export interface SourceBadgeProps {
   clusterPrefix?: string;
   sourceName?: string;
   sourceType?: SourceType;
+  author?: string | null;
 }
 
 const badgeBaseClass =
@@ -30,6 +31,7 @@ export function SourceBadge({
   clusterPrefix = 'Кластер',
   sourceName,
   sourceType,
+  author,
 }: SourceBadgeProps) {
   if (isCluster) {
     return (
@@ -48,8 +50,22 @@ export function SourceBadge({
     );
   }
 
-  const fallbackLabel = sourceType ? SOURCE_TYPE_LABELS[sourceType] : 'Источник';
-  const text = sourceName?.trim() || fallbackLabel;
+  const typeLabel = sourceType ? SOURCE_TYPE_LABELS[sourceType] : undefined;
+  const trimmedName = sourceName?.trim();
+  const trimmedAuthor = author?.trim();
+
+  let text: string;
+  if (typeLabel) {
+    if (trimmedName && trimmedName.toLowerCase() !== typeLabel.toLowerCase()) {
+      text = `${typeLabel} · ${trimmedName}`;
+    } else if (trimmedAuthor) {
+      text = `${typeLabel} · ${trimmedAuthor}`;
+    } else {
+      text = typeLabel;
+    }
+  } else {
+    text = trimmedName || trimmedAuthor || 'Источник';
+  }
 
   return (
     <Badge variant="secondary" className={badgeBaseClass}>

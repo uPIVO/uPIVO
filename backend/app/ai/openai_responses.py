@@ -26,6 +26,7 @@ from app.ai.dto import (
     SummaryResult,
     SummaryUsage,
 )
+from app.ai.summary_parser import SummaryParseError, parse_summary_output
 from app.core.config import Settings
 
 
@@ -258,12 +259,18 @@ class OpenAISummaryAdapter(_OpenAIResponsesAdapter):
             )
         except (TypeError, ValueError):
             raise LLMError("Не удалось сериализовать данные единицы контента.") from None
-        summary, tokens = await self._response(
+        raw_summary, tokens = await self._response(
             self.policy.summary.system_prompt,
             self.policy.summary.user_prompt_prefix + serialized,
         )
+        try:
+            parsed = parse_summary_output(raw_summary)
+        except SummaryParseError as exc:
+            raise LLMError(f"OpenAI вернул некорректный формат выжимки: {exc}") from None
         return SummaryResult(
-            summary=summary,
+            summary=parsed.feed_lead,
+            title=parsed.title,
+            deep_summary=parsed.deep_breakdown,
             fingerprint=self.fingerprint_for(unit),
             provider=self.provider,
             preset=self.model,
