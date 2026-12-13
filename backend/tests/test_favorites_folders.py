@@ -22,7 +22,7 @@ from tests.auth_helpers import auth_headers
 _PG_URL = os.environ.get("ITD17_TEST_DATABASE_URL")
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 _REV_0016 = "0016_parser_images_and_comments"
-_REV_0017 = "0017_cards_caption_and_favorite_folder"
+_REV_0017 = "0017_cards_caption_folder"
 
 
 @pytest.fixture
