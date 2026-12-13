@@ -48,8 +48,18 @@ export function SourceBadge({
     );
   }
 
-  const fallbackLabel = sourceType ? SOURCE_TYPE_LABELS[sourceType] : 'Источник';
-  const text = sourceName?.trim() || fallbackLabel;
+  const typeLabel = sourceType ? SOURCE_TYPE_LABELS[sourceType] : undefined;
+  const trimmedName = sourceName?.trim();
+
+  let text: string;
+  if (typeLabel && trimmedName) {
+    text =
+      trimmedName.toLowerCase() === typeLabel.toLowerCase()
+        ? typeLabel
+        : `${typeLabel} · ${trimmedName}`;
+  } else {
+    text = trimmedName || typeLabel || 'Источник';
+  }
 
   return (
     <Badge variant="secondary" className={badgeBaseClass}>

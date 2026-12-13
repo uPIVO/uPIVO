@@ -41,7 +41,7 @@ const clusterCard: FeedItemListItem = {
 };
 
 describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
-  it('renders strong/code markdown, read hint, no bullets, no img even with preview_image, and no neuroslop', () => {
+  it('renders strong/code markdown, no read hint, no bullets, no img even with preview_image, and no neuroslop', () => {
     const { container } = render(
       <FeedCard
         item={singleCardWithPreview}
@@ -52,7 +52,7 @@ describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
       />,
     );
 
-    expect(screen.getByText('Habr / Python')).toBeInTheDocument();
+    expect(screen.getByText('Habr · Habr / Python')).toBeInTheDocument();
     expect(
       screen.getByRole('heading', {
         name: 'Релиз FastAPI 0.115: сериализация ответов ускорилась',
@@ -74,8 +74,8 @@ describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
     // No <img> in FeedCard even when preview_image is provided
     expect(container.querySelector('img')).toBeNull();
 
-    // Footer read hint
-    expect(screen.getByText('Читать разбор →')).toBeInTheDocument();
+    // No footer read hint
+    expect(screen.queryByText('Читать разбор →')).not.toBeInTheDocument();
 
     // Anti-neuroslop & no decorative emojis
     const fullText = container.textContent ?? '';
@@ -128,7 +128,11 @@ describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
     expect(onToggleBookmark).toHaveBeenCalledTimes(1);
     expect(onOpen).not.toHaveBeenCalled();
 
-    await user.click(screen.getByText('Читать разбор →'));
+    await user.click(
+      screen.getByRole('heading', {
+        name: 'Релиз FastAPI 0.115: сериализация ответов ускорилась',
+      }),
+    );
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledWith(202);
   });

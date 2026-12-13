@@ -68,17 +68,7 @@ export function FeedCard({
 
         <div className="border-t border-border pt-3">
           <ReactionBar
-            leftSlot={
-              <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
-                <span>{formatRelativeTime(item.published_at)}</span>
-                <span className="text-muted-foreground/70" aria-hidden="true">
-                  ·
-                </span>
-                <span className="font-medium text-foreground">
-                  Читать разбор →
-                </span>
-              </span>
-            }
+            leftSlot={<span>{formatRelativeTime(item.published_at)}</span>}
             reaction={reaction}
             onReact={onReact}
           />
