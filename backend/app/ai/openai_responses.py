@@ -26,7 +26,7 @@ from app.ai.dto import (
     SummaryResult,
     SummaryUsage,
 )
-from app.ai.summary_parser import SummaryParseError, parse_dual_summary_output
+from app.ai.summary_parser import SummaryParseError, parse_summary_output
 from app.core.config import Settings
 
 
@@ -264,12 +264,13 @@ class OpenAISummaryAdapter(_OpenAIResponsesAdapter):
             self.policy.summary.user_prompt_prefix + serialized,
         )
         try:
-            lead, deep_summary = parse_dual_summary_output(raw_summary)
+            parsed = parse_summary_output(raw_summary)
         except SummaryParseError as exc:
             raise LLMError(f"OpenAI вернул некорректный формат выжимки: {exc}") from None
         return SummaryResult(
-            summary=lead,
-            deep_summary=deep_summary,
+            summary=parsed.feed_lead,
+            title=parsed.title,
+            deep_summary=parsed.deep_breakdown,
             fingerprint=self.fingerprint_for(unit),
             provider=self.provider,
             preset=self.model,

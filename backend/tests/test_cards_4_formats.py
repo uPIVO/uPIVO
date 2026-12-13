@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.ai.analysis_metadata import (
+    extract_ai_title,
     extract_deep_summary,
     interests_input_fingerprint,
     summary_lineage_fingerprint,
@@ -36,7 +37,12 @@ from app.ai.openai_responses import OpenAISummaryAdapter
 from app.ai.openrouter import OpenRouterAdapter
 from app.ai.repository import ContentUnitAnalysisRepository, SaveDisposition
 from app.ai.service import SummarizationService
-from app.ai.summary_parser import SummaryParseError, parse_dual_summary_output
+from app.ai.summary_parser import (
+    ParsedSummary,
+    SummaryParseError,
+    parse_dual_summary_output,
+    parse_summary_output,
+)
 from app.core.config import Settings
 from app.db.introspect import clear_introspection_cache, has_column, has_table
 from app.db.session import get_db
@@ -1462,3 +1468,275 @@ def test_digest_display_title_respects_moscow_timezone_boundaries() -> None:
         _format_display_title(DigestType.TOPIC, "AI", datetime(2026, 12, 9, 15, 30))
         == "Дайджест: AI"
     )
+
+
+def test_parse_summary_output_with_and_without_title() -> None:
+    raw = json.dumps(
+        {
+            "title": "  FastAPI 0.115 ускорил\n  сериализацию   JSON  ",
+            "feed_lead": "В `FastAPI 0.115` ответы ускорились до **25%**.",
+            "deep_breakdown": "Под капотом переработан слой Pydantic v2.",
+        },
+        ensure_ascii=False,
+    )
+    parsed = parse_summary_output(raw)
+    assert parsed == ParsedSummary(
+        title="FastAPI 0.115 ускорил сериализацию JSON",
+        feed_lead="В `FastAPI 0.115` ответы ускорились до **25%**.",
+        deep_breakdown="Под капотом переработан слой Pydantic v2.",
+    )
+    assert parse_dual_summary_output(raw) == (parsed.feed_lead, parsed.deep_breakdown)
+
+    # Missing, blank, or non-string title must not break parsing
+    for extra in ({}, {"title": None}, {"title": "  \n\t "}, {"title": 42}):
+        payload = json.dumps(
+            {
+                **extra,
+                "feed_lead": "Лид без заголовка.",
+                "deep_breakdown": "Разбор.",
+            },
+            ensure_ascii=False,
+        )
+        res = parse_summary_output(payload)
+        assert res.title is None
+        assert res.feed_lead == "Лид без заголовка."
+        assert res.deep_breakdown == "Разбор."
+
+    # Plain text fallback sets title=None
+    plain = parse_summary_output("Обычный текст без JSON.")
+    assert plain == ParsedSummary(
+        title=None, feed_lead="Обычный текст без JSON.", deep_breakdown=None
+    )
+
+
+def test_adapters_populate_summary_result_title() -> None:
+    unit = _sample_unit()
+    payload = {
+        "title": "FastAPI 0.115 ускорил JSON-сериализацию на 25%",
+        "feed_lead": "Короткий лид.",
+        "deep_breakdown": "Подробный разбор.",
+    }
+
+    def openrouter_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": json.dumps(payload, ensure_ascii=False)},
+                    }
+                ]
+            },
+        )
+
+    def openai_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "status": "completed",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": json.dumps(payload, ensure_ascii=False),
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+    async def run_both():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(openrouter_handler)) as client:
+            or_res = await OpenRouterAdapter(_openrouter_settings(), client=client).summarize(unit)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(openai_handler)) as client:
+            oa_res = await OpenAISummaryAdapter(_openai_settings(), client=client).summarize(unit)
+        return or_res, oa_res
+
+    or_res, oa_res = _run(run_both())
+    assert or_res.title == payload["title"]
+    assert oa_res.title == payload["title"]
+
+
+def test_repository_autofills_blank_title_preserves_existing_and_keeps_lineage(db_session) -> None:
+    db_session.execute(
+        text(
+            "INSERT INTO sources (id, type, name, canonical_url) VALUES "
+            "(1, 'telegram', 'AI Newz', 'https://t.me/ai_newz'), "
+            "(2, 'habr', 'Habr', 'https://habr.com')"
+        )
+    )
+    db_session.execute(
+        text(
+            "INSERT INTO feed_items "
+            "(id, source_id, external_id, title, body_text, original_url, "
+            "published_at, processing_status) VALUES "
+            "(101, 1, 'tg-1', NULL, 'Вышла открытая модель с контекстом 1M токенов.', "
+            "'https://t.me/ai_newz/1', '2026-12-12 10:00:00', 'normalized'), "
+            "(102, 2, 'habr-1', 'Оригинальный заголовок Habr', 'Текст статьи с Хабра.', "
+            "'https://habr.com/ru/articles/102/', '2026-12-12 10:00:00', 'normalized')"
+        )
+    )
+    db_session.commit()
+
+    repo = ContentUnitAnalysisRepository()
+
+    # 1. Telegram post with title=None -> title auto-filled, input_fingerprint preserved
+    snap_tg = repo.load_snapshot(db_session, kind="feed_item", unit_id=101)
+    assert snap_tg is not None
+    tg_summary = SummaryResult(
+        title="Вышла открытая модель с контекстом 1M токенов",
+        summary="Лид про модель.",
+        deep_summary="Глубокий разбор модели.",
+        fingerprint=f"v1:{'a' * 64}",
+        provider="openrouter",
+        preset="@preset/test",
+    )
+    assert (
+        repo.save_summary(
+            db_session,
+            kind="feed_item",
+            unit_id=101,
+            expected_input_fingerprint=snap_tg.input_fingerprint,
+            result=tg_summary,
+        )
+        is SaveDisposition.CURRENT
+    )
+    db_session.commit()
+
+    saved_tg_title = db_session.execute(
+        text("SELECT title FROM feed_items WHERE id = 101")
+    ).scalar_one()
+    assert saved_tg_title == "Вышла открытая модель с контекстом 1M токенов"
+
+    # Reload snapshot: input_fingerprint must stay identical so importance & reuse stay valid
+    snap_tg_after = repo.load_snapshot(db_session, kind="feed_item", unit_id=101)
+    assert snap_tg_after is not None
+    assert snap_tg_after.input_fingerprint == snap_tg.input_fingerprint
+    assert snap_tg_after.summary_result == tg_summary
+
+    weights = ImportanceWeights.model_validate(IMPORTANCE_WEIGHTS.model_dump())
+    imp = ImportanceResult(
+        scale_score=2,
+        significance_score=2,
+        reaction_score=1,
+        total_score=weights.scale * 2 + weights.significance * 2 + weights.reaction * 1,
+        weights=weights,
+        aggregation_version=IMPORTANCE_AGGREGATION_VERSION,
+        fingerprint=f"v1:{'b' * 64}",
+        provider="openai",
+        model="gpt-5-mini",
+    )
+    assert (
+        repo.save_importance(
+            db_session,
+            kind="feed_item",
+            unit_id=101,
+            expected_input_fingerprint=snap_tg.input_fingerprint,
+            expected_summary_lineage_fingerprint=summary_lineage_fingerprint(tg_summary),
+            result=imp,
+        )
+        is SaveDisposition.CURRENT
+    )
+    db_session.commit()
+
+    # 2. Habr post with existing title -> MUST NOT overwrite existing title
+    snap_habr = repo.load_snapshot(db_session, kind="feed_item", unit_id=102)
+    assert snap_habr is not None
+    habr_summary = SummaryResult(
+        title="Сгенерированный AI-заголовок",
+        summary="Лид статьи с Хабра.",
+        deep_summary="Разбор статьи.",
+        fingerprint=f"v1:{'c' * 64}",
+        provider="openrouter",
+        preset="@preset/test",
+    )
+    assert (
+        repo.save_summary(
+            db_session,
+            kind="feed_item",
+            unit_id=102,
+            expected_input_fingerprint=snap_habr.input_fingerprint,
+            result=habr_summary,
+        )
+        is SaveDisposition.CURRENT
+    )
+    db_session.commit()
+
+    saved_habr_title = db_session.execute(
+        text("SELECT title FROM feed_items WHERE id = 102")
+    ).scalar_one()
+    assert saved_habr_title == "Оригинальный заголовок Habr"
+
+    # 3. summary_lineage_fingerprint includes title only when title is not None
+    no_title = tg_summary.model_copy(update={"title": None})
+    assert summary_lineage_fingerprint(tg_summary) != summary_lineage_fingerprint(no_title)
+
+
+def test_feed_service_falls_back_to_extract_ai_title_before_untitled(db_session) -> None:
+    db_session.execute(
+        text("INSERT INTO users (id, email, password_hash) VALUES (1, 'ai-title@test.com', 'h')")
+    )
+    db_session.execute(
+        text(
+            "INSERT INTO sources (id, type, name, canonical_url) VALUES "
+            "(1, 'telegram', 'AI Newz', 'https://t.me/ai_newz')"
+        )
+    )
+    db_session.execute(
+        text("INSERT INTO user_sources (id, user_id, source_id, enabled) VALUES (1, 1, 1, 1)")
+    )
+    meta_with_title = json.dumps(
+        {
+            "schema_version": 2,
+            "summary": {
+                "last_good": {
+                    "status": "current",
+                    "input_fingerprint": f"input-v1:{'a' * 64}",
+                    "result": {
+                        "title": "AI-заголовок из метаданных",
+                        "summary": "Короткий лид.",
+                        "deep_summary": "Разбор.",
+                        "fingerprint": f"v1:{'b' * 64}",
+                        "provider": "openrouter",
+                        "preset": "@preset/test",
+                    },
+                }
+            },
+        },
+        ensure_ascii=False,
+    )
+    db_session.execute(
+        text(
+            "INSERT INTO feed_items "
+            "(id, source_id, external_id, title, body_text, original_url, published_at, "
+            "summary, ai_metadata, processing_status) VALUES "
+            "(1, 1, 'tg-meta', NULL, 'Текст поста.', 'https://t.me/ai_newz/10', "
+            "'2026-12-12 10:00:00', 'Короткий лид.', :meta, 'processed'), "
+            "(2, 1, 'tg-none', NULL, 'Пост совсем без заголовка.', 'https://t.me/ai_newz/11', "
+            "'2026-12-12 09:00:00', 'Лид без заголовка.', NULL, 'processed')"
+        ),
+        {"meta": meta_with_title},
+    )
+    db_session.commit()
+
+    fake_row = type("_Row", (), {"ai_metadata": json.loads(meta_with_title)})()
+    assert extract_ai_title(fake_row) == "AI-заголовок из метаданных"
+
+    service = FeedService(db_session)
+    feed = service.get_user_feed(user_id=1)
+    by_id = {item.id: item for item in feed.items}
+    assert by_id[1].title == "AI-заголовок из метаданных"
+    assert by_id[2].title == "Без названия"
+
+    detail_1 = service.get_feed_item_detail(user_id=1, item_id=1)
+    assert detail_1 is not None
+    assert detail_1.title == "AI-заголовок из метаданных"
+
+    detail_2 = service.get_feed_item_detail(user_id=1, item_id=2)
+    assert detail_2 is not None
+    assert detail_2.title == "Без названия"

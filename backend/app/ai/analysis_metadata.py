@@ -23,6 +23,8 @@ class StoredSummaryResult(BaseModel):
     status: Literal["current", "stale"]
     input_fingerprint: str = Field(pattern=_INPUT_FINGERPRINT)
     result: SummaryResult
+    # Добавлено аддитивно: метаданные без поля читаются как False.
+    title_generated_by_ai: bool = False
 
 
 class StaleSummaryCandidate(BaseModel):
@@ -131,6 +133,9 @@ def summary_lineage_fingerprint(result: SummaryResult) -> str:
         "generation_fingerprint": result.fingerprint,
         "summary_text": result.summary,
     }
+    title = getattr(result, "title", None)
+    if title is not None:
+        payload["title"] = title
     deep_summary = getattr(result, "deep_summary", None)
     if deep_summary is not None:
         payload["deep_summary"] = deep_summary
@@ -144,8 +149,7 @@ def summary_lineage_fingerprint(result: SummaryResult) -> str:
     return f"summary-lineage-v1:{digest}"
 
 
-def extract_deep_summary(row: FeedItem | ContentCluster | None) -> str | None:
-    """Read `deep_summary` safely from `row.ai_metadata`."""
+def _extract_summary_result_field(row: FeedItem | ContentCluster | None, field: str) -> str | None:
     if row is None:
         return None
     metadata = getattr(row, "ai_metadata", None)
@@ -160,10 +164,20 @@ def extract_deep_summary(row: FeedItem | ContentCluster | None) -> str | None:
     result = last_good.get("result")
     if not isinstance(result, dict):
         return None
-    deep = result.get("deep_summary")
-    if isinstance(deep, str) and deep.strip():
-        return deep.strip()
+    value = result.get(field)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
     return None
+
+
+def extract_deep_summary(row: FeedItem | ContentCluster | None) -> str | None:
+    """Read `deep_summary` safely from `row.ai_metadata`."""
+    return _extract_summary_result_field(row, "deep_summary")
+
+
+def extract_ai_title(row: FeedItem | ContentCluster | None) -> str | None:
+    """Read AI-generated `title` safely from `row.ai_metadata`."""
+    return _extract_summary_result_field(row, "title")
 
 
 def content_input_fingerprint(unit: ContentUnitInput) -> str:

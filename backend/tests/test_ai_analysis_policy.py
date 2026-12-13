@@ -50,7 +50,7 @@ def _policy_toml(*, criteria_counts: tuple[int, int, int] = (5, 5, 3)) -> str:
 def test_default_policy_has_required_sections_and_ordered_scales() -> None:
     policy = load_analysis_policy()
 
-    assert policy.summary.prompt_version == "content-summary-v3"
+    assert policy.summary.prompt_version == "content-summary-v4"
     assert policy.summary.system_prompt.strip()
     assert policy.summary.user_prompt_prefix.strip()
     assert policy.relevance.prompt_version == "content-relevance-noul-v1"

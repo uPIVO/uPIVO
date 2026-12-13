@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from sqlalchemy import String, case, cast, or_, select
 from sqlalchemy.orm import Session, defer
 
-from app.ai.analysis_metadata import extract_deep_summary
+from app.ai.analysis_metadata import extract_ai_title, extract_deep_summary
 from app.db.introspect import has_column, has_table
 from app.models.community_opinion import CommunityOpinionSummary
 from app.models.content_cluster import ClusterItem, ContentCluster
@@ -287,7 +287,11 @@ class FeedService:
             if card["is_cluster"] and card["cluster_title"]:
                 title_text = card["cluster_title"].strip()
             else:
-                title_text = (primary_item.title or "Без названия").strip()
+                title_text = (
+                    (primary_item.title or "").strip()
+                    or extract_ai_title(primary_item)
+                    or "Без названия"
+                )
 
             # Summary
             if card["is_cluster"] and card["cluster_summary"]:
@@ -366,13 +370,19 @@ class FeedService:
         related_items: list[FeedItemListItem] = []
         is_cluster = False
         items_count = 1
-        title = feed_item.title or "Без названия"
+        title = (
+            (feed_item.title or "").strip()
+            or extract_ai_title(feed_item)
+            or "Без названия"
+        )
         summary = feed_item.summary
 
         if cluster_id is not None:
             is_cluster = True
-            if cluster and cluster.title:
-                title = cluster.title
+            if cluster:
+                cluster_title = (cluster.title or "").strip() or extract_ai_title(cluster)
+                if cluster_title:
+                    title = cluster_title
             if cluster and cluster.summary:
                 summary = cluster.summary
 
@@ -399,7 +409,11 @@ class FeedService:
                 related_items.append(
                     FeedItemListItem(
                         id=m_item.id,
-                        title=m_item.title or "Без названия",
+                        title=(
+                            (m_item.title or "").strip()
+                            or extract_ai_title(m_item)
+                            or "Без названия"
+                        ),
                         summary=m_summary,
                         published_at=m_item.published_at,
                         source=SourceBrief(
