@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.connectors.habr.client import HabrClient
 from app.core.config import get_settings
+from app.db.introspect import has_column
 from app.models import (
     ClusterItem,
     CommunityOpinionSummary,
@@ -314,13 +315,15 @@ def export_demo_snapshot(
     images_payload: list[dict[str, Any]] = []
     media_files_copied = 0
     if item_ids:
-        images = list(
-            db.scalars(
-                select(FeedItemImage)
-                .where(FeedItemImage.feed_item_id.in_(item_ids))
-                .order_by(FeedItemImage.feed_item_id, FeedItemImage.position)
-            ).all()
+        has_image_caption = has_column(db, "feed_item_images", "caption")
+        img_stmt = (
+            select(FeedItemImage)
+            .where(FeedItemImage.feed_item_id.in_(item_ids))
+            .order_by(FeedItemImage.feed_item_id, FeedItemImage.position)
         )
+        if not has_image_caption:
+            img_stmt = img_stmt.options(defer(FeedItemImage.caption))
+        images = list(db.scalars(img_stmt).all())
         storage = _resolve_storage(storage_dir) if media_dir is not None else None
         if media_dir is not None:
             media_dir.mkdir(parents=True, exist_ok=True)
@@ -339,6 +342,7 @@ def export_demo_snapshot(
                     "is_primary": bool(image.is_primary),
                     "source_url": image.source_url,
                     "sha256": image.sha256,
+                    "caption": image.caption if has_image_caption else None,
                 }
             )
             if media_dir is not None and storage is not None:
@@ -818,6 +822,8 @@ def _import_v2(
                 if already_has_primary:
                     is_primary = False
 
+            raw_caption = row.get("caption")
+            caption = raw_caption if isinstance(raw_caption, str) else None
             db.add(
                 FeedItemImage(
                     feed_item_id=item_id,
@@ -830,6 +836,7 @@ def _import_v2(
                     is_primary=is_primary,
                     source_url=row.get("source_url"),
                     sha256=sha256,
+                    caption=caption,
                 )
             )
             images_added += 1
