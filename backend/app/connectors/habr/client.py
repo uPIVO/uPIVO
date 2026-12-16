@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 class HabrClient:
     BASE_URL = "https://habr.com/kek/v2"
     RSS_URL = "https://habr.com/ru/rss/articles/"
+    SUPPORTED_IMAGE_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 
     def __init__(self, timeout: float = 15.0):
         self.headers = {
@@ -179,25 +180,80 @@ class HabrClient:
             return None
         best_url: str | None = None
         best_score = -1.0
-        for entry in srcset.split(","):
-            parts = entry.strip().split()
-            if not parts:
-                continue
-            normalized = cls._normalize_image_url(parts[0])
+        pos = 0
+        length = len(srcset)
+
+        while pos < length:
+            while pos < length and (srcset[pos].isspace() or srcset[pos] == ","):
+                pos += 1
+            if pos >= length:
+                break
+
+            url_start = pos
+            while pos < length and not srcset[pos].isspace():
+                pos += 1
+            raw_url = srcset[url_start:pos]
+
+            descriptor = ""
+            if raw_url.endswith(","):
+                raw_url = raw_url.rstrip(",")
+            else:
+                while pos < length and srcset[pos].isspace():
+                    pos += 1
+                desc_start = pos
+                in_parens = False
+                while pos < length:
+                    ch = srcset[pos]
+                    if ch == "," and not in_parens:
+                        break
+                    if ch == "(":
+                        in_parens = True
+                    elif ch == ")":
+                        in_parens = False
+                    pos += 1
+                descriptor = srcset[desc_start:pos].strip()
+                if pos < length and srcset[pos] == ",":
+                    pos += 1
+
+            normalized = cls._normalize_image_url(raw_url)
             if normalized is None:
                 continue
+
             score = 0.0
-            if len(parts) > 1:
-                descriptor = parts[1].lower()
-                if descriptor.endswith(("w", "x")):
-                    try:
-                        score = float(descriptor[:-1])
-                    except ValueError:
-                        score = 0.0
+            desc_token = descriptor.split()[0].lower() if descriptor else ""
+            if desc_token.endswith(("w", "x")):
+                try:
+                    score = float(desc_token[:-1])
+                except ValueError:
+                    score = 0.0
             if best_url is None or score > best_score:
                 best_url = normalized
                 best_score = score
         return best_url
+
+    @classmethod
+    def _extract_img_url(cls, img: Any) -> str | None:
+        return (
+            cls._normalize_image_url(img.get("data-src"))
+            or cls._normalize_image_url(img.get("src"))
+            or cls._pick_srcset_url(img.get("srcset") or img.get("data-srcset"))
+        )
+
+    @classmethod
+    def _extract_picture_url(cls, picture: Any) -> str | None:
+        for source in picture.find_all("source"):
+            raw_type = source.get("type")
+            if isinstance(raw_type, str) and raw_type.strip():
+                mime = raw_type.split(";", 1)[0].strip().lower()
+                if mime not in cls.SUPPORTED_IMAGE_MIME_TYPES:
+                    continue
+            candidate = cls._pick_srcset_url(source.get("srcset") or source.get("data-srcset"))
+            if candidate:
+                return candidate
+        img = picture.find("img")
+        if img is not None:
+            return cls._extract_img_url(img)
+        return None
 
     @classmethod
     def extract_image_urls(
@@ -232,18 +288,13 @@ class HabrClient:
             if not html_block or not isinstance(html_block, str):
                 continue
             soup = BeautifulSoup(html_block, "html.parser")
-            for tag in soup.find_all(["img", "source"]):
-                if tag.name == "source":
-                    if tag.find_parent("picture") is None:
-                        continue
-                    _add(cls._pick_srcset_url(tag.get("srcset") or tag.get("data-srcset")))
+            for tag in soup.find_all(["picture", "img"]):
+                if tag.name == "picture":
+                    _add(cls._extract_picture_url(tag))
                     continue
-                candidate = (
-                    cls._normalize_image_url(tag.get("data-src"))
-                    or cls._normalize_image_url(tag.get("src"))
-                    or cls._pick_srcset_url(tag.get("srcset") or tag.get("data-srcset"))
-                )
-                _add(candidate)
+                if tag.find_parent("picture") is not None:
+                    continue
+                _add(cls._extract_img_url(tag))
 
         return urls
 

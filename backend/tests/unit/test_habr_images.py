@@ -45,7 +45,43 @@ def test_extract_image_urls_sources_srcset_picture_and_normalization():
         "https://habrastorage.org/ref-inline.png",
         "https://habrastorage.org/b-800.webp",
         "https://habrastorage.org/2x.webp",
-        "https://habrastorage.org/pic-fallback.jpg",
+    ]
+
+
+def test_extract_image_urls_srcset_preserves_commas_in_urls():
+    raw_html = (
+        '<img srcset="'
+        "https://habr.com/cdn-cgi/image/width=400,quality=85/pic.jpg 400w, "
+        'https://habr.com/cdn-cgi/image/width=800,quality=85/pic.jpg 800w">'
+        '<img srcset="'
+        "https://cdn.example.com/w_400,q_auto/a.jpg 1x,"
+        'https://cdn.example.com/w_800,q_auto/b.jpg 2x">'
+        '<img srcset="https://cdn.example.com/w_600,f_auto/single.png">'
+    )
+
+    assert HabrClient.extract_image_urls(raw_html=raw_html) == [
+        "https://habr.com/cdn-cgi/image/width=800,quality=85/pic.jpg",
+        "https://cdn.example.com/w_800,q_auto/b.jpg",
+        "https://cdn.example.com/w_600,f_auto/single.png",
+    ]
+
+
+def test_extract_image_urls_picture_single_url_and_skips_unsupported_mime():
+    raw_html = """
+    <picture>
+      <source type="image/avif" srcset="https://habrastorage.org/hero.avif 2x">
+      <source type="image/webp" srcset="https://habrastorage.org/hero.webp 2x">
+      <img src="https://habrastorage.org/hero-fallback.jpg">
+    </picture>
+    <picture>
+      <source type="image/avif" srcset="https://habrastorage.org/only-avif.avif 1x">
+      <img src="https://habrastorage.org/fallback-2.jpg">
+    </picture>
+    """
+
+    assert HabrClient.extract_image_urls(raw_html=raw_html) == [
+        "https://habrastorage.org/hero.webp",
+        "https://habrastorage.org/fallback-2.jpg",
     ]
 
 
@@ -202,3 +238,108 @@ def test_habr_sync_and_media_collection_cover_only_and_body_images(monkeypatch):
     }
     assert item_cover_only.last_comments_synced_at is not None
     assert item_body_images.last_comments_synced_at is not None
+
+
+def test_habr_sync_falls_back_to_article_ref_when_full_html_fails():
+    class FailingHtmlClient:
+        clean_html = staticmethod(HabrClient.clean_html)
+        extract_image_urls = HabrClient.extract_image_urls
+
+        async def get_articles_page(self, page=1, sort="date"):
+            return {
+                "articleIds": ["301"],
+                "articleRefs": {
+                    "301": {
+                        "id": "301",
+                        "titleHtml": "Заголовок",
+                        "leadData": {
+                            "imageUrl": "//habrastorage.org/cover-301.png",
+                            "textHtml": (
+                                '<p>Текст из лида <img src="https://habrastorage.org/lead-301.jpg"></p>'
+                            ),
+                        },
+                        "author": {"alias": "alice"},
+                        "timePublished": "2026-10-07T12:00:00+00:00",
+                    }
+                },
+            }
+
+        async def get_full_article_html(self, article_id: str) -> str:
+            raise RuntimeError("network timeout")
+
+    stored_items: list[FeedItem] = []
+
+    class FakeDb:
+        def scalar(self, _statement):
+            return 10
+
+        def scalars(self, _statement):
+            return SimpleNamespace(all=lambda: [])
+
+        def add(self, item: FeedItem):
+            stored_items.append(item)
+
+        def commit(self):
+            pass
+
+    stats = asyncio.run(HabrService(FakeDb(), FailingHtmlClient()).sync_publications(pages=1))
+
+    assert stats.saved == 1
+    assert len(stored_items) == 1
+    assert stored_items[0].body_text == "Текст из лида"
+    assert stored_items[0].raw_payload["image_urls"] == [
+        "https://habrastorage.org/cover-301.png",
+        "https://habrastorage.org/lead-301.jpg",
+    ]
+
+
+def test_habr_sync_prefers_overridden_get_full_article_content_on_habr_client(monkeypatch):
+    called_content: list[str] = []
+
+    async def fake_page(self, page=1, sort="date"):
+        return {
+            "articleIds": ["401"],
+            "articleRefs": {
+                "401": {
+                    "id": "401",
+                    "titleHtml": "Совместимость",
+                    "leadData": {"imageUrl": "https://habrastorage.org/cover-401.png"},
+                    "author": {"alias": "bob"},
+                    "timePublished": "2026-10-07T13:00:00+00:00",
+                }
+            },
+        }
+
+    async def fake_content(self, article_id: str) -> str:
+        called_content.append(article_id)
+        return "Переопределённый текст"
+
+    class ForbiddenAsyncClient:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("get_full_article_html не должен ходить в сеть")
+
+    monkeypatch.setattr(HabrClient, "get_articles_page", fake_page)
+    monkeypatch.setattr(HabrClient, "get_full_article_content", fake_content)
+    monkeypatch.setattr("app.connectors.habr.client.httpx.AsyncClient", ForbiddenAsyncClient)
+
+    stored_items: list[FeedItem] = []
+
+    class FakeDb:
+        def scalar(self, _statement):
+            return 10
+
+        def scalars(self, _statement):
+            return SimpleNamespace(all=lambda: [])
+
+        def add(self, item: FeedItem):
+            stored_items.append(item)
+
+        def commit(self):
+            pass
+
+    stats = asyncio.run(HabrService(FakeDb(), HabrClient()).sync_publications(pages=1))
+
+    assert stats.saved == 1
+    assert called_content == ["401"]
+    assert stored_items[0].body_text == "Переопределённый текст"
+    assert stored_items[0].raw_payload["image_urls"] == ["https://habrastorage.org/cover-401.png"]
