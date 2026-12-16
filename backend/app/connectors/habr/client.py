@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -120,23 +121,19 @@ class HabrClient:
             "articleRefs": article_refs,
         }
 
-    async def get_full_article_content(self, article_id: str) -> str:
-        """
-        Загрузка полного текста статьи со страницы публикации.
-        """
-        # Сначала пробуем быстро через API
+    async def get_full_article_html(self, article_id: str) -> str:
+        """Загрузка сырого HTML полной статьи через API или со страницы публикации."""
         url = f"{self.BASE_URL}/articles/{article_id}"
         try:
             async with httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as client:
                 res = await client.get(url)
                 if res.status_code == 200:
                     text_html = res.json().get("textHtml")
-                    if text_html:
-                        return self.clean_html(text_html)
+                    if isinstance(text_html, str) and text_html:
+                        return text_html
         except Exception:
             logger.warning("Habr full article API failed for %s", article_id, exc_info=True)
 
-        # Если через API не отдало, загружаем веб-страницу статьи
         page_url = f"https://habr.com/ru/articles/{article_id}/"
         try:
             async with httpx.AsyncClient(
@@ -148,45 +145,105 @@ class HabrClient:
                         "#post-content-body, .article-formatted-body"
                     )
                     if article:
-                        return self.clean_html(str(article))
+                        return str(article)
         except Exception:
             logger.warning("Habr article page failed for %s", article_id, exc_info=True)
 
         return ""
 
+    async def get_full_article_content(self, article_id: str) -> str:
+        """Загрузка полного текста статьи со страницы публикации."""
+        raw_html = await self.get_full_article_html(article_id)
+        return self.clean_html(raw_html) if raw_html else ""
+
+    get_full_article_html._is_default_habr_html = True  # type: ignore[attr-defined]
+    get_full_article_content._is_default_habr_content = True  # type: ignore[attr-defined]
+
     @staticmethod
+    def _normalize_image_url(url: str | None) -> str | None:
+        if not url or not isinstance(url, str):
+            return None
+        cleaned = url.strip()
+        if not cleaned:
+            return None
+        if cleaned.startswith("//") and len(cleaned) > 2 and cleaned[2] != "/":
+            cleaned = f"https:{cleaned}"
+        parsed = urlsplit(cleaned)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return None
+        return cleaned
+
+    @classmethod
+    def _pick_srcset_url(cls, srcset: str | None) -> str | None:
+        if not srcset or not isinstance(srcset, str):
+            return None
+        best_url: str | None = None
+        best_score = -1.0
+        for entry in srcset.split(","):
+            parts = entry.strip().split()
+            if not parts:
+                continue
+            normalized = cls._normalize_image_url(parts[0])
+            if normalized is None:
+                continue
+            score = 0.0
+            if len(parts) > 1:
+                descriptor = parts[1].lower()
+                if descriptor.endswith(("w", "x")):
+                    try:
+                        score = float(descriptor[:-1])
+                    except ValueError:
+                        score = 0.0
+            if best_url is None or score > best_score:
+                best_url = normalized
+                best_score = score
+        return best_url
+
+    @classmethod
     def extract_image_urls(
+        cls,
         article_ref: dict[str, Any] | None = None,
         raw_html: str | None = None,
     ) -> list[str]:
-        """Извлекает URL изображений из leadData.imageUrl и <img src> до очистки HTML."""
+        """Извлекает URL изображений из сохранённого image_urls, leadData и HTML статьи."""
         urls: list[str] = []
         seen: set[str] = set()
 
         def _add(url: str | None) -> None:
-            if not url or not isinstance(url, str):
-                return
-            cleaned = url.strip()
-            if not cleaned.startswith(("http://", "https://")):
-                return
-            if cleaned not in seen:
-                seen.add(cleaned)
-                urls.append(cleaned)
+            normalized = cls._normalize_image_url(url)
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                urls.append(normalized)
 
+        html_candidates: list[Any] = []
         if isinstance(article_ref, dict):
+            saved_urls = article_ref.get("image_urls")
+            if isinstance(saved_urls, list):
+                for saved_url in saved_urls:
+                    _add(saved_url)
             lead = article_ref.get("leadData")
             if isinstance(lead, dict):
                 _add(lead.get("imageUrl"))
-            html_candidates = [article_ref.get("textHtml"), raw_html]
-        else:
-            html_candidates = [raw_html]
+                html_candidates.append(lead.get("textHtml"))
+            html_candidates.append(article_ref.get("textHtml"))
+        html_candidates.append(raw_html)
 
         for html_block in html_candidates:
             if not html_block or not isinstance(html_block, str):
                 continue
             soup = BeautifulSoup(html_block, "html.parser")
-            for img in soup.find_all("img"):
-                _add(img.get("data-src") or img.get("src"))
+            for tag in soup.find_all(["img", "source"]):
+                if tag.name == "source":
+                    if tag.find_parent("picture") is None:
+                        continue
+                    _add(cls._pick_srcset_url(tag.get("srcset") or tag.get("data-srcset")))
+                    continue
+                candidate = (
+                    cls._normalize_image_url(tag.get("data-src"))
+                    or cls._normalize_image_url(tag.get("src"))
+                    or cls._pick_srcset_url(tag.get("srcset") or tag.get("data-srcset"))
+                )
+                _add(candidate)
 
         return urls
 

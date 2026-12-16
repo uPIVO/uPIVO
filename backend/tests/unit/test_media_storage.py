@@ -8,7 +8,8 @@ from PIL import Image
 
 from app.api.media import router as media_router
 from app.connectors.base import RawImageCandidate
-from app.services.media import ingest_item_images
+from app.services import media as media_service
+from app.services.media import DEFAULT_DOWNLOAD_HEADERS, download_image_bytes, ingest_item_images
 from app.storage.base import (
     MediaStorageError,
     MediaValidationError,
@@ -122,3 +123,47 @@ def test_public_media_endpoint_serves_file_and_404s(tmp_path: Path, monkeypatch)
 
     assert client.get("/media/invalid-key.png").status_code == 404
     assert client.get("/media/" + "0" * 32 + ".jpg").status_code == 404
+
+
+def test_download_image_bytes_sends_browser_user_agent_header(monkeypatch):
+    png_bytes = _make_image_bytes("PNG")
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        headers = {"content-length": str(len(png_bytes))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size: int = 16384):
+            yield png_bytes
+
+    class FakeClient:
+        def __init__(self, *, headers=None, timeout=None, follow_redirects=False):
+            captured["headers"] = headers
+            captured["timeout"] = timeout
+            captured["follow_redirects"] = follow_redirects
+
+        def stream(self, method: str, url: str):
+            captured["request"] = (method, url)
+            return FakeResponse()
+
+        def close(self):
+            captured["closed"] = True
+
+    monkeypatch.setattr(media_service.httpx, "Client", FakeClient)
+
+    result = download_image_bytes("https://habrastorage.org/test.png", max_bytes=1024 * 1024)
+
+    assert result == png_bytes
+    assert captured["headers"] == DEFAULT_DOWNLOAD_HEADERS
+    assert "Mozilla/5.0" in captured["headers"]["User-Agent"]
+    assert captured["headers"]["Accept"] == "image/*,*/*;q=0.8"
+    assert captured["follow_redirects"] is True
+    assert captured["closed"] is True
