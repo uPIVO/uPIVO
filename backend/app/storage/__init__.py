@@ -14,7 +14,7 @@ from app.storage.local import LocalMediaStorage
 
 
 def get_media_storage() -> LocalMediaStorage:
-    return LocalMediaStorage(get_settings().media_storage_dir)
+    return LocalMediaStorage(get_settings().resolved_media_storage_dir)
 
 
 __all__ = [

@@ -22,6 +22,19 @@ class HabrService:
         self.db = db
         self.client = client or HabrClient()
 
+    def _resolve_full_article_fetcher(self):
+        get_html = getattr(self.client, "get_full_article_html", None)
+        if callable(get_html):
+            if isinstance(self.client, HabrClient):
+                html_overridden = not getattr(get_html, "_is_default_habr_html", False)
+                content_overridden = not getattr(
+                    self.client.get_full_article_content, "_is_default_habr_content", False
+                )
+                if content_overridden and not html_overridden:
+                    return self.client.get_full_article_content, False
+            return get_html, True
+        return self.client.get_full_article_content, False
+
     async def sync_publications(
         self, pages: int = 1, sort: str = "date", limit: int | None = None
     ) -> HabrSyncResponse:
@@ -86,29 +99,44 @@ class HabrService:
                     seen.add(article_id)
                     new_ids.append(article_id)
 
-            full_texts = await asyncio.gather(
-                *(self.client.get_full_article_content(article_id) for article_id in new_ids),
+            fetcher, returns_raw_html = self._resolve_full_article_fetcher()
+            extract_images = getattr(
+                self.client, "extract_image_urls", HabrClient.extract_image_urls
+            )
+            fetched_bodies = await asyncio.gather(
+                *(fetcher(article_id) for article_id in new_ids),
                 return_exceptions=True,
             )
-            for article_id, full_text in zip(new_ids, full_texts, strict=True):
+            for article_id, fetched_body in zip(new_ids, fetched_bodies, strict=True):
                 raw = data.get("articleRefs", {}).get(article_id)
                 if not isinstance(raw, dict):
                     logger.warning("Habr article %s is missing from articleRefs", article_id)
                     continue
                 try:
                     article = HabrArticlePayload.model_validate(raw)
-                    if isinstance(full_text, Exception):
+                    if isinstance(fetched_body, Exception):
                         logger.warning(
                             "Habr full text failed for article %s",
                             article_id,
-                            exc_info=full_text,
+                            exc_info=fetched_body,
                         )
-                    content = full_text if isinstance(full_text, str) and full_text else ""
+                    raw_html: str | None = None
+                    if returns_raw_html:
+                        if isinstance(fetched_body, str) and fetched_body:
+                            raw_html = fetched_body
+                            content = self.client.clean_html(raw_html)
+                        else:
+                            content = ""
+                    else:
+                        content = (
+                            fetched_body if isinstance(fetched_body, str) and fetched_body else ""
+                        )
                     if not content:
                         content = self.client.clean_html(
                             article.text_html or (article.lead_data or {}).get("textHtml", "")
                         )
 
+                    image_urls = extract_images(raw, raw_html=raw_html)
                     url = f"https://habr.com/ru/articles/{article_id}/"
                     title = self.client.clean_html(article.title_html)
                     author = article.author.alias if article.author else "Unknown"
@@ -131,6 +159,7 @@ class HabrService:
                                 "published_at": published.isoformat(),
                                 "hubs": [hub.title for hub in article.hubs],
                                 "tags": [tag.title_html for tag in article.tags],
+                                "image_urls": image_urls,
                             },
                         )
                     )

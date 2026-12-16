@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 class HabrClient:
     BASE_URL = "https://habr.com/kek/v2"
     RSS_URL = "https://habr.com/ru/rss/articles/"
+    SUPPORTED_IMAGE_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 
     def __init__(self, timeout: float = 15.0):
         self.headers = {
@@ -120,23 +122,19 @@ class HabrClient:
             "articleRefs": article_refs,
         }
 
-    async def get_full_article_content(self, article_id: str) -> str:
-        """
-        Загрузка полного текста статьи со страницы публикации.
-        """
-        # Сначала пробуем быстро через API
+    async def get_full_article_html(self, article_id: str) -> str:
+        """Загрузка сырого HTML полной статьи через API или со страницы публикации."""
         url = f"{self.BASE_URL}/articles/{article_id}"
         try:
             async with httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as client:
                 res = await client.get(url)
                 if res.status_code == 200:
                     text_html = res.json().get("textHtml")
-                    if text_html:
-                        return self.clean_html(text_html)
+                    if isinstance(text_html, str) and text_html:
+                        return text_html
         except Exception:
             logger.warning("Habr full article API failed for %s", article_id, exc_info=True)
 
-        # Если через API не отдало, загружаем веб-страницу статьи
         page_url = f"https://habr.com/ru/articles/{article_id}/"
         try:
             async with httpx.AsyncClient(
@@ -148,45 +146,155 @@ class HabrClient:
                         "#post-content-body, .article-formatted-body"
                     )
                     if article:
-                        return self.clean_html(str(article))
+                        return str(article)
         except Exception:
             logger.warning("Habr article page failed for %s", article_id, exc_info=True)
 
         return ""
 
+    async def get_full_article_content(self, article_id: str) -> str:
+        """Загрузка полного текста статьи со страницы публикации."""
+        raw_html = await self.get_full_article_html(article_id)
+        return self.clean_html(raw_html) if raw_html else ""
+
+    get_full_article_html._is_default_habr_html = True  # type: ignore[attr-defined]
+    get_full_article_content._is_default_habr_content = True  # type: ignore[attr-defined]
+
     @staticmethod
+    def _normalize_image_url(url: str | None) -> str | None:
+        if not url or not isinstance(url, str):
+            return None
+        cleaned = url.strip()
+        if not cleaned:
+            return None
+        if cleaned.startswith("//") and len(cleaned) > 2 and cleaned[2] != "/":
+            cleaned = f"https:{cleaned}"
+        parsed = urlsplit(cleaned)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return None
+        return cleaned
+
+    @classmethod
+    def _pick_srcset_url(cls, srcset: str | None) -> str | None:
+        if not srcset or not isinstance(srcset, str):
+            return None
+        best_url: str | None = None
+        best_score = -1.0
+        pos = 0
+        length = len(srcset)
+
+        while pos < length:
+            while pos < length and (srcset[pos].isspace() or srcset[pos] == ","):
+                pos += 1
+            if pos >= length:
+                break
+
+            url_start = pos
+            while pos < length and not srcset[pos].isspace():
+                pos += 1
+            raw_url = srcset[url_start:pos]
+
+            descriptor = ""
+            if raw_url.endswith(","):
+                raw_url = raw_url.rstrip(",")
+            else:
+                while pos < length and srcset[pos].isspace():
+                    pos += 1
+                desc_start = pos
+                in_parens = False
+                while pos < length:
+                    ch = srcset[pos]
+                    if ch == "," and not in_parens:
+                        break
+                    if ch == "(":
+                        in_parens = True
+                    elif ch == ")":
+                        in_parens = False
+                    pos += 1
+                descriptor = srcset[desc_start:pos].strip()
+                if pos < length and srcset[pos] == ",":
+                    pos += 1
+
+            normalized = cls._normalize_image_url(raw_url)
+            if normalized is None:
+                continue
+
+            score = 0.0
+            desc_token = descriptor.split()[0].lower() if descriptor else ""
+            if desc_token.endswith(("w", "x")):
+                try:
+                    score = float(desc_token[:-1])
+                except ValueError:
+                    score = 0.0
+            if best_url is None or score > best_score:
+                best_url = normalized
+                best_score = score
+        return best_url
+
+    @classmethod
+    def _extract_img_url(cls, img: Any) -> str | None:
+        return (
+            cls._normalize_image_url(img.get("data-src"))
+            or cls._normalize_image_url(img.get("src"))
+            or cls._pick_srcset_url(img.get("srcset") or img.get("data-srcset"))
+        )
+
+    @classmethod
+    def _extract_picture_url(cls, picture: Any) -> str | None:
+        for source in picture.find_all("source"):
+            raw_type = source.get("type")
+            if isinstance(raw_type, str) and raw_type.strip():
+                mime = raw_type.split(";", 1)[0].strip().lower()
+                if mime not in cls.SUPPORTED_IMAGE_MIME_TYPES:
+                    continue
+            candidate = cls._pick_srcset_url(source.get("srcset") or source.get("data-srcset"))
+            if candidate:
+                return candidate
+        img = picture.find("img")
+        if img is not None:
+            return cls._extract_img_url(img)
+        return None
+
+    @classmethod
     def extract_image_urls(
+        cls,
         article_ref: dict[str, Any] | None = None,
         raw_html: str | None = None,
     ) -> list[str]:
-        """Извлекает URL изображений из leadData.imageUrl и <img src> до очистки HTML."""
+        """Извлекает URL изображений из сохранённого image_urls, leadData и HTML статьи."""
         urls: list[str] = []
         seen: set[str] = set()
 
         def _add(url: str | None) -> None:
-            if not url or not isinstance(url, str):
-                return
-            cleaned = url.strip()
-            if not cleaned.startswith(("http://", "https://")):
-                return
-            if cleaned not in seen:
-                seen.add(cleaned)
-                urls.append(cleaned)
+            normalized = cls._normalize_image_url(url)
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                urls.append(normalized)
 
+        html_candidates: list[Any] = []
         if isinstance(article_ref, dict):
+            saved_urls = article_ref.get("image_urls")
+            if isinstance(saved_urls, list):
+                for saved_url in saved_urls:
+                    _add(saved_url)
             lead = article_ref.get("leadData")
             if isinstance(lead, dict):
                 _add(lead.get("imageUrl"))
-            html_candidates = [article_ref.get("textHtml"), raw_html]
-        else:
-            html_candidates = [raw_html]
+                html_candidates.append(lead.get("textHtml"))
+            html_candidates.append(article_ref.get("textHtml"))
+        html_candidates.append(raw_html)
 
         for html_block in html_candidates:
             if not html_block or not isinstance(html_block, str):
                 continue
             soup = BeautifulSoup(html_block, "html.parser")
-            for img in soup.find_all("img"):
-                _add(img.get("data-src") or img.get("src"))
+            for tag in soup.find_all(["picture", "img"]):
+                if tag.name == "picture":
+                    _add(cls._extract_picture_url(tag))
+                    continue
+                if tag.find_parent("picture") is not None:
+                    continue
+                _add(cls._extract_img_url(tag))
 
         return urls
 

@@ -98,7 +98,7 @@ def _is_valid_storage_key(storage_key: Any) -> bool:
 
 
 def _resolve_storage(storage_dir: str | Path | None) -> LocalMediaStorage:
-    root = storage_dir if storage_dir is not None else get_settings().media_storage_dir
+    root = storage_dir if storage_dir is not None else get_settings().resolved_media_storage_dir
     return LocalMediaStorage(root)
 
 

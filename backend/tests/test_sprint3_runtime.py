@@ -156,8 +156,12 @@ def test_scheduled_pipeline_to_ranked_feed_and_frozen_digest(monkeypatch, tmp_pa
             details.append(article_id)
             return titles[int(article_id) - 1]
 
+        async def comments(self, article_id):
+            return []
+
         monkeypatch.setattr(HabrClient, "get_articles_page", page)
         monkeypatch.setattr(HabrClient, "get_full_article_content", detail)
+        monkeypatch.setattr(HabrClient, "get_article_comments", comments)
 
         def finished(sender=None, retval=None, **kwargs):
             if sender.name == "pipeline.run_scheduled":

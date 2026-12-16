@@ -22,6 +22,14 @@ from app.storage import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_DOWNLOAD_TIMEOUT = 15.0
+DEFAULT_DOWNLOAD_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "image/*,*/*;q=0.8",
+}
 
 
 def build_media_public_url(storage_key: str) -> str:
@@ -38,7 +46,11 @@ def download_image_bytes(
 ) -> bytes:
     """Потоково скачивает изображение с проверкой magic-байтов и лимита размера."""
     own_client = client is None
-    http = client or httpx.Client(timeout=timeout, follow_redirects=True)
+    http = client or httpx.Client(
+        headers=DEFAULT_DOWNLOAD_HEADERS,
+        timeout=timeout,
+        follow_redirects=True,
+    )
     try:
         with http.stream("GET", url) as resp:
             resp.raise_for_status()
