@@ -10,9 +10,15 @@ from PIL import Image
 from app.api.media import router as media_router
 from app.connectors.base import RawImageCandidate
 from app.core import config as app_config
-from app.core.config import DEFAULT_LOCAL_MEDIA_DIR, DOCKER_MEDIA_STORAGE_DIR, Settings
+from app.core.config import (
+    DEFAULT_LOCAL_MEDIA_DIR,
+    DOCKER_MEDIA_STORAGE_DIR,
+    Settings,
+    _is_dir_writable,
+)
 from app.services import media as media_service
 from app.services.media import DEFAULT_DOWNLOAD_HEADERS, download_image_bytes, ingest_item_images
+from app.storage import get_media_storage
 from app.storage.base import (
     MediaStorageError,
     MediaValidationError,
@@ -176,7 +182,7 @@ def test_resolved_media_storage_dir_defaults_to_backend_local_dir(monkeypatch):
     monkeypatch.delenv("MEDIA_STORAGE_DIR", raising=False)
     monkeypatch.delenv("APP_ENV", raising=False)
 
-    settings = Settings(_env_file=None, media_storage_dir="", app_env="development")
+    settings = Settings(_env_file=None)
 
     assert settings.resolved_media_storage_dir == str(DEFAULT_LOCAL_MEDIA_DIR)
     assert Path(settings.resolved_media_storage_dir).name == ".media"
@@ -210,6 +216,65 @@ def test_resolved_media_storage_dir_falls_back_in_development_when_docker_path_u
     assert DOCKER_MEDIA_STORAGE_DIR in caplog.records[0].message
 
 
+@pytest.mark.parametrize(
+    "docker_path",
+    [f"{DOCKER_MEDIA_STORAGE_DIR}/", f"{DOCKER_MEDIA_STORAGE_DIR}///"],
+)
+def test_resolved_media_storage_dir_falls_back_for_docker_path_with_trailing_slash(
+    monkeypatch, caplog, docker_path: str
+):
+    monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: False)
+    settings = Settings(
+        _env_file=None,
+        media_storage_dir=docker_path,
+        app_env="development",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=app_config.__name__):
+        first = settings.resolved_media_storage_dir
+        second = settings.resolved_media_storage_dir
+
+    assert first == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert second == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert len(caplog.records) == 1
+
+
+def test_resolved_media_storage_dir_keeps_docker_path_in_development_when_writable(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(app_config.os, "name", "posix")
+    monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: True)
+    settings = Settings(
+        _env_file=None,
+        media_storage_dir=DOCKER_MEDIA_STORAGE_DIR,
+        app_env="development",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=app_config.__name__):
+        resolved = settings.resolved_media_storage_dir
+
+    assert resolved == DOCKER_MEDIA_STORAGE_DIR
+    assert caplog.records == []
+
+
+def test_resolved_media_storage_dir_falls_back_on_windows_for_docker_path(monkeypatch, caplog):
+    monkeypatch.setattr(app_config.os, "name", "nt")
+    monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: True)
+    settings = Settings(
+        _env_file=None,
+        media_storage_dir=f"{DOCKER_MEDIA_STORAGE_DIR}/",
+        app_env="development",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=app_config.__name__):
+        first = settings.resolved_media_storage_dir
+        second = settings.resolved_media_storage_dir
+
+    assert first == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert second == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert len(caplog.records) == 1
+
+
 def test_resolved_media_storage_dir_keeps_docker_path_in_production_when_unwritable(
     monkeypatch, caplog
 ):
@@ -225,3 +290,43 @@ def test_resolved_media_storage_dir_keeps_docker_path_in_production_when_unwrita
 
     assert resolved == DOCKER_MEDIA_STORAGE_DIR
     assert caplog.records == []
+
+
+def test_is_dir_writable_checks_existing_nested_unwritable_and_file(tmp_path: Path):
+    writable_dir = tmp_path / "writable"
+    writable_dir.mkdir()
+    assert _is_dir_writable(writable_dir) is True
+    assert _is_dir_writable(writable_dir / "nested" / "media") is True
+
+    regular_file = tmp_path / "not_a_dir"
+    regular_file.write_bytes(b"data")
+    assert _is_dir_writable(regular_file) is False
+    assert _is_dir_writable(regular_file / "child") is False
+
+    readonly_dir = tmp_path / "readonly"
+    readonly_dir.mkdir()
+    no_exec_dir = tmp_path / "no_exec"
+    no_exec_dir.mkdir()
+    try:
+        readonly_dir.chmod(0o500)
+        no_exec_dir.chmod(0o600)
+        assert _is_dir_writable(readonly_dir / "nested") is False
+        assert _is_dir_writable(no_exec_dir) is False
+        assert _is_dir_writable(no_exec_dir / "nested") is False
+    finally:
+        readonly_dir.chmod(0o700)
+        no_exec_dir.chmod(0o700)
+
+
+def test_get_media_storage_uses_resolved_media_storage_dir(monkeypatch):
+    monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: False)
+    settings = Settings(
+        _env_file=None,
+        media_storage_dir=DOCKER_MEDIA_STORAGE_DIR,
+        app_env="development",
+    )
+    monkeypatch.setattr("app.storage.get_settings", lambda: settings)
+
+    storage = get_media_storage()
+
+    assert storage.root_dir == DEFAULT_LOCAL_MEDIA_DIR.resolve()

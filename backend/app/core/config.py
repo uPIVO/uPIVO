@@ -16,14 +16,20 @@ DEV_DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
 def _is_dir_writable(path: Path) -> bool:
-    """Проверяет без создания файлов, доступен ли каталог или ближайший родитель на запись."""
+    """Проверяет без создания файлов доступность каталога или ближайшего родителя (W_OK | X_OK)."""
     candidate = path
-    while not candidate.exists():
+    while True:
+        try:
+            exists = candidate.exists()
+        except OSError:
+            return False
+        if exists:
+            break
         parent = candidate.parent
         if parent == candidate:
             return False
         candidate = parent
-    return candidate.is_dir() and os.access(candidate, os.W_OK)
+    return candidate.is_dir() and os.access(candidate, os.W_OK | os.X_OK)
 
 
 class Settings(BaseSettings):
@@ -116,7 +122,7 @@ class Settings(BaseSettings):
         if not configured:
             return str(DEFAULT_LOCAL_MEDIA_DIR)
         if (
-            configured == DOCKER_MEDIA_STORAGE_DIR
+            configured.rstrip("/") == DOCKER_MEDIA_STORAGE_DIR
             and self.app_env.strip().lower() == "development"
             and (os.name == "nt" or not _is_dir_writable(Path(configured)))
         ):
