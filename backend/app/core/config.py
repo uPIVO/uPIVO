@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -10,9 +11,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 logger = logging.getLogger(__name__)
 
 ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
-DEFAULT_LOCAL_MEDIA_DIR = Path(__file__).resolve().parents[2] / ".media"
 DOCKER_MEDIA_STORAGE_DIR = "/var/lib/upivo/media"
 DEV_DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
+def default_local_media_dir() -> Path:
+    """Возвращает стандартный cache-каталог ОС для локального хранилища медиа."""
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
+        return base / "upivo" / "Cache" / "media"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "upivo" / "media"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg_cache) if xdg_cache and os.path.isabs(xdg_cache) else Path.home() / ".cache"
+    return base / "upivo" / "media"
 
 
 def _is_dir_writable(path: Path) -> bool:
@@ -120,21 +133,22 @@ class Settings(BaseSettings):
         """Возвращает каталог медиа с кроссплатформенным локальным путём по умолчанию."""
         configured = self.media_storage_dir.strip()
         if not configured:
-            return str(DEFAULT_LOCAL_MEDIA_DIR)
+            return str(default_local_media_dir())
         if (
             configured.rstrip("/") == DOCKER_MEDIA_STORAGE_DIR
             and self.app_env.strip().lower() == "development"
             and (os.name == "nt" or not _is_dir_writable(Path(configured)))
         ):
+            local_dir = default_local_media_dir()
             if not self._media_dir_fallback_warned:
                 self._media_dir_fallback_warned = True
                 logger.warning(
                     "Каталог MEDIA_STORAGE_DIR=%s недоступен для записи в development; "
                     "используется локальный путь %s",
                     configured,
-                    DEFAULT_LOCAL_MEDIA_DIR,
+                    local_dir,
                 )
-            return str(DEFAULT_LOCAL_MEDIA_DIR)
+            return str(local_dir)
         return configured
 
 

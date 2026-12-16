@@ -1,5 +1,6 @@
 import io
 import logging
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -11,10 +12,10 @@ from app.api.media import router as media_router
 from app.connectors.base import RawImageCandidate
 from app.core import config as app_config
 from app.core.config import (
-    DEFAULT_LOCAL_MEDIA_DIR,
     DOCKER_MEDIA_STORAGE_DIR,
     Settings,
     _is_dir_writable,
+    default_local_media_dir,
 )
 from app.services import media as media_service
 from app.services.media import DEFAULT_DOWNLOAD_HEADERS, download_image_bytes, ingest_item_images
@@ -178,15 +179,55 @@ def test_download_image_bytes_sends_browser_user_agent_header(monkeypatch):
     assert captured["closed"] is True
 
 
-def test_resolved_media_storage_dir_defaults_to_backend_local_dir(monkeypatch):
+def test_default_local_media_dir_darwin(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(app_config.os, "name", "posix")
+    monkeypatch.setattr(app_config.sys, "platform", "darwin")
+    monkeypatch.setattr(app_config.Path, "home", lambda: tmp_path)
+
+    assert default_local_media_dir() == tmp_path / "Library" / "Caches" / "upivo" / "media"
+
+
+def test_default_local_media_dir_linux_xdg_variants(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(app_config.os, "name", "posix")
+    monkeypatch.setattr(app_config.sys, "platform", "linux")
+    monkeypatch.setattr(app_config.Path, "home", lambda: tmp_path)
+
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    assert default_local_media_dir() == tmp_path / ".cache" / "upivo" / "media"
+
+    xdg_dir = tmp_path / "custom-xdg"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_dir))
+    assert default_local_media_dir() == xdg_dir / "upivo" / "media"
+
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    assert default_local_media_dir() == tmp_path / ".cache" / "upivo" / "media"
+
+
+def test_default_local_media_dir_windows_localappdata_variants(monkeypatch, tmp_path: Path):
+    class _HostPath(type(tmp_path)):
+        @classmethod
+        def home(cls) -> Path:
+            return tmp_path
+
+    monkeypatch.setattr(app_config.os, "name", "nt")
+    monkeypatch.setattr(app_config.sys, "platform", "win32")
+    monkeypatch.setattr(app_config, "Path", _HostPath)
+
+    local_app_data = tmp_path / "LocalAppData"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+    assert default_local_media_dir() == local_app_data / "upivo" / "Cache" / "media"
+
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    assert default_local_media_dir() == tmp_path / "AppData" / "Local" / "upivo" / "Cache" / "media"
+
+
+def test_resolved_media_storage_dir_defaults_to_os_cache_dir(monkeypatch):
     monkeypatch.delenv("MEDIA_STORAGE_DIR", raising=False)
     monkeypatch.delenv("APP_ENV", raising=False)
 
     settings = Settings(_env_file=None)
 
-    assert settings.resolved_media_storage_dir == str(DEFAULT_LOCAL_MEDIA_DIR)
-    assert Path(settings.resolved_media_storage_dir).name == ".media"
-    assert Path(settings.resolved_media_storage_dir).parent.name == "backend"
+    assert settings.resolved_media_storage_dir == str(default_local_media_dir())
 
 
 def test_resolved_media_storage_dir_preserves_explicit_custom_path(tmp_path: Path):
@@ -210,8 +251,9 @@ def test_resolved_media_storage_dir_falls_back_in_development_when_docker_path_u
         first = settings.resolved_media_storage_dir
         second = settings.resolved_media_storage_dir
 
-    assert first == str(DEFAULT_LOCAL_MEDIA_DIR)
-    assert second == str(DEFAULT_LOCAL_MEDIA_DIR)
+    expected = str(default_local_media_dir())
+    assert first == expected
+    assert second == expected
     assert len(caplog.records) == 1
     assert DOCKER_MEDIA_STORAGE_DIR in caplog.records[0].message
 
@@ -234,8 +276,9 @@ def test_resolved_media_storage_dir_falls_back_for_docker_path_with_trailing_sla
         first = settings.resolved_media_storage_dir
         second = settings.resolved_media_storage_dir
 
-    assert first == str(DEFAULT_LOCAL_MEDIA_DIR)
-    assert second == str(DEFAULT_LOCAL_MEDIA_DIR)
+    expected = str(default_local_media_dir())
+    assert first == expected
+    assert second == expected
     assert len(caplog.records) == 1
 
 
@@ -257,8 +300,13 @@ def test_resolved_media_storage_dir_keeps_docker_path_in_development_when_writab
     assert caplog.records == []
 
 
-def test_resolved_media_storage_dir_falls_back_on_windows_for_docker_path(monkeypatch, caplog):
+def test_resolved_media_storage_dir_falls_back_on_windows_for_docker_path(
+    monkeypatch, caplog, tmp_path: Path
+):
     monkeypatch.setattr(app_config.os, "name", "nt")
+    monkeypatch.setattr(app_config.sys, "platform", "win32")
+    monkeypatch.setattr(app_config.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: True)
     settings = Settings(
         _env_file=None,
@@ -270,8 +318,9 @@ def test_resolved_media_storage_dir_falls_back_on_windows_for_docker_path(monkey
         first = settings.resolved_media_storage_dir
         second = settings.resolved_media_storage_dir
 
-    assert first == str(DEFAULT_LOCAL_MEDIA_DIR)
-    assert second == str(DEFAULT_LOCAL_MEDIA_DIR)
+    expected = str(tmp_path / "AppData" / "Local" / "upivo" / "Cache" / "media")
+    assert first == expected
+    assert second == expected
     assert len(caplog.records) == 1
 
 
@@ -303,19 +352,20 @@ def test_is_dir_writable_checks_existing_nested_unwritable_and_file(tmp_path: Pa
     assert _is_dir_writable(regular_file) is False
     assert _is_dir_writable(regular_file / "child") is False
 
-    readonly_dir = tmp_path / "readonly"
-    readonly_dir.mkdir()
-    no_exec_dir = tmp_path / "no_exec"
-    no_exec_dir.mkdir()
-    try:
-        readonly_dir.chmod(0o500)
-        no_exec_dir.chmod(0o600)
-        assert _is_dir_writable(readonly_dir / "nested") is False
-        assert _is_dir_writable(no_exec_dir) is False
-        assert _is_dir_writable(no_exec_dir / "nested") is False
-    finally:
-        readonly_dir.chmod(0o700)
-        no_exec_dir.chmod(0o700)
+    if os.name != "nt" and getattr(os, "geteuid", lambda: 1)() != 0:
+        readonly_dir = tmp_path / "readonly"
+        readonly_dir.mkdir()
+        no_exec_dir = tmp_path / "no_exec"
+        no_exec_dir.mkdir()
+        try:
+            readonly_dir.chmod(0o500)
+            no_exec_dir.chmod(0o600)
+            assert _is_dir_writable(readonly_dir / "nested") is False
+            assert _is_dir_writable(no_exec_dir) is False
+            assert _is_dir_writable(no_exec_dir / "nested") is False
+        finally:
+            readonly_dir.chmod(0o700)
+            no_exec_dir.chmod(0o700)
 
 
 def test_get_media_storage_uses_resolved_media_storage_dir(monkeypatch):
@@ -329,4 +379,4 @@ def test_get_media_storage_uses_resolved_media_storage_dir(monkeypatch):
 
     storage = get_media_storage()
 
-    assert storage.root_dir == DEFAULT_LOCAL_MEDIA_DIR.resolve()
+    assert storage.root_dir == default_local_media_dir().resolve()

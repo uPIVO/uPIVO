@@ -23,4 +23,3 @@ celerybeat-schedule*
 htmlcov/
 .test-artifacts/
 .local/
-backend/.media/
