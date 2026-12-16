@@ -1,12 +1,29 @@
+import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, PrivateAttr, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+logger = logging.getLogger(__name__)
+
 ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+DEFAULT_LOCAL_MEDIA_DIR = Path(__file__).resolve().parents[2] / ".media"
+DOCKER_MEDIA_STORAGE_DIR = "/var/lib/upivo/media"
 DEV_DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
+def _is_dir_writable(path: Path) -> bool:
+    """Проверяет без создания файлов, доступен ли каталог или ближайший родитель на запись."""
+    candidate = path
+    while not candidate.exists():
+        parent = candidate.parent
+        if parent == candidate:
+            return False
+        candidate = parent
+    return candidate.is_dir() and os.access(candidate, os.W_OK)
 
 
 class Settings(BaseSettings):
@@ -55,13 +72,14 @@ class Settings(BaseSettings):
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     cors_allow_origins: str = ""
     # Хранилище изображений и сбор комментариев (001-parser-images-comments).
-    media_storage_dir: str = "/var/lib/upivo/media"
+    media_storage_dir: str = ""
     media_public_base_url: str = "/media"
     media_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     media_max_images_per_item: int = Field(default=10, gt=0, le=50)
     community_opinion_min_comments: int = Field(default=3, ge=1)
     youtube_api_key: SecretStr = SecretStr("")
     digest_display_timezone: str = "Europe/Moscow"
+    _media_dir_fallback_warned: bool = PrivateAttr(default=False)
 
     @field_validator("auth_cookie_samesite", mode="before")
     @classmethod
@@ -90,6 +108,28 @@ class Settings(BaseSettings):
         if self.app_env.strip().lower() == "development":
             return list(DEV_DEFAULT_CORS_ORIGINS)
         return []
+
+    @property
+    def resolved_media_storage_dir(self) -> str:
+        """Возвращает каталог медиа с кроссплатформенным локальным путём по умолчанию."""
+        configured = self.media_storage_dir.strip()
+        if not configured:
+            return str(DEFAULT_LOCAL_MEDIA_DIR)
+        if (
+            configured == DOCKER_MEDIA_STORAGE_DIR
+            and self.app_env.strip().lower() == "development"
+            and (os.name == "nt" or not _is_dir_writable(Path(configured)))
+        ):
+            if not self._media_dir_fallback_warned:
+                self._media_dir_fallback_warned = True
+                logger.warning(
+                    "Каталог MEDIA_STORAGE_DIR=%s недоступен для записи в development; "
+                    "используется локальный путь %s",
+                    configured,
+                    DEFAULT_LOCAL_MEDIA_DIR,
+                )
+            return str(DEFAULT_LOCAL_MEDIA_DIR)
+        return configured
 
 
 @lru_cache

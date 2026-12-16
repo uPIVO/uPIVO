@@ -1,4 +1,5 @@
 import io
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -8,6 +9,8 @@ from PIL import Image
 
 from app.api.media import router as media_router
 from app.connectors.base import RawImageCandidate
+from app.core import config as app_config
+from app.core.config import DEFAULT_LOCAL_MEDIA_DIR, DOCKER_MEDIA_STORAGE_DIR, Settings
 from app.services import media as media_service
 from app.services.media import DEFAULT_DOWNLOAD_HEADERS, download_image_bytes, ingest_item_images
 from app.storage.base import (
@@ -167,3 +170,58 @@ def test_download_image_bytes_sends_browser_user_agent_header(monkeypatch):
     assert captured["headers"]["Accept"] == "image/*,*/*;q=0.8"
     assert captured["follow_redirects"] is True
     assert captured["closed"] is True
+
+
+def test_resolved_media_storage_dir_defaults_to_backend_local_dir(monkeypatch):
+    monkeypatch.delenv("MEDIA_STORAGE_DIR", raising=False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+
+    settings = Settings(_env_file=None, media_storage_dir="", app_env="development")
+
+    assert settings.resolved_media_storage_dir == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert Path(settings.resolved_media_storage_dir).name == ".media"
+    assert Path(settings.resolved_media_storage_dir).parent.name == "backend"
+
+
+def test_resolved_media_storage_dir_preserves_explicit_custom_path(tmp_path: Path):
+    custom_dir = tmp_path / "custom-media"
+    settings = Settings(_env_file=None, media_storage_dir=str(custom_dir), app_env="development")
+
+    assert settings.resolved_media_storage_dir == str(custom_dir)
+
+
+def test_resolved_media_storage_dir_falls_back_in_development_when_docker_path_unwritable(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: False)
+    settings = Settings(
+        _env_file=None,
+        media_storage_dir=DOCKER_MEDIA_STORAGE_DIR,
+        app_env="development",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=app_config.__name__):
+        first = settings.resolved_media_storage_dir
+        second = settings.resolved_media_storage_dir
+
+    assert first == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert second == str(DEFAULT_LOCAL_MEDIA_DIR)
+    assert len(caplog.records) == 1
+    assert DOCKER_MEDIA_STORAGE_DIR in caplog.records[0].message
+
+
+def test_resolved_media_storage_dir_keeps_docker_path_in_production_when_unwritable(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(app_config, "_is_dir_writable", lambda _path: False)
+    settings = Settings(
+        _env_file=None,
+        media_storage_dir=DOCKER_MEDIA_STORAGE_DIR,
+        app_env="production",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=app_config.__name__):
+        resolved = settings.resolved_media_storage_dir
+
+    assert resolved == DOCKER_MEDIA_STORAGE_DIR
+    assert caplog.records == []
