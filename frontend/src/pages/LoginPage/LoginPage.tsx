@@ -70,6 +70,10 @@ export function LoginPage() {
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
+        <p className="m-0 text-body text-text-secondary">
+          Войдите, чтобы продолжить чтение вашей ленты и дайджестов
+        </p>
+
         {sessionNotice && (
           <InfoBanner tone="warning" description={sessionNotice} />
         )}
@@ -123,6 +127,16 @@ export function LoginPage() {
               <InfoBanner tone="danger" description={bannerError} />
             )}
 
+            <p className="m-0 text-center text-body text-text-secondary">
+              Нет аккаунта?{' '}
+              <Link
+                to="/register"
+                className="font-semibold text-action-primary hover:text-action-primary-pressed hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+              >
+                Создать аккаунт
+              </Link>
+            </p>
+
             <Button
               type="submit"
               className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed disabled:opacity-60"
@@ -130,16 +144,6 @@ export function LoginPage() {
             >
               {isLoading ? 'Входим…' : 'Войти'}
             </Button>
-
-            <div className="flex justify-center">
-              <Button
-                variant="ghost"
-                asChild
-                className="h-11 min-h-11 rounded-button px-4 text-body-semibold text-action-primary hover:bg-action-primary-soft hover:text-action-primary-pressed"
-              >
-                <Link to="/register">Создать аккаунт</Link>
-              </Button>
-            </div>
           </div>
         </form>
       </main>

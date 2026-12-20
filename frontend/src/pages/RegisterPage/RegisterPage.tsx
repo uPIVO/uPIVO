@@ -129,11 +129,23 @@ export function RegisterPage() {
       <TopBar
         variant="back"
         title="Регистрация"
-        subtitle={isFromGuest ? undefined : 'Шаг 1 из 3'}
         onBack={() => navigate(isFromGuest ? '/profile' : '/')}
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
+        {!isFromGuest && (
+          <div className="flex flex-col gap-2">
+            <span className="text-caption-medium text-text-secondary">
+              Шаг 1 из 3
+            </span>
+            <div className="flex items-center gap-1.5" aria-hidden="true">
+              <span className="h-[3px] flex-1 rounded-full bg-action-primary" />
+              <span className="h-[3px] flex-1 rounded-full bg-surface-muted" />
+              <span className="h-[3px] flex-1 rounded-full bg-surface-muted" />
+            </div>
+          </div>
+        )}
+
         <form
           className="flex flex-1 flex-col gap-4"
           onSubmit={handleSubmit}
@@ -144,7 +156,7 @@ export function RegisterPage() {
               id="register-email"
               name="email"
               type="email"
-              label="Email"
+              label="Электронная почта"
               autoComplete="email"
               placeholder="name@example.com"
               value={email}
@@ -199,8 +211,8 @@ export function RegisterPage() {
             />
           </div>
 
-          <div className="flex flex-col gap-1.5 rounded-card border border-border-default bg-surface-card p-3">
-            <div>
+          <div className="flex flex-col gap-2.5">
+            <div className="rounded-card border border-border-default bg-surface-elevated p-3.5">
               <CheckboxRow
                 id="register-terms"
                 checked={acceptedTerms}
@@ -221,7 +233,7 @@ export function RegisterPage() {
                     <Link
                       to="/documents?tab=terms"
                       onClick={(event) => event.stopPropagation()}
-                      className="font-medium text-action-primary underline underline-offset-2 hover:text-action-primary-pressed"
+                      className="font-medium text-accent-secondary underline underline-offset-2 hover:opacity-80"
                     >
                       условия сервиса
                     </Link>
@@ -243,7 +255,7 @@ export function RegisterPage() {
               )}
             </div>
 
-            <div>
+            <div className="rounded-card border border-border-default bg-surface-elevated p-3.5">
               <CheckboxRow
                 id="register-privacy"
                 checked={acceptedPrivacy}
@@ -264,7 +276,7 @@ export function RegisterPage() {
                     <Link
                       to="/documents?tab=privacy"
                       onClick={(event) => event.stopPropagation()}
-                      className="font-medium text-action-primary underline underline-offset-2 hover:text-action-primary-pressed"
+                      className="font-medium text-accent-secondary underline underline-offset-2 hover:opacity-80"
                     >
                       персональных данных
                     </Link>

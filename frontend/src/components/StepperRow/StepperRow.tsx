@@ -50,7 +50,7 @@ export function StepperRow({
           disabled={!canDecrement}
           onClick={() => onChange(Math.max(min, value - step))}
           aria-label={`Уменьшить: ${label}`}
-          className="size-11 rounded-input border-border-default bg-surface-elevated text-text-primary shadow-none hover:bg-surface-subtle disabled:opacity-40"
+          className="size-11 rounded-input border border-border-default bg-surface-elevated text-text-primary shadow-none hover:bg-surface-subtle disabled:opacity-40"
         >
           <Minus className="size-4" strokeWidth={2} />
         </Button>
@@ -66,7 +66,7 @@ export function StepperRow({
           disabled={!canIncrement}
           onClick={() => onChange(Math.min(max, value + step))}
           aria-label={`Увеличить: ${label}`}
-          className="size-11 rounded-input border-border-default bg-surface-elevated text-text-primary shadow-none hover:bg-surface-subtle disabled:opacity-40"
+          className="size-11 rounded-input border border-border-default bg-surface-elevated text-text-primary shadow-none hover:bg-surface-subtle disabled:opacity-40"
         >
           <Plus className="size-4" strokeWidth={2} />
         </Button>

@@ -1,16 +1,12 @@
-import { Sparkles } from 'lucide-react';
+import { Sparkle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { BookmarkButton } from '@/components/BookmarkButton/BookmarkButton';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
-import { ReactionBar } from '@/components/ReactionBar/ReactionBar';
-import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 
 export function WelcomePage() {
   const navigate = useNavigate();
-  const noop = () => {};
 
   return (
     <MobileShell>
@@ -21,7 +17,7 @@ export function WelcomePage() {
               className="inline-flex size-9 items-center justify-center rounded-[10px] bg-action-primary text-text-on-action"
               aria-hidden="true"
             >
-              <Sparkles className="size-[18px]" strokeWidth={1.8} />
+              <Sparkle className="size-[18px]" strokeWidth={1.8} />
             </span>
             <span>UPIVO</span>
           </div>
@@ -36,41 +32,39 @@ export function WelcomePage() {
             собирается в{'\u00A0'}вечерний дайджест.
           </p>
 
-          <Card
-            className="gap-3 rounded-card border-border-default bg-surface-card px-4 pt-4 pb-3 shadow-card"
-            aria-label="Пример карточки ленты"
-          >
-            <div className="flex min-h-11 items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <SourceBadge isCluster itemsCount={4} />
+          <div className="flex flex-col gap-2">
+            <span className="text-caption-medium text-text-secondary">
+              Пример карточки в вашей ленте
+            </span>
+            <Card
+              className="gap-2.5 rounded-card border border-border-default bg-surface-card p-4 shadow-none"
+              aria-label="Пример карточки ленты"
+            >
+              <div className="flex flex-nowrap items-center gap-2">
                 <Badge
                   variant="secondary"
-                  className="h-6 rounded-sm border border-border-default bg-surface-elevated px-2 py-0.5 text-caption-medium text-text-secondary"
+                  className="h-6 shrink-0 whitespace-nowrap rounded-full border border-accent-secondary-border bg-accent-secondary-soft px-2.5 py-0.5 text-caption-medium text-accent-secondary"
+                >
+                  4 источника
+                </Badge>
+                <Badge
+                  variant="secondary"
+                  className="h-6 shrink-0 whitespace-nowrap rounded-full border border-border-default bg-surface-elevated px-2.5 py-0.5 text-caption-medium text-text-secondary"
                 >
                   Базы данных
                 </Badge>
               </div>
-              <BookmarkButton active={false} onToggle={noop} />
-            </div>
 
-            <p className="m-0 text-h3 text-text-primary">
-              PostgreSQL 18: асинхронный ввод-вывод и{'\u00A0'}новые индексы
-            </p>
+              <p className="m-0 text-h3 text-text-primary">
+                PostgreSQL 18: асинхронный ввод-вывод и{'\u00A0'}новые индексы
+              </p>
 
-            <p className="m-0 text-body text-text-secondary">
-              Собрали ключевые изменения из{'\u00A0'}Habr, Telegram и{'\u00A0'}Reddit:
-              замеры на{'\u00A0'}SSD, совместимость и{'\u00A0'}детали обновления.
-            </p>
-
-            <div className="border-t border-border-default pt-2.5">
-              <ReactionBar
-                leftSlot={
-                  <span className="text-caption text-text-muted">Сегодня</span>
-                }
-                onReact={noop}
-              />
-            </div>
-          </Card>
+              <p className="m-0 text-body text-text-secondary">
+                Собрали ключевые изменения из{'\u00A0'}Habr, Telegram и{'\u00A0'}Reddit:
+                замеры на{'\u00A0'}SSD, совместимость и{'\u00A0'}детали обновления.
+              </p>
+            </Card>
+          </div>
         </section>
 
         <div className="mt-auto flex flex-col gap-2.5 pb-1">

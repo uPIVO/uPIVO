@@ -4,8 +4,8 @@ import {
   KeyRound,
   Library,
   LogOut,
-  Settings,
-  Sparkles,
+  SlidersVertical,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -165,7 +165,7 @@ export function ProfilePage() {
 
         <section className="flex flex-col gap-2" aria-label="Разделы">
           <MoreMenuRow
-            title={isGuest ? `Источники (${sourcesCount})` : 'Источники'}
+            title="Источники"
             subtitle={
               isGuest
                 ? 'Локально сохранённые каналы'
@@ -174,11 +174,16 @@ export function ProfilePage() {
                   : 'Добавьте каналы и блоги'
             }
             leftIcon={<Library className="size-[18px]" strokeWidth={1.8} />}
+            rightSlot={
+              <span className="inline-flex min-w-6 items-center justify-center rounded-full border border-border-default bg-surface-elevated px-2 py-0.5 text-caption-medium text-text-secondary tabular-nums">
+                {sourcesCount}
+              </span>
+            }
             showChevron
             onClick={() => navigate('/sources')}
           />
           <MoreMenuRow
-            title={isGuest ? `Интересы (${interestsCount})` : 'Интересы'}
+            title="Интересы"
             subtitle={
               isGuest
                 ? 'Локальный список тем'
@@ -186,14 +191,19 @@ export function ProfilePage() {
                   ? `${interestsCount} тем в списке`
                   : 'Укажите интересные темы'
             }
-            leftIcon={<Sparkles className="size-[18px]" strokeWidth={1.8} />}
+            leftIcon={<Tag className="size-[18px]" strokeWidth={1.8} />}
+            rightSlot={
+              <span className="inline-flex min-w-6 items-center justify-center rounded-full border border-border-default bg-surface-elevated px-2 py-0.5 text-caption-medium text-text-secondary tabular-nums">
+                {interestsCount}
+              </span>
+            }
             showChevron
             onClick={() => navigate('/interests')}
           />
           <MoreMenuRow
             title="Настройки приложения"
             subtitle="Размер шрифта и расписание дайджеста"
-            leftIcon={<Settings className="size-[18px]" strokeWidth={1.8} />}
+            leftIcon={<SlidersVertical className="size-[18px]" strokeWidth={1.8} />}
             showChevron
             onClick={() => navigate('/settings')}
           />

@@ -36,7 +36,8 @@ describe('Guest onboarding flow', () => {
     );
 
     expect(screen.getByText(/PostgreSQL 18/)).toBeInTheDocument();
-    expect(screen.getByText(/Объединено · 4 источника/)).toBeInTheDocument();
+    expect(screen.getByText('Пример карточки в вашей ленте')).toBeInTheDocument();
+    expect(screen.getByText('4 источника')).toBeInTheDocument();
     expect(screen.queryByText(/Умная лента/i)).toBeNull();
     expect(screen.queryByText(/Кластер/i)).toBeNull();
 

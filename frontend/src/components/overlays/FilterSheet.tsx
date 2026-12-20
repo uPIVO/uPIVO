@@ -1,10 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { BottomSheet } from '@/components/BottomSheet/BottomSheet';
-import { PlatformPicker } from '@/components/PlatformPicker/PlatformPicker';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import type { SourceType, SupportedPlatform } from '@/types/api';
+import {
+  SUPPORTED_PLATFORMS,
+  type SourceType,
+  type SupportedPlatform,
+} from '@/types/api';
+
+const PLATFORM_LABELS: Record<SupportedPlatform, string> = {
+  telegram: 'Telegram',
+  habr: 'Habr',
+  reddit: 'Reddit',
+  youtube: 'YouTube',
+};
 
 export interface FilterSourceOption {
   id: number;
@@ -57,6 +67,14 @@ export function FilterSheet({
     }
   }, [open, selectedPlatforms, selectedSourceIds]);
 
+  const togglePlatform = (platform: SupportedPlatform) => {
+    setDraftPlatforms((prev) =>
+      prev.includes(platform)
+        ? prev.filter((item) => item !== platform)
+        : [...prev, platform],
+    );
+  };
+
   const toggleSource = (sourceId: number) => {
     setDraftSourceIds((prev) =>
       prev.includes(sourceId)
@@ -84,14 +102,14 @@ export function FilterSheet({
     <BottomSheet
       open={open}
       onClose={onClose}
-      title="Фильтры"
-      subtitle="Выберите платформы или конкретные источники"
+      title="Фильтры ленты"
+      hideCloseButton
+      hideFooterBorder
       footer={
         <div className="flex items-center gap-2.5">
           <Button
             type="button"
-            variant="outline"
-            className="h-[52px] min-h-11 rounded-button border-border-default bg-surface-elevated px-4 text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
+            className="h-[52px] min-h-11 rounded-button border-0 bg-surface-subtle px-4 text-body-medium text-text-primary shadow-none hover:bg-surface-muted"
             onClick={handleReset}
           >
             Сбросить
@@ -108,12 +126,38 @@ export function FilterSheet({
     >
       <section className="flex flex-col gap-2.5" aria-label="Платформы">
         <h3 className="m-0 text-body-semibold text-text-primary">Платформы</h3>
-        <PlatformPicker
-          multiple
-          values={draftPlatforms}
-          onChange={setDraftPlatforms}
-          ariaLabel="Фильтр по платформам"
-        />
+        <div
+          role="group"
+          aria-label="Фильтр по платформам"
+          className="flex flex-wrap gap-2"
+        >
+          {SUPPORTED_PLATFORMS.map((platform) => {
+            const active = draftPlatforms.includes(platform);
+            return (
+              <button
+                key={platform}
+                type="button"
+                aria-pressed={active}
+                onClick={() => togglePlatform(platform)}
+                className={cn(
+                  'inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3.5 py-2 text-body-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus',
+                  active
+                    ? 'border-action-primary-border bg-action-primary-soft text-action-primary font-semibold'
+                    : 'border-border-default bg-surface-elevated text-text-primary hover:border-border-strong',
+                )}
+              >
+                {active && (
+                  <Check
+                    className="size-3.5 shrink-0"
+                    strokeWidth={2.5}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{PLATFORM_LABELS[platform]}</span>
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       <section className="flex flex-col gap-2.5" aria-label="Источники">

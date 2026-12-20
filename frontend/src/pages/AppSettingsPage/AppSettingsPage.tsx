@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
-import { Clock } from 'lucide-react';
+import { ChevronRight, Clock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { SettingsRow } from '@/components/ListRow/ListRow';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { StepperRow } from '@/components/StepperRow/StepperRow';
 import { TopBar } from '@/components/TopBar/TopBar';
@@ -93,16 +92,31 @@ export function AppSettingsPage() {
         </section>
 
         <section className="flex flex-col gap-2" aria-label="Дайджест">
-          <SettingsRow
-            title="Расписание дайджеста"
-            subtitle={formatScheduleLabel(
-              effectiveSettings.periodHours,
-              effectiveSettings.scheduleTime,
-            )}
-            leftIcon={<Clock className="size-[18px]" strokeWidth={1.8} />}
-            showChevron
+          <button
+            type="button"
             onClick={() => navigate('/digests/settings')}
-          />
+            className="flex min-h-14 w-full items-center gap-3 rounded-card border border-border-default bg-surface-card px-4 py-3 text-left transition-colors hover:border-border-strong active:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+          >
+            <Clock
+              className="size-[18px] shrink-0 text-text-secondary"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">
+              Расписание дайджеста
+            </span>
+            <span className="shrink-0 text-ui text-text-muted tabular-nums">
+              {formatScheduleLabel(
+                effectiveSettings.periodHours,
+                effectiveSettings.scheduleTime,
+              )}
+            </span>
+            <ChevronRight
+              className="size-4 shrink-0 text-text-muted"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+          </button>
         </section>
       </main>
     </MobileShell>

@@ -10,6 +10,8 @@ export interface BottomSheetProps {
   subtitle?: string;
   children: ReactNode;
   footer?: ReactNode;
+  hideCloseButton?: boolean;
+  hideFooterBorder?: boolean;
   className?: string;
 }
 
@@ -20,6 +22,8 @@ export function BottomSheet({
   subtitle,
   children,
   footer,
+  hideCloseButton = false,
+  hideFooterBorder = false,
   className,
 }: BottomSheetProps) {
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -94,16 +98,18 @@ export function BottomSheet({
                 <p className="m-0 text-caption text-text-muted">{subtitle}</p>
               )}
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-11 shrink-0 rounded-input text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
-              onClick={onClose}
-              aria-label="Закрыть"
-            >
-              <X className="size-5" strokeWidth={1.8} />
-            </Button>
+            {!hideCloseButton && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-11 shrink-0 rounded-input text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
+                onClick={onClose}
+                aria-label="Закрыть"
+              >
+                <X className="size-5" strokeWidth={1.8} />
+              </Button>
+            )}
           </div>
         )}
 
@@ -112,7 +118,12 @@ export function BottomSheet({
         </div>
 
         {footer && (
-          <div className="shrink-0 border-t border-border-default bg-surface-elevated px-4 pt-3 pb-[calc(16px+env(safe-area-inset-bottom,0px))]">
+          <div
+            className={cn(
+              'shrink-0 bg-surface-elevated px-4 pt-3 pb-[calc(16px+env(safe-area-inset-bottom,0px))]',
+              !hideFooterBorder && 'border-t border-border-default',
+            )}
+          >
             {footer}
           </div>
         )}

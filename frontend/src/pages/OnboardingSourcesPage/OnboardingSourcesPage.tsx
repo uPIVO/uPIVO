@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Library, Plus, Trash2 } from 'lucide-react';
+import { Check, Link2, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, isAbortError } from '@/api/client';
 import { previewSource } from '@/api/sourcesApi';
@@ -198,15 +198,35 @@ export function OnboardingSourcesPage() {
       <TopBar
         variant="back"
         title="Источники"
-        subtitle={isGuest ? 'Шаг 1 из 2' : 'Шаг 2 из 3'}
         onBack={() => navigate(isGuest ? '/' : '/register')}
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
+        <div className="flex flex-col gap-2">
+          <span className="text-caption-medium text-text-secondary">
+            {isGuest ? 'Шаг 1 из 2' : 'Шаг 2 из 3'}
+          </span>
+          <div className="flex items-center gap-1.5" aria-hidden="true">
+            {isGuest ? (
+              <>
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-surface-muted" />
+              </>
+            ) : (
+              <>
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-surface-muted" />
+              </>
+            )}
+          </div>
+        </div>
+
         <InfoBanner
-          tone="info"
-          icon={<Library className="size-[18px]" strokeWidth={1.8} />}
-          description="Добавьте каналы Telegram, разделы Habr, сабреддиты Reddit или каналы YouTube."
+          tone="success"
+          className="items-center py-2.5"
+          icon={<Check className="size-[18px]" strokeWidth={2} />}
+          description="Добавьте первые каналы и блоги"
         />
 
         <form className="flex flex-col gap-2.5" onSubmit={handleAdd} noValidate>
@@ -215,6 +235,7 @@ export function OnboardingSourcesPage() {
             label="Ссылка на источник"
             type="url"
             inputMode="url"
+            leftElement={<Link2 className="size-4" strokeWidth={1.8} aria-hidden="true" />}
             placeholder="https://t.me/channel или habr.com/ru/flows/develop/"
             value={urlInput}
             error={error}
@@ -226,12 +247,10 @@ export function OnboardingSourcesPage() {
           />
           <Button
             type="submit"
-            variant="outline"
             disabled={submitting}
-            className="h-12 min-h-11 w-full rounded-button border-border-strong bg-surface-elevated px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
+            className="h-12 min-h-11 w-full rounded-button border-0 bg-surface-subtle px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-muted"
           >
-            <Plus className="size-4" strokeWidth={2} aria-hidden="true" />
-            <span>{submitting ? 'Проверяем…' : 'Добавить источник'}</span>
+            {submitting ? 'Проверяем…' : 'Добавить источник'}
           </Button>
         </form>
 

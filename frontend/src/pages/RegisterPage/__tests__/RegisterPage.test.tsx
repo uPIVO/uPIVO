@@ -47,7 +47,7 @@ describe('RegisterPage', () => {
     expect(termsCheckbox).not.toBeChecked();
     expect(privacyCheckbox).not.toBeChecked();
 
-    await user.type(screen.getByLabelText('Email'), 'user@example.com');
+    await user.type(screen.getByLabelText('Электронная почта'), 'user@example.com');
     await user.type(screen.getByLabelText('Пароль'), 'short');
     await user.type(screen.getByLabelText('Повторите пароль'), 'different');
     await user.click(screen.getByRole('button', { name: 'Продолжить' }));
@@ -79,7 +79,7 @@ describe('RegisterPage', () => {
 
     renderRegister();
 
-    await user.type(screen.getByLabelText('Email'), 'new@example.com');
+    await user.type(screen.getByLabelText('Электронная почта'), 'new@example.com');
     await user.type(screen.getByLabelText('Пароль'), 'strongpass1');
     await user.type(screen.getByLabelText('Повторите пароль'), 'strongpass1');
     await user.click(screen.getByRole('checkbox', { name: /условия сервиса/i }));
@@ -145,7 +145,7 @@ describe('RegisterPage', () => {
 
     expect(screen.queryByText('Шаг 1 из 3')).toBeNull();
 
-    await user.type(screen.getByLabelText('Email'), 'guest@example.com');
+    await user.type(screen.getByLabelText('Электронная почта'), 'guest@example.com');
     await user.type(screen.getByLabelText('Пароль'), 'strongpass1');
     await user.type(screen.getByLabelText('Повторите пароль'), 'strongpass1');
     await user.click(screen.getByRole('checkbox', { name: /условия сервиса/i }));
@@ -212,7 +212,7 @@ describe('RegisterPage', () => {
     store.dispatch(enterGuestMode());
     renderRegister(store);
 
-    await user.type(screen.getByLabelText('Email'), 'guest@example.com');
+    await user.type(screen.getByLabelText('Электронная почта'), 'guest@example.com');
     await user.type(screen.getByLabelText('Пароль'), 'strongpass1');
     await user.type(screen.getByLabelText('Повторите пароль'), 'strongpass1');
     await user.click(screen.getByRole('checkbox', { name: /условия сервиса/i }));

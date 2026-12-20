@@ -134,12 +134,31 @@ export function OnboardingInterestsPage() {
     <MobileShell>
       <TopBar
         variant="back"
-        title="Интересы и темы"
-        subtitle={isGuest ? 'Шаг 2 из 2' : 'Шаг 3 из 3'}
+        title="Интересы"
         onBack={() => navigate('/onboarding/sources')}
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
+        <div className="flex flex-col gap-2">
+          <span className="text-caption-medium text-text-secondary">
+            {isGuest ? 'Шаг 2 из 2' : 'Шаг 3 из 3'}
+          </span>
+          <div className="flex items-center gap-1.5" aria-hidden="true">
+            {isGuest ? (
+              <>
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+              </>
+            ) : (
+              <>
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+              </>
+            )}
+          </div>
+        </div>
+
         <p className="m-0 text-body text-text-secondary">
           Укажите темы, за которыми следите. Список плоский — одна фраза на
           строку, без весов и приоритетов.
@@ -149,7 +168,7 @@ export function OnboardingInterestsPage() {
           <FormField
             id="onboarding-interest-input"
             label="Новая тема"
-            placeholder="Например: базы данных, Rust, архитектура"
+            placeholder="Например: базы данных, Rust"
             value={inputValue}
             error={error}
             disabled={submitting}
@@ -221,7 +240,7 @@ export function OnboardingInterestsPage() {
           <Button
             type="button"
             variant="ghost"
-            className="h-11 min-h-11 w-full rounded-button px-6 text-body-semibold text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
+            className="h-11 min-h-11 w-full rounded-button px-6 text-body-semibold text-accent-secondary hover:bg-accent-secondary-soft hover:text-accent-secondary"
             onClick={finishOnboarding}
           >
             Пропустить

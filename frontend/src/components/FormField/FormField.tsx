@@ -11,6 +11,7 @@ export interface FormFieldProps
   label: string;
   error?: string | null;
   hint?: string;
+  leftElement?: ReactNode;
   rightElement?: ReactNode;
   containerClassName?: string;
 }
@@ -20,6 +21,7 @@ export function FormField({
   label,
   error,
   hint,
+  leftElement,
   rightElement,
   containerClassName,
   className,
@@ -39,12 +41,18 @@ export function FormField({
         {label}
       </Label>
       <div className="relative flex items-center">
+        {leftElement && (
+          <div className="pointer-events-none absolute left-3.5 flex items-center text-text-muted">
+            {leftElement}
+          </div>
+        )}
         <Input
           id={fieldId}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? errorId : hint ? hintId : undefined}
           className={cn(
             'h-12 w-full rounded-input border-border-default bg-surface-elevated px-3.5 text-body text-text-primary shadow-none placeholder:text-text-muted focus-visible:border-border-focus focus-visible:ring-border-focus/20',
+            leftElement ? 'pl-10' : '',
             rightElement ? 'pr-12' : '',
             error && 'border-status-danger focus-visible:border-status-danger focus-visible:ring-status-danger/20',
             className,

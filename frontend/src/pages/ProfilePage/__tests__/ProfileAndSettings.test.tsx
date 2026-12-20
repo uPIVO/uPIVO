@@ -63,8 +63,10 @@ describe('Profile, Settings, ChangePassword, About & Documents', () => {
 
     expect(screen.getByText('Профиль (гость)')).toBeInTheDocument();
     expect(screen.getByText('Сохраните свои настройки')).toBeInTheDocument();
-    expect(screen.getByText('Источники (1)')).toBeInTheDocument();
-    expect(screen.getByText('Интересы (2)')).toBeInTheDocument();
+    const sourcesRow = screen.getByRole('button', { name: /Источники/i });
+    expect(within(sourcesRow).getByText('1')).toBeInTheDocument();
+    const interestsRow = screen.getByRole('button', { name: /Интересы/i });
+    expect(within(interestsRow).getByText('2')).toBeInTheDocument();
     expect(screen.queryByText(/Базовый/i)).toBeNull();
     expect(screen.queryByText(/Тариф/i)).toBeNull();
   });
