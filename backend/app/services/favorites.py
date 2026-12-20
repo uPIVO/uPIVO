@@ -303,12 +303,23 @@ class FavoritesService:
         user_id: int,
         limit: int = 20,
         offset: int = 0,
+        *,
+        folder_id: int | None = None,
+        without_folder: bool = False,
     ) -> PaginatedFavoritesResponse:
         """List user's favorites in reverse chronological order (created_at DESC)."""
         require_user(self.db, user_id)
 
         has_folder_col = self._has_folder_column()
+        if folder_id is not None and not has_folder_col:
+            return PaginatedFavoritesResponse(items=[], total=0, limit=limit, offset=offset)
+
         base_query = select(Favorite).where(Favorite.user_id == user_id)
+        if has_folder_col:
+            if folder_id is not None:
+                base_query = base_query.where(Favorite.folder_id == folder_id)
+            elif without_folder:
+                base_query = base_query.where(Favorite.folder_id.is_(None))
         # Total count
         total = len(self.db.execute(base_query).scalars().all())
 

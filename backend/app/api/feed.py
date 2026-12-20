@@ -26,8 +26,29 @@ def get_user_feed(
     user_id: Annotated[int, Query(description="Идентификатор пользователя", ge=1)],
     db: Annotated[Session, Depends(get_db)],
     source_type: Annotated[
-        SourceType | None,
-        Query(description="Фильтр по типу источника (habr, reddit, telegram, youtube и др.)"),
+        list[SourceType] | None,
+        Query(
+            description=(
+                "Фильтр по типу источника (повторяемый параметр: "
+                "?source_type=habr&source_type=telegram)"
+            )
+        ),
+    ] = None,
+    source_id: Annotated[
+        list[int] | None,
+        Query(
+            description="Фильтр по ID источника (можно повторять: ?source_id=1&source_id=4)"
+        ),
+    ] = None,
+    q: Annotated[
+        str | None,
+        Query(
+            max_length=200,
+            description=(
+                "Поиск подстроки без учёта регистра по заголовку, саммари, тексту, "
+                "кластеру и названию источника"
+            ),
+        ),
     ] = None,
     topic: Annotated[
         str | None,
@@ -51,11 +72,18 @@ def get_user_feed(
     - Источник публикации
     - Возможность фильтрации по источнику (`source_type`) и теме (`topic`)
     """
+    if source_id and any(sid < 1 for sid in source_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Идентификаторы source_id должны быть положительными числами",
+        )
     feed_service = FeedService(db)
     try:
         return feed_service.get_user_feed(
             user_id=user_id,
             source_type=source_type,
+            source_ids=source_id,
+            q=q,
             topic=topic,
             limit=limit,
             offset=offset,

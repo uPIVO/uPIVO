@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.auth import (
+    ChangePasswordRequest,
     CurrentUserResponse,
     LoginRequest,
     LoginResponse,
@@ -19,8 +20,11 @@ from app.schemas.auth import (
 from app.services.auth import (
     DuplicateEmailError,
     InvalidRegistrationError,
+    SamePasswordError,
     UnknownLoginError,
     WrongPasswordError,
+    change_password,
+    delete_user_account,
     login_user,
     register_user,
 )
@@ -121,6 +125,52 @@ def get_me(
     ),
 )
 def post_logout(response: Response) -> None:
+    _clear_auth_cookie(response)
+
+
+@router.post(
+    "/change-password",
+    status_code=204,
+    summary="Смена пароля",
+    description=(
+        "Проверяет текущий пароль и обновляет его на новый (8–128 символов). "
+        "Требуется действующая сессия."
+    ),
+)
+def post_change_password(
+    payload: ChangePasswordRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_db)],
+) -> None:
+    try:
+        change_password(session, user, payload.current_password, payload.new_password)
+    except WrongPasswordError as exc:
+        raise HTTPException(status_code=400, detail="Текущий пароль указан неверно") from exc
+    except SamePasswordError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except InvalidRegistrationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/me",
+    status_code=204,
+    summary="Удаление аккаунта",
+    description=(
+        "Удаляет учётную запись и все личные данные пользователя, сохраняя общие источники "
+        "и публикации, и очищает HttpOnly session cookie."
+    ),
+)
+def delete_me(
+    response: Response,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_db)],
+) -> None:
+    delete_user_account(session, user.id)
+    _clear_auth_cookie(response)
+
+
+def _clear_auth_cookie(response: Response) -> None:
     settings = get_settings()
     response.delete_cookie(
         key=settings.auth_cookie_name,
