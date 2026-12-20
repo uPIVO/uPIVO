@@ -22,13 +22,13 @@ export function BookmarkButton({
   return (
     <Button
       type="button"
-      variant={active ? 'default' : 'outline'}
+      variant="outline"
       size="icon"
       className={cn(
-        'size-11 shrink-0 rounded-lg shadow-none',
+        'size-11 shrink-0 rounded-input shadow-none transition-colors',
         active
-          ? 'border border-primary bg-primary text-primary-foreground hover:border-primary/90 hover:bg-primary/90'
-          : 'border-border bg-card text-foreground hover:bg-secondary',
+          ? 'border-accent-favorite bg-accent-favorite-soft text-accent-favorite-text hover:bg-accent-favorite-soft/80'
+          : 'border-border-default bg-surface-elevated text-text-secondary hover:bg-surface-subtle hover:text-text-primary',
         className,
       )}
       onClick={handleClick}

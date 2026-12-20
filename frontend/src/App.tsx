@@ -8,6 +8,7 @@ import { Card } from './components/ui/card';
 import { BreakdownPage } from './pages/BreakdownPage/BreakdownPage';
 import { FeedPage } from './pages/FeedPage/FeedPage';
 import { LoginPage } from './pages/LoginPage/LoginPage';
+import { PlaceholderPage } from './pages/PlaceholderPage/PlaceholderPage';
 import { ReaderPage } from './pages/ReaderPage/ReaderPage';
 import { WelcomePage } from './pages/WelcomePage/WelcomePage';
 import { useAppDispatch, useAppSelector } from './store';
@@ -15,10 +16,21 @@ import { checkSessionThunk } from './store/authSlice';
 import {
   selectAuthInitError,
   selectAuthInitStatus,
+  selectAuthMode,
   selectAuthSession,
+  selectFontSizePx,
 } from './store/selectors';
 
-function RequireAuth({ children }: { children: ReactElement }) {
+function RequireSessionOrGuest({ children }: { children: ReactElement }) {
+  const session = useAppSelector(selectAuthSession);
+  const mode = useAppSelector(selectAuthMode);
+  if (!session && mode !== 'guest') {
+    return <Navigate to="/login" replace />;
+  }
+  return children;
+}
+
+function RequireAuthOnly({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
   if (!session) {
     return <Navigate to="/login" replace />;
@@ -26,7 +38,16 @@ function RequireAuth({ children }: { children: ReactElement }) {
   return children;
 }
 
-function GuestOnly({ children }: { children: ReactElement }) {
+function WelcomeGuard({ children }: { children: ReactElement }) {
+  const session = useAppSelector(selectAuthSession);
+  const mode = useAppSelector(selectAuthMode);
+  if (session || mode === 'guest') {
+    return <Navigate to="/feed" replace />;
+  }
+  return children;
+}
+
+function UnauthenticatedOnly({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
   if (session) {
     return <Navigate to="/feed" replace />;
@@ -38,7 +59,15 @@ export function App() {
   const dispatch = useAppDispatch();
   const initStatus = useAppSelector(selectAuthInitStatus);
   const initError = useAppSelector(selectAuthInitError);
+  const fontSizePx = useAppSelector(selectFontSizePx);
   const initRequestRef = useRef<{ abort: () => void } | null>(null);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      '--reading-font-size',
+      `${fontSizePx}px`,
+    );
+  }, [fontSizePx]);
 
   const runSessionCheck = useCallback(() => {
     const promise = dispatch(checkSessionThunk());
@@ -73,12 +102,10 @@ export function App() {
             aria-live="polite"
           >
             <Loader2
-              className="size-6 animate-spin text-muted-foreground"
+              className="size-6 animate-spin text-text-muted"
               aria-hidden="true"
             />
-            <p className="m-0 text-sm leading-5 text-muted-foreground">
-              Проверяем сессию…
-            </p>
+            <p className="m-0 text-body text-text-muted">Проверяем сессию…</p>
           </main>
         </MobileShell>
         <Toast />
@@ -93,24 +120,24 @@ export function App() {
           <main className="flex flex-1 flex-col items-center justify-center px-6">
             <Card
               role="alert"
-              className="w-full items-center gap-3 rounded-card border-border bg-card p-6 text-center shadow-none"
+              className="w-full items-center gap-3 rounded-card border-border-default bg-surface-card p-6 text-center shadow-none"
             >
               <span
-                className="inline-flex size-11 items-center justify-center rounded-[10px] bg-secondary text-zinc-600"
+                className="inline-flex size-11 items-center justify-center rounded-input border border-border-default bg-surface-elevated text-text-secondary"
                 aria-hidden="true"
               >
                 <WifiOff className="size-5" strokeWidth={1.8} />
               </span>
-              <h1 className="m-0 text-base leading-6 font-semibold text-foreground">
+              <h1 className="m-0 text-h3 text-text-primary">
                 Не удалось подключиться к серверу
               </h1>
-              <p className="m-0 max-w-[280px] text-sm leading-5 font-normal text-zinc-600">
+              <p className="m-0 max-w-[280px] text-body text-text-secondary">
                 {initError ??
                   'Проверьте подключение к интернету и попробуйте ещё раз.'}
               </p>
               <Button
                 type="button"
-                className="h-[52px] min-h-11 w-full rounded-button px-6 text-sm leading-5 font-semibold"
+                className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
                 onClick={() => {
                   runSessionCheck();
                 }}
@@ -131,43 +158,230 @@ export function App() {
         <Route
           path="/"
           element={
-            <GuestOnly>
+            <WelcomeGuard>
               <WelcomePage />
-            </GuestOnly>
+            </WelcomeGuard>
           }
         />
         <Route
           path="/login"
           element={
-            <GuestOnly>
+            <UnauthenticatedOnly>
               <LoginPage />
-            </GuestOnly>
+            </UnauthenticatedOnly>
           }
         />
         <Route
+          path="/register"
+          element={
+            <UnauthenticatedOnly>
+              <PlaceholderPage title="Регистрация" backTo="/" />
+            </UnauthenticatedOnly>
+          }
+        />
+        <Route
+          path="/session-expired"
+          element={
+            <PlaceholderPage title="Сессия истекла" backTo="/login" />
+          }
+        />
+
+        <Route
+          path="/onboarding/sources"
+          element={<PlaceholderPage title="Источники" backTo="/" />}
+        />
+        <Route
+          path="/onboarding/interests"
+          element={
+            <PlaceholderPage
+              title="Интересы и темы"
+              backTo="/onboarding/sources"
+            />
+          }
+        />
+
+        <Route
           path="/feed"
           element={
-            <RequireAuth>
+            <RequireSessionOrGuest>
               <FeedPage />
-            </RequireAuth>
+            </RequireSessionOrGuest>
           }
         />
         <Route
           path="/item/:id"
           element={
-            <RequireAuth>
+            <RequireSessionOrGuest>
               <BreakdownPage />
-            </RequireAuth>
+            </RequireSessionOrGuest>
           }
         />
         <Route
           path="/item/:id/source_reader"
           element={
-            <RequireAuth>
+            <RequireSessionOrGuest>
               <ReaderPage />
-            </RequireAuth>
+            </RequireSessionOrGuest>
           }
         />
+
+        <Route
+          path="/digests"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Дайджесты"
+                showBack={false}
+                showTabBar
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/digests/settings"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Настройки дайджеста"
+                backTo="/digests"
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/digests/create"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Новый дайджест"
+                backTo="/digests"
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/digests/generating"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Собираем дайджест"
+                backTo="/digests"
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/digests/:id"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage title="Дайджест" backTo="/digests" />
+            </RequireSessionOrGuest>
+          }
+        />
+
+        <Route
+          path="/favorites"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Избранное"
+                showBack={false}
+                showTabBar
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/favorites/folders/:folderId"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage title="Папка" backTo="/favorites" />
+            </RequireSessionOrGuest>
+          }
+        />
+
+        <Route
+          path="/sources"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage title="Мои источники" backTo="/profile" />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/sources/:sourceId/broken"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Проблема с источником"
+                backTo="/sources"
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+
+        <Route
+          path="/interests"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage title="Мои интересы" backTo="/profile" />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/interests/edit"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Редактирование интересов"
+                backTo="/interests"
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+
+        <Route
+          path="/profile"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Ещё"
+                showBack={false}
+                showTabBar
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <RequireSessionOrGuest>
+              <PlaceholderPage
+                title="Настройки приложения"
+                backTo="/profile"
+              />
+            </RequireSessionOrGuest>
+          }
+        />
+        <Route
+          path="/settings/password"
+          element={
+            <RequireAuthOnly>
+              <PlaceholderPage title="Смена пароля" backTo="/settings" />
+            </RequireAuthOnly>
+          }
+        />
+        <Route
+          path="/about"
+          element={
+            <PlaceholderPage title="О проекте Upivo" backTo="/profile" />
+          }
+        />
+        <Route
+          path="/documents"
+          element={<PlaceholderPage title="Документы" backTo="/about" />}
+        />
+
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <Toast />

@@ -1,66 +1,45 @@
 import { Bookmark, MoreHorizontal, Newspaper, Sparkles } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { NavLink } from 'react-router-dom';
 import { cn } from '@/lib/utils';
-import { useAppDispatch } from '@/store';
-import { showToast } from '@/store/uiSlice';
 
-const tabBaseClass =
-  'h-12 flex-1 flex-col gap-1 rounded-sm px-2 text-xs leading-4 font-medium text-zinc-600 hover:bg-transparent hover:text-foreground';
+const TABS = [
+  { to: '/feed', label: 'Лента', Icon: Newspaper },
+  { to: '/digests', label: 'Дайджест', Icon: Sparkles },
+  { to: '/favorites', label: 'Избранное', Icon: Bookmark },
+  { to: '/profile', label: 'Ещё', Icon: MoreHorizontal },
+] as const;
 
 export function BottomTabBar() {
-  const dispatch = useAppDispatch();
-
-  const handleStubClick = (label: string) => {
-    dispatch(showToast(`Раздел «${label}» скоро появится`));
-  };
-
   return (
     <nav
-      className="sticky bottom-0 z-20 flex items-center gap-1 border-t border-border bg-background px-3 pt-2 pb-[calc(6px+env(safe-area-inset-bottom,0px))]"
+      className="sticky bottom-0 z-20 flex min-h-[76px] shrink-0 items-center gap-1 border-t border-border-default bg-surface-elevated px-2.5 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))]"
       aria-label="Основная навигация"
     >
-      <Button
-        type="button"
-        variant="ghost"
-        className={cn(
-          tabBaseClass,
-          'bg-secondary font-semibold text-foreground hover:bg-secondary',
-        )}
-        aria-current="page"
-      >
-        <Newspaper className="size-[18px]" strokeWidth={1.8} />
-        <span>Лента</span>
-      </Button>
-
-      <Button
-        type="button"
-        variant="ghost"
-        className={tabBaseClass}
-        onClick={() => handleStubClick('Дайджест')}
-      >
-        <Sparkles className="size-[18px]" strokeWidth={1.8} />
-        <span>Дайджест</span>
-      </Button>
-
-      <Button
-        type="button"
-        variant="ghost"
-        className={tabBaseClass}
-        onClick={() => handleStubClick('Избранное')}
-      >
-        <Bookmark className="size-[18px]" strokeWidth={1.8} />
-        <span>Избранное</span>
-      </Button>
-
-      <Button
-        type="button"
-        variant="ghost"
-        className={tabBaseClass}
-        onClick={() => handleStubClick('Ещё')}
-      >
-        <MoreHorizontal className="size-[18px]" strokeWidth={1.8} />
-        <span>Ещё</span>
-      </Button>
+      {TABS.map(({ to, label, Icon }) => (
+        <NavLink
+          key={to}
+          to={to}
+          className={({ isActive }) =>
+            cn(
+              'flex min-h-[52px] flex-1 flex-col items-center justify-center gap-1 rounded-input px-1.5 py-1.5 text-caption-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus',
+              isActive
+                ? 'bg-action-primary-soft font-semibold text-action-primary'
+                : 'text-text-secondary hover:bg-surface-subtle hover:text-text-primary',
+            )
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <Icon
+                className="size-5 shrink-0"
+                strokeWidth={isActive ? 2.1 : 1.8}
+                aria-hidden="true"
+              />
+              <span>{label}</span>
+            </>
+          )}
+        </NavLink>
+      ))}
     </nav>
   );
 }

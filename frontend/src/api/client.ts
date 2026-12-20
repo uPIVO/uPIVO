@@ -4,13 +4,20 @@ export class ApiError extends Error {
   status: number;
   detail: string;
   rawDetail?: unknown;
+  retryAfterSeconds?: number;
 
-  constructor(status: number, detail: string, rawDetail?: unknown) {
+  constructor(
+    status: number,
+    detail: string,
+    rawDetail?: unknown,
+    retryAfterSeconds?: number,
+  ) {
     super(detail);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail;
     this.rawDetail = rawDetail;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -52,6 +59,39 @@ export interface RequestOptions {
   body?: unknown;
   skipAuth?: boolean;
   signal?: AbortSignal;
+}
+
+function extractRetryAfterSeconds(
+  data: unknown,
+  headers: unknown,
+): number | undefined {
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    'retry_after_seconds' in data
+  ) {
+    const raw = (data as { retry_after_seconds?: unknown }).retry_after_seconds;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return Math.ceil(raw);
+    }
+  }
+  if (typeof headers === 'object' && headers !== null) {
+    const record = headers as Record<string, unknown>;
+    const headerVal = record['retry-after'] ?? record['Retry-After'];
+    if (typeof headerVal === 'string') {
+      const parsed = Number(headerVal.trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.ceil(parsed);
+      }
+    } else if (
+      typeof headerVal === 'number' &&
+      Number.isFinite(headerVal) &&
+      headerVal > 0
+    ) {
+      return Math.ceil(headerVal);
+    }
+  }
+  return undefined;
 }
 
 function extractErrorDetail(
@@ -113,13 +153,17 @@ export async function apiRequest<T>(
     }
 
     if (axios.isAxiosError(err) && err.response) {
-      const { status, data } = err.response;
+      const { status, data, headers: responseHeaders } = err.response;
       if (status === 401 && !skipAuth) {
         onUnauthorized?.();
         throw new ApiError(401, 'Сессия истекла, войдите снова');
       }
       const { detail, rawDetail } = extractErrorDetail(status, data);
-      throw new ApiError(status, detail, rawDetail);
+      const retryAfterSeconds =
+        status === 429
+          ? extractRetryAfterSeconds(data, responseHeaders)
+          : undefined;
+      throw new ApiError(status, detail, rawDetail, retryAfterSeconds);
     }
 
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение.');

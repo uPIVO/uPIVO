@@ -130,7 +130,9 @@ describe('App startup session hydration', () => {
       email: 'user@example.com',
     });
     expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
-    expect(localStorage.length).toBe(0);
+    expect(
+      Object.keys(localStorage).filter((key) => key !== 'upivo_feed_cache_v1'),
+    ).toEqual([]);
     expect(sessionStorage.length).toBe(0);
   });
 

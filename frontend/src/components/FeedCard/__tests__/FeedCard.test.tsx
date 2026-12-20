@@ -35,7 +35,7 @@ describe('FeedCard', () => {
       />,
     );
 
-    expect(screen.getByText('Кластер · 3 источника')).toBeInTheDocument();
+    expect(screen.getByText('Объединено · 3 источника')).toBeInTheDocument();
 
     const bookmarkBtn = screen.getByRole('button', {
       name: 'Сохранить в избранное',

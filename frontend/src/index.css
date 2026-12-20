@@ -1,66 +1,111 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:is(.dark *));
-
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.21 0.006 285.885);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
-  --accent: oklch(0.967 0.001 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.92 0.004 286.32);
-  --ring: oklch(0.705 0.015 286.067);
+  /* Figma Light Semantic Surfaces */
+  --surface-screen: #ffffff;
+  --surface-elevated: #ffffff;
+  --surface-card: #f6f6f4;
+  --surface-subtle: #f1f0ec;
+  --surface-muted: #e6e4df;
+  --surface-pressed: #dcd9d2;
+  --surface-inverse: #141416;
+  --surface-danger: #ffe4e6;
+  --surface-success: #ecfdf3;
+  --surface-warning: #fef9e7;
+  --overlay-scrim: rgba(20, 20, 22, 0.45);
+
+  /* Figma Light Semantic Text */
+  --text-primary: #141416;
+  --text-secondary: #4e4f56;
+  --text-muted: #666770;
+  --text-on-action: #ffffff;
+
+  /* Figma Light Semantic Actions & Accents */
+  --action-primary: #c84308;
+  --action-primary-pressed: #a63606;
+  --action-primary-soft: #fff3ec;
+  --action-primary-border: #f3b594;
+  --action-destructive: #be123c;
+  --action-destructive-pressed: #9f1239;
+  --accent-secondary: #1d56b8;
+  --accent-secondary-soft: #eef4ff;
+  --accent-secondary-border: #bdd4fb;
+  --accent-favorite: #f4d35e;
+  --accent-favorite-soft: #fefce8;
+  --accent-favorite-text: #946800;
+
+  /* Figma Light Semantic Status & Borders */
+  --status-danger: #be123c;
+  --border-danger: #fda4af;
+  --status-success: #157a42;
+  --border-success: #a6e8c2;
+  --status-warning: #8c5800;
+  --border-warning: #f2d179;
+  --border-default: #e4e2dc;
+  --border-strong: #cbc8bf;
+  --border-focus: #c84308;
+  --border-hairline-alpha: rgba(0, 0, 0, 0.1);
+
+  /* Source Platform Colors */
+  --source-telegram: #0e6ca3;
+  --source-habr: #356b45;
+  --source-reddit: #a84320;
+  --source-youtube: #b4232c;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-input: 12px;
+  --radius-button: 14px;
+  --radius-card: 16px;
+  --radius-sheet: 24px;
+  --radius-full: 999px;
   --radius: 0.75rem;
 
-  /* Project tokens (Zinc Light + mobile ergonomics) */
-  --outer-bg: #f5f5f5;
-  --border-strong: #d4d4d8;
-  --positive: #16a34a;
-  --positive-bg: #f0fdf4;
-  --destructive-bg: #fef2f2;
-  --destructive-border: #fecaca;
-  --cluster-bg: #f4f4f5;
-  --cluster-text: #63636e;
-}
+  /* Shadows */
+  --shadow-card: 0 1px 3px 0 rgba(0, 0, 0, 0.07);
+  --shadow-overlay:
+    0 4px 10px 0 rgba(0, 0, 0, 0.08), 0 1px 3px 0 rgba(0, 0, 0, 0.05);
 
-.dark {
-  --background: oklch(0.141 0.005 285.823);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.21 0.006 285.885);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.21 0.006 285.885);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.92 0.004 286.32);
-  --primary-foreground: oklch(0.21 0.006 285.885);
-  --secondary: oklch(0.274 0.006 286.033);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.274 0.006 286.033);
-  --muted-foreground: oklch(0.705 0.015 286.067);
-  --accent: oklch(0.274 0.006 286.033);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.552 0.016 285.938);
+  /* Configurable reading font size (Настройки приложения) */
+  --reading-font-size: 16px;
+
+  /* shadcn/ui semantic aliases mapped to Figma Light tokens */
+  --background: var(--surface-screen);
+  --foreground: var(--text-primary);
+  --card: var(--surface-card);
+  --card-foreground: var(--text-primary);
+  --popover: var(--surface-elevated);
+  --popover-foreground: var(--text-primary);
+  --primary: var(--action-primary);
+  --primary-foreground: var(--text-on-action);
+  --secondary: var(--surface-subtle);
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--surface-muted);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--action-primary-soft);
+  --accent-foreground: var(--action-primary);
+  --destructive: var(--action-destructive);
+  --destructive-foreground: var(--text-on-action);
+  --border: var(--border-default);
+  --input: var(--border-default);
+  --ring: var(--border-focus);
+
+  /* Backward-compatible project aliases */
+  --outer-bg: var(--surface-subtle);
+  --positive: var(--status-success);
+  --positive-bg: var(--surface-success);
+  --destructive-bg: var(--surface-danger);
+  --destructive-border: var(--border-danger);
+  --cluster-bg: var(--surface-subtle);
+  --cluster-text: var(--text-secondary);
 }
 
 @theme inline {
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 
+  /* shadcn/ui colors */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -81,8 +126,59 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
-  --color-outer: var(--outer-bg);
+  /* Figma semantic surfaces */
+  --color-surface-screen: var(--surface-screen);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-surface-card: var(--surface-card);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-surface-muted: var(--surface-muted);
+  --color-surface-pressed: var(--surface-pressed);
+  --color-surface-inverse: var(--surface-inverse);
+  --color-surface-danger: var(--surface-danger);
+  --color-surface-success: var(--surface-success);
+  --color-surface-warning: var(--surface-warning);
+  --color-overlay-scrim: var(--overlay-scrim);
+
+  /* Figma semantic text */
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-on-action: var(--text-on-action);
+
+  /* Figma actions & accents */
+  --color-action-primary: var(--action-primary);
+  --color-action-primary-pressed: var(--action-primary-pressed);
+  --color-action-primary-soft: var(--action-primary-soft);
+  --color-action-primary-border: var(--action-primary-border);
+  --color-action-destructive: var(--action-destructive);
+  --color-action-destructive-pressed: var(--action-destructive-pressed);
+  --color-accent-secondary: var(--accent-secondary);
+  --color-accent-secondary-soft: var(--accent-secondary-soft);
+  --color-accent-secondary-border: var(--accent-secondary-border);
+  --color-accent-favorite: var(--accent-favorite);
+  --color-accent-favorite-soft: var(--accent-favorite-soft);
+  --color-accent-favorite-text: var(--accent-favorite-text);
+
+  /* Figma status & borders */
+  --color-status-danger: var(--status-danger);
+  --color-border-danger: var(--border-danger);
+  --color-status-success: var(--status-success);
+  --color-border-success: var(--border-success);
+  --color-status-warning: var(--status-warning);
+  --color-border-warning: var(--border-warning);
+  --color-border-default: var(--border-default);
   --color-border-strong: var(--border-strong);
+  --color-border-focus: var(--border-focus);
+  --color-border-hairline: var(--border-hairline-alpha);
+
+  /* Source platform colors */
+  --color-source-telegram: var(--source-telegram);
+  --color-source-habr: var(--source-habr);
+  --color-source-reddit: var(--source-reddit);
+  --color-source-youtube: var(--source-youtube);
+
+  /* Compatibility aliases */
+  --color-outer: var(--outer-bg);
   --color-positive: var(--positive);
   --color-positive-bg: var(--positive-bg);
   --color-destructive-bg: var(--destructive-bg);
@@ -90,26 +186,114 @@
   --color-cluster-bg: var(--cluster-bg);
   --color-cluster-text: var(--cluster-text);
 
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-button: 14px;
-  --radius-card: 16px;
-  --radius-sheet: 24px;
+  /* Radii */
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-input);
+  --radius-lg: var(--radius-button);
+  --radius-xl: var(--radius-card);
+  --radius-input: var(--radius-input);
+  --radius-button: var(--radius-button);
+  --radius-card: var(--radius-card);
+  --radius-sheet: var(--radius-sheet);
+  --radius-full: var(--radius-full);
 
-  --shadow-card: 0 1px 3px 0 rgba(9, 9, 11, 0.07);
-  --shadow-shell: 0 8px 30px rgba(9, 9, 11, 0.08);
-  --shadow-toast: 0 6px 20px rgba(9, 9, 11, 0.16);
+  /* Shadows */
+  --shadow-card: var(--shadow-card);
+  --shadow-overlay: var(--shadow-overlay);
+  --shadow-shell: 0 8px 30px rgba(20, 20, 22, 0.08);
+  --shadow-toast: var(--shadow-overlay);
+}
+
+@layer utilities {
+  .text-h1 {
+    font-size: 24px;
+    line-height: 30px;
+    font-weight: 700;
+    letter-spacing: -0.4px;
+  }
+  .text-h2 {
+    font-size: 20px;
+    line-height: 24px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .text-h3 {
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .text-body-large {
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+  .text-body {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+  .text-body-medium {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .text-body-semibold {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .text-ui-medium {
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .text-ui {
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+  .text-caption-semibold {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .text-caption-medium {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .text-caption {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+  .text-micro {
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border-default outline-border-focus/50;
   }
 
   html {
     scroll-behavior: smooth;
+    color-scheme: light;
   }
 
   html,
@@ -118,8 +302,9 @@
     font-size: 16px;
     line-height: 1.5;
     letter-spacing: 0;
-    color: var(--foreground);
-    background-color: var(--outer-bg);
+    color: var(--text-primary);
+    background-color: var(--surface-subtle);
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -129,7 +314,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
 

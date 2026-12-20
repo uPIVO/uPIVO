@@ -1,0 +1,461 @@
+import type {
+  DigestDetailResponse,
+  DigestListItem,
+  FeedItemDetail,
+  FeedItemListItem,
+} from '@/types/api';
+
+const NOW_MS = Date.now();
+
+function hoursAgo(hours: number): string {
+  return new Date(NOW_MS - hours * 60 * 60 * 1000).toISOString();
+}
+
+export const DEMO_FEED_ITEMS: FeedItemListItem[] = [
+  {
+    id: 9001,
+    title: 'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+    summary:
+      'Разбор практических квантизаций Q4 и Q5: где падает точность на русском языке, какую скорость даёт Apple Silicon и когда выгоднее оставить запрос в облаке.',
+    author: 'Алексей Морозов',
+    published_at: hoursAgo(2),
+    source: { id: -101, name: 'AI Newz', type: 'telegram' },
+    original_url: 'https://t.me/ainewz/9001',
+    is_cluster: true,
+    cluster_id: 9101,
+    items_count: 3,
+    related_sources: [
+      { id: -101, name: 'AI Newz', type: 'telegram' },
+      { id: -102, name: 'Habr', type: 'habr' },
+      { id: -103, name: 'r/LocalLLaMA', type: 'reddit' },
+    ],
+    preview_image: null,
+  },
+  {
+    id: 9002,
+    title: 'Как сократить время сборки TypeScript-монорепо в три раза без смены инструментов',
+    summary:
+      'Автор перевёл внутренний проект на project references, настроил кэширование артефактов в CI и разобрал узкие места при проверке типов в пакетах UI.',
+    author: 'd_kuznetsov',
+    published_at: hoursAgo(4),
+    source: { id: -102, name: 'Habr', type: 'habr' },
+    original_url: 'https://habr.com/ru/articles/9002/',
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_sources: [],
+    preview_image: null,
+  },
+  {
+    id: 9003,
+    title: 'PostgreSQL 18: асинхронный ввод-вывод на практике',
+    summary:
+      'Команда провела серию замеров на реальной аналитической базе. Наибольший прирост получили последовательные сканирования и построение индексов на NVMe.',
+    author: 'r/PostgreSQL',
+    published_at: hoursAgo(7),
+    source: { id: -104, name: 'r/PostgreSQL', type: 'reddit' },
+    original_url: 'https://www.reddit.com/r/PostgreSQL/comments/9003/',
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_sources: [],
+    preview_image: null,
+  },
+  {
+    id: 9004,
+    title: 'Разбор архитектуры уведомлений в крупном финтех-приложении',
+    summary:
+      'В выпуске объясняют, как разделены приоритеты транзакционных и сервисных сообщений, зачем нужен локальный журнал доставок и как обрабатываются пики нагрузки.',
+    author: 'Backend Conf',
+    published_at: hoursAgo(11),
+    source: { id: -105, name: 'Backend Conf', type: 'youtube' },
+    original_url: 'https://www.youtube.com/watch?v=demo9004',
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_sources: [],
+    preview_image: null,
+  },
+  {
+    id: 9005,
+    title: 'Опыт перехода команды разработки с REST на типизированные контракты OpenAPI',
+    summary:
+      'Какие правила версионирования сработали, почему генерацию клиентов оставили только на границе сервисов и как удалось убрать ручные рассинхроны между вебом и мобильным приложением.',
+    author: 'Product & Dev',
+    published_at: hoursAgo(16),
+    source: { id: -106, name: 'Product & Dev', type: 'telegram' },
+    original_url: 'https://t.me/product_and_dev/9005',
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_sources: [],
+    preview_image: null,
+  },
+  {
+    id: 9006,
+    title: 'Короткие заметки о доступности интерфейсов: фокус, контраст и клавиатурная навигация',
+    summary:
+      'Практический чек-лист из шести проверок, которые занимают десять минут перед релизом и помогают отловить большую часть проблем с тап-таргетами и формами.',
+    author: 'ui_notes',
+    published_at: hoursAgo(23),
+    source: { id: -102, name: 'Habr', type: 'habr' },
+    original_url: 'https://habr.com/ru/articles/9006/',
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_sources: [],
+    preview_image: null,
+  },
+];
+
+export const DEMO_FEED_DETAILS: Record<number, FeedItemDetail> = {
+  9001: {
+    id: 9001,
+    title: 'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+    summary:
+      'Объединены три материала с тестами квантизаций, замерами скорости генерации и практическими выводами для повседневной работы.',
+    deep_summary:
+      '### Главное\n\n- Модели на 7–8 млрд параметров в формате Q4_K_M уверенно помещаются в 16 ГБ объединённой памяти вместе с контекстом 8K.\n- На русском языке заметная потеря качества начинается ниже Q4, особенно на длинных сводках и терминах.\n- Для потоковой генерации узким местом остаётся пропускная способность памяти, а не пиковая мощность GPU.\n\n### Когда оставаться в облаке\n\nЕсли задача требует точного следования сложному формату или обработки больших документов, локальная модель проигрывает по стабильности и времени ответа.',
+    body_text:
+      'Подробный разбор по трём публикациям: Telegram-канал AI Newz сравнил скорость ответов на ноутбуках M-серии, статья на Habr разобрала качество ответов на русском языке, а ветка на Reddit собрала реальные конфигурации памяти.',
+    author: null,
+    published_at: hoursAgo(2),
+    original_url: 'https://t.me/ainewz/9001',
+    source: { id: -101, name: 'AI Newz', type: 'telegram' },
+    tags: ['Локальные модели', 'Квантизация', 'Бенчмарки', 'Железо'],
+    extracted_entities: {
+      technologies: ['Q4_K_M', 'llama.cpp', 'Apple Silicon'],
+    },
+    is_cluster: true,
+    cluster_id: 9101,
+    items_count: 3,
+    related_items: [
+      {
+        id: 9001,
+        title: 'Сравнение скорости Q4 и Q5 на 16 ГБ',
+        summary: 'Короткая сводка замеров на M2 Pro и M3.',
+        published_at: hoursAgo(2),
+        source: { id: -101, name: 'AI Newz', type: 'telegram' },
+        original_url: 'https://t.me/ainewz/9001',
+        is_cluster: false,
+        cluster_id: null,
+        items_count: 1,
+        related_sources: [],
+        preview_image: null,
+      },
+      {
+        id: 9011,
+        title: 'Как квантизация влияет на качество ответов на русском',
+        summary: 'Набор из 40 тестовых запросов: суммаризация, код и вычитка.',
+        published_at: hoursAgo(3),
+        source: { id: -102, name: 'Habr', type: 'habr' },
+        original_url: 'https://habr.com/ru/articles/9011/',
+        is_cluster: false,
+        cluster_id: null,
+        items_count: 1,
+        related_sources: [],
+        preview_image: null,
+      },
+      {
+        id: 9012,
+        title: 'Опыт запуска 8B-моделей на ноутбуке для разработки',
+        summary: 'Пользователи делятся настройками контекста и расходом батареи.',
+        published_at: hoursAgo(5),
+        source: { id: -103, name: 'r/LocalLLaMA', type: 'reddit' },
+        original_url: 'https://www.reddit.com/r/LocalLLaMA/comments/9012/',
+        is_cluster: false,
+        cluster_id: null,
+        items_count: 1,
+        related_sources: [],
+        preview_image: null,
+      },
+    ],
+    images: [],
+    community_opinion: {
+      summary:
+        'Большинство участников сошлись на том, что для локальных заметок и черновиков хватает Q4_K_M, а для работы с кодом и длинным текстом важнее размер контекста и стабильность ответа.',
+      comment_count: 4,
+      generated_at: hoursAgo(1),
+    },
+    comments: [
+      {
+        id: 1,
+        external_id: 'c1',
+        parent_external_id: null,
+        reply_depth: 0,
+        author_label: 'mikhail_dev',
+        body_text:
+          'На 16 ГБ комфортнее всего держать контекст до 8K, иначе система начинает активно свопиться при открытом браузере.',
+        score: 28,
+        selection_bucket: 'top',
+        published_at: hoursAgo(2),
+      },
+      {
+        id: 2,
+        external_id: 'c2',
+        parent_external_id: 'c1',
+        reply_depth: 1,
+        author_label: 'anna_ml',
+        body_text:
+          'Подтверждаю. Плюс квантизация KV-кэша помогает сэкономить ещё около гигабайта без заметной просадки.',
+        score: 14,
+        selection_bucket: 'reply',
+        published_at: hoursAgo(2),
+      },
+      {
+        id: 3,
+        external_id: 'c3',
+        parent_external_id: null,
+        reply_depth: 0,
+        author_label: 'sergey_k',
+        body_text:
+          'Для русских формулировок разница между Q3 и Q4 ощущается сразу, ниже Q4 опускаться не стоит.',
+        score: 19,
+        selection_bucket: 'top',
+        published_at: hoursAgo(1),
+      },
+      {
+        id: 4,
+        external_id: 'c4',
+        parent_external_id: null,
+        reply_depth: 0,
+        author_label: 'oleg_n',
+        body_text:
+          'А вот для простых классификаций и коротких вытяжек локальный вариант полностью окупает отсутствие лимитов.',
+        score: 9,
+        selection_bucket: 'top',
+        published_at: hoursAgo(1),
+      },
+    ],
+  },
+  9002: {
+    id: 9002,
+    title:
+      'Как сократить время сборки TypeScript-монорепо в три раза без смены инструментов',
+    summary:
+      'Project references, строгие границы пакетов и кэш в CI дали трёхкратное ускорение на проекте из 18 пакетов.',
+    deep_summary:
+      '- Убрали циклические импорты между общими утилитами и UI-компонентами.\n- Включили incremental-проверку типов с отдельным кэшем `.tsbuildinfo` в CI.\n- Разделили сборку бандла и проверку типов в параллельные шаги.',
+    body_text:
+      'Полная история миграции: команда сначала измерила время проверки каждого пакета, выделила три самых тяжёлых зависимости и только после этого включила project references.',
+    author: 'd_kuznetsov',
+    published_at: hoursAgo(4),
+    original_url: 'https://habr.com/ru/articles/9002/',
+    source: { id: -102, name: 'Habr', type: 'habr' },
+    tags: ['TypeScript', 'Frontend', 'CI'],
+    extracted_entities: null,
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_items: [],
+    images: [],
+    community_opinion: null,
+    comments: [],
+  },
+  9003: {
+    id: 9003,
+    title: 'PostgreSQL 18: асинхронный ввод-вывод на практике',
+    summary:
+      'На реальной аналитической нагрузке наибольший выигрыш получили последовательные сканирования и чтение холодных данных.',
+    body_text:
+      'Подробный отчёт о настройке подсистемы ввода-вывода, сравнении режимов worker и io_uring на тестовом стенде, а также список ограничений для небольших виртуальных машин.',
+    author: 'r/PostgreSQL',
+    published_at: hoursAgo(7),
+    original_url: 'https://www.reddit.com/r/PostgreSQL/comments/9003/',
+    source: { id: -104, name: 'r/PostgreSQL', type: 'reddit' },
+    tags: ['PostgreSQL', 'Базы данных'],
+    extracted_entities: null,
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_items: [],
+    images: [],
+    community_opinion: null,
+    comments: [],
+  },
+  9004: {
+    id: 9004,
+    title: 'Разбор архитектуры уведомлений в крупном финтех-приложении',
+    summary:
+      'Как отделить критичные сообщения от сервисных, избежать дублей при повторах и быстро находить потерянные доставки.',
+    body_text:
+      'Текстовая расшифровка ключевых фрагментов доклада с описанием очередей, политик повтора и мониторинга задержек.',
+    author: 'Backend Conf',
+    published_at: hoursAgo(11),
+    original_url: 'https://www.youtube.com/watch?v=demo9004',
+    source: { id: -105, name: 'Backend Conf', type: 'youtube' },
+    tags: ['Архитектура', 'Backend'],
+    extracted_entities: null,
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_items: [],
+    images: [],
+    community_opinion: null,
+    comments: [],
+  },
+  9005: {
+    id: 9005,
+    title:
+      'Опыт перехода команды разработки с REST на типизированные контракты OpenAPI',
+    summary:
+      'Автогенерация типов на границе API помогла заранее ловить расхождения полей и сократила время ревью.',
+    body_text:
+      'Команда описала процесс согласования изменений схем до начала разработки интерфейса и показала, как устроен CI-прогон на совместимость контрактов.',
+    author: 'Product & Dev',
+    published_at: hoursAgo(16),
+    original_url: 'https://t.me/product_and_dev/9005',
+    source: { id: -106, name: 'Product & Dev', type: 'telegram' },
+    tags: ['OpenAPI', 'API', 'Команда'],
+    extracted_entities: null,
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_items: [],
+    images: [],
+    community_opinion: null,
+    comments: [],
+  },
+  9006: {
+    id: 9006,
+    title:
+      'Короткие заметки о доступности интерфейсов: фокус, контраст и клавиатурная навигация',
+    summary:
+      'Шесть быстрых проверок перед релизом, чтобы кнопки, поля и модальные окна оставались удобными всем пользователям.',
+    body_text:
+      'Список практик: видимый фокус на интерактивных элементах, минимальный размер кликабельной области 44×44 пикселя, контраст текста от 4.5:1 и корректное закрытие диалогов по Escape.',
+    author: 'ui_notes',
+    published_at: hoursAgo(23),
+    original_url: 'https://habr.com/ru/articles/9006/',
+    source: { id: -102, name: 'Habr', type: 'habr' },
+    tags: ['UI', 'Доступность'],
+    extracted_entities: null,
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_items: [],
+    images: [],
+    community_opinion: null,
+    comments: [],
+  },
+};
+
+export const DEMO_DIGEST_DETAILS: Record<number, DigestDetailResponse> = {
+  8001: {
+    id: 8001,
+    user_id: 0,
+    type: 'general',
+    title: 'Вечерний дайджест за сегодня',
+    display_title: 'Вечерний дайджест',
+    topic: null,
+    summary_text:
+      'Главное за последние сутки: тесты локальных моделей на 16 ГБ, ускорение сборки TypeScript-монорепо и практические замеры PostgreSQL 18.',
+    reading_time_minutes: 3,
+    main_story: {
+      order: 0,
+      title: 'Локальный запуск языковых моделей на 16 ГБ памяти',
+      body: 'Три источника сходятся: для заметок и черновиков достаточно Q4_K_M с контекстом до 8K, а для русского языка не стоит опускаться ниже Q4.',
+      sources: [
+        { name: 'AI Newz', url: 'https://t.me/ainewz/9001' },
+        { name: 'Habr', url: 'https://habr.com/ru/articles/9011/' },
+      ],
+      item_id: 9001,
+    },
+    other_stories: [
+      {
+        order: 1,
+        title: 'Сборка TypeScript-монорепо в три раза быстрее',
+        body: 'Project references и отдельный кэш типов в CI убрали лишние пересборки пакетов UI.',
+        sources: [{ name: 'Habr', url: 'https://habr.com/ru/articles/9002/' }],
+        item_id: 9002,
+      },
+      {
+        order: 2,
+        title: 'Асинхронный ввод-вывод в PostgreSQL 18',
+        body: 'Наибольший прирост скорости показали последовательные сканирования на NVMe.',
+        sources: [
+          {
+            name: 'r/PostgreSQL',
+            url: 'https://www.reddit.com/r/PostgreSQL/comments/9003/',
+          },
+        ],
+        item_id: 9003,
+      },
+    ],
+    period_start: hoursAgo(24),
+    period_end: hoursAgo(0),
+    items_count: 3,
+    is_favorite: false,
+    folder_id: null,
+    created_at: hoursAgo(1),
+    items: DEMO_FEED_ITEMS.slice(0, 3),
+  },
+  8002: {
+    id: 8002,
+    user_id: 0,
+    type: 'topic',
+    title: 'Дайджест по теме: Разработка и архитектура',
+    display_title: 'Разработка и архитектура',
+    topic: 'Разработка и архитектура',
+    summary_text:
+      'Подборка материалов про типизацию контрактов, архитектуру уведомлений и доступность интерфейсов.',
+    reading_time_minutes: 2,
+    main_story: {
+      order: 0,
+      title: 'Контракты OpenAPI вместо ручной синхронизации REST',
+      body: 'Генерация типов на границе сервисов снизила число регрессий при изменении полей API.',
+      sources: [
+        { name: 'Product & Dev', url: 'https://t.me/product_and_dev/9005' },
+      ],
+      item_id: 9005,
+    },
+    other_stories: [
+      {
+        order: 1,
+        title: 'Разделение уведомлений по приоритетам',
+        body: 'Транзакционные и сервисные очереди изолированы, чтобы всплески не задерживали критичные события.',
+        sources: [
+          {
+            name: 'Backend Conf',
+            url: 'https://www.youtube.com/watch?v=demo9004',
+          },
+        ],
+        item_id: 9004,
+      },
+      {
+        order: 2,
+        title: 'Чек-лист доступности перед релизом',
+        body: 'Фокус, контраст текста и тап-таргеты от 44×44 пикселя закрывают большинство базовых ошибок.',
+        sources: [{ name: 'Habr', url: 'https://habr.com/ru/articles/9006/' }],
+        item_id: 9006,
+      },
+    ],
+    period_start: hoursAgo(48),
+    period_end: hoursAgo(2),
+    items_count: 3,
+    is_favorite: false,
+    folder_id: null,
+    created_at: hoursAgo(5),
+    items: DEMO_FEED_ITEMS.slice(3, 6),
+  },
+};
+
+export const DEMO_DIGESTS_LIST: DigestListItem[] = Object.values(
+  DEMO_DIGEST_DETAILS,
+).map((detail) => ({
+  id: detail.id,
+  user_id: detail.user_id,
+  type: detail.type,
+  title: detail.title,
+  display_title: detail.display_title,
+  topic: detail.topic,
+  preview: detail.summary_text,
+  teaser: detail.summary_text,
+  reading_time_minutes: detail.reading_time_minutes,
+  period_start: detail.period_start,
+  period_end: detail.period_end,
+  items_count: detail.items_count,
+  is_favorite: detail.is_favorite,
+  folder_id: detail.folder_id ?? null,
+  created_at: detail.created_at,
+}));
