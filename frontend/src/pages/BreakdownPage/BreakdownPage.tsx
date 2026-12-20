@@ -1,15 +1,18 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   ChevronDown,
   ExternalLink,
   ImageOff,
-  MoreHorizontal,
   Share2,
 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { BookmarkButton } from '@/components/BookmarkButton/BookmarkButton';
+import { EmptyState } from '@/components/EmptyState/EmptyState';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
+import { FolderPickerSheet, ShareExportSheet } from '@/components/overlays';
 import { ReactionBar } from '@/components/ReactionBar/ReactionBar';
 import { SafeMarkdownText } from '@/components/SafeMarkdownText/SafeMarkdownText';
 import { DetailSkeleton } from '@/components/Skeleton/Skeleton';
@@ -18,17 +21,22 @@ import { TopBar } from '@/components/TopBar/TopBar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { DEMO_FEED_DETAILS, DEMO_FEED_ITEMS } from '@/guest/demoData';
+import { getGuestFeedHydration, setGuestReaction } from '@/guest/guestFeedHelpers';
+import { useBookmarkFlow } from '@/hooks/useBookmarkFlow';
 import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
+  hydrateGuestFeed,
   loadItemDetail,
-  toggleBookmark,
+  setReactionKey,
   toggleReaction,
 } from '@/store/feedSlice';
 import {
   selectFeedItemDetail,
   selectFeedItemDetailError,
   selectFeedItemDetailStatus,
+  selectIsGuestMode,
   selectIsItemBookmarked,
   selectItemReaction,
 } from '@/store/selectors';
@@ -38,13 +46,28 @@ import {
   type CommunityOpinion,
   type FeedItemDetail,
   type FeedItemImage,
+  type FeedbackType,
   type SourceComment,
 } from '@/types/api';
 import {
   getSafeExternalUrl,
+  isSafeImageUrl,
   pluralizeCommentsBy,
 } from '@/utils/formatDomain';
-import { formatFullDate, formatRelativeTime } from '@/utils/formatTime';
+import {
+  estimateReadingTimeMinutes,
+  formatReadingTimeMeta,
+  formatRelativeTime,
+} from '@/utils/formatTime';
+import {
+  buildItemMarkdown,
+  buildItemMarkdownFilename,
+} from '@/utils/itemMarkdown';
+
+const MAX_IMAGES = 10;
+const INITIAL_CHIP_COUNT = 5;
+const INITIAL_CLUSTER_SOURCES = 5;
+const MIN_COMMENTS_FOR_OPINION = 3;
 
 function extractEntityChips(detail: FeedItemDetail): string[] {
   const chips: string[] = [];
@@ -62,17 +85,16 @@ function extractEntityChips(detail: FeedItemDetail): string[] {
       }
     }
   }
-  return Array.from(new Set(chips)).slice(0, 8);
+  return Array.from(new Set(chips));
 }
 
-function isSafeImageUrl(url: string | null | undefined): boolean {
-  if (!url) {
-    return false;
-  }
-  if (url.startsWith('/') && !url.startsWith('//')) {
-    return true;
-  }
-  return getSafeExternalUrl(url) !== null;
+function shouldShowCommunityOpinion(detail: FeedItemDetail): boolean {
+  const commentsLen = detail.comments?.length ?? 0;
+  const opinionCount = detail.community_opinion?.comment_count ?? 0;
+  return (
+    commentsLen >= MIN_COMMENTS_FOR_OPINION ||
+    opinionCount >= MIN_COMMENTS_FOR_OPINION
+  );
 }
 
 function formatCommentScore(score: number): string {
@@ -94,27 +116,28 @@ function MediaBlock({
   failedImageIds: Record<string, boolean>;
   onImageError: (imageKey: string) => void;
 }) {
-  if (images.length === 0) {
+  const limitedImages = images.slice(0, MAX_IMAGES);
+  if (limitedImages.length === 0) {
     return null;
   }
 
-  const visibleImages = images.filter(
+  const visibleImages = limitedImages.filter(
     (img) => isSafeImageUrl(img.url) && !failedImageIds[`${itemId}:${img.id}`],
   );
 
   if (visibleImages.length === 0) {
     return (
-      <div className="flex items-center gap-3 rounded-card border border-dashed border-border-strong bg-secondary/60 px-4 py-3.5 text-muted-foreground">
+      <div className="flex items-center gap-3 rounded-card border border-dashed border-border-strong bg-surface-subtle/60 px-4 py-3.5 text-text-muted">
         <ImageOff
           className="size-[18px] shrink-0"
           strokeWidth={1.8}
           aria-hidden="true"
         />
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium text-foreground">
+          <span className="truncate text-body-medium text-text-primary">
             Материал: {sourceName}
           </span>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-caption text-text-muted">
             Изображение не загружено
           </span>
         </div>
@@ -132,11 +155,11 @@ function MediaBlock({
               src={img.url}
               alt={img.caption || title}
               loading={index === 0 ? undefined : 'lazy'}
-              className="w-full rounded-card border border-border object-cover"
+              className="w-full rounded-card border border-border-default object-cover"
               onError={() => onImageError(imageKey)}
             />
             {img.caption && (
-              <figcaption className="text-xs leading-4 text-muted-foreground">
+              <figcaption className="text-caption text-text-muted">
                 {img.caption}
               </figcaption>
             )}
@@ -152,13 +175,13 @@ function OpinionSection({ opinion }: { opinion?: CommunityOpinion | null }) {
 
   return (
     <section aria-label="Мнение сообщества">
-      <Card className="gap-2 rounded-card border-border bg-secondary p-4 shadow-none">
+      <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
         <div className="flex flex-wrap items-baseline gap-1.5">
-          <h2 className="m-0 text-sm leading-5 font-semibold text-foreground">
+          <h2 className="m-0 text-body-semibold text-text-primary">
             Мнение сообщества
           </h2>
           {opinion && (
-            <span className="text-xs leading-4 text-muted-foreground">
+            <span className="text-caption text-text-muted">
               · {pluralizeCommentsBy(opinion.comment_count)}
             </span>
           )}
@@ -166,10 +189,10 @@ function OpinionSection({ opinion }: { opinion?: CommunityOpinion | null }) {
         {summary ? (
           <SafeMarkdownText
             text={summary}
-            className="text-sm leading-5 font-normal text-foreground"
+            className="text-body font-normal text-text-primary"
           />
         ) : (
-          <p className="m-0 text-sm leading-5 text-muted-foreground">
+          <p className="m-0 text-body text-text-muted">
             Мнение сообщества пока не сформировано.
           </p>
         )}
@@ -184,16 +207,16 @@ function CommentsSection({ comments }: { comments?: SourceComment[] }) {
   }
 
   return (
-    <details className="group rounded-card border border-border bg-card">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
+    <details className="group rounded-card border border-border-default bg-surface-card">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-body-medium text-text-primary [&::-webkit-details-marker]:hidden">
         <span>Показать комментарии ({comments.length})</span>
         <ChevronDown
-          className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+          className="size-4 shrink-0 text-text-muted transition-transform group-open:rotate-180"
           strokeWidth={1.8}
           aria-hidden="true"
         />
       </summary>
-      <div className="flex flex-col gap-2.5 border-t border-border px-4 py-3">
+      <div className="flex flex-col gap-2.5 border-t border-border-default px-4 py-3">
         {comments.map((comment) => {
           const depth = Math.max(0, Math.min(comment.reply_depth, 4));
           const score = comment.score;
@@ -202,24 +225,24 @@ function CommentsSection({ comments }: { comments?: SourceComment[] }) {
               key={comment.id}
               className={cn(
                 'flex flex-col gap-1',
-                depth > 0 && 'border-l-2 border-border pl-2.5',
+                depth > 0 && 'border-l-2 border-border-default pl-2.5',
               )}
               style={depth > 0 ? { marginLeft: `${depth * 14}px` } : undefined}
             >
-              <div className="flex flex-wrap items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-                <span className="font-semibold text-foreground">
+              <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
+                <span className="font-semibold text-text-primary">
                   {comment.author_label?.trim() || 'Участник'}
                 </span>
                 {comment.published_at && (
                   <span>· {formatRelativeTime(comment.published_at)}</span>
                 )}
                 {score !== null && score !== undefined && (
-                  <span className="ml-auto font-mono text-xs font-medium text-muted-foreground">
+                  <span className="ml-auto font-mono text-caption-medium text-text-muted">
                     {formatCommentScore(score)}
                   </span>
                 )}
               </div>
-              <p className="m-0 break-words text-sm leading-5 text-foreground">
+              <p className="m-0 break-words text-body text-text-primary">
                 {comment.body_text}
               </p>
             </article>
@@ -231,7 +254,7 @@ function CommentsSection({ comments }: { comments?: SourceComment[] }) {
 }
 
 const iconButtonClass =
-  'size-11 shrink-0 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary';
+  'size-11 shrink-0 rounded-input border-border-default bg-surface-elevated text-text-primary shadow-none hover:bg-surface-subtle';
 
 export function BreakdownPage() {
   const { id } = useParams<{ id: string }>();
@@ -239,11 +262,10 @@ export function BreakdownPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const [failedImageIds, setFailedImageIds] = useState<
-    Record<string, boolean>
-  >({});
-
-  const detail = useAppSelector((state) => selectFeedItemDetail(state, itemId));
+  const isGuest = useAppSelector(selectIsGuestMode);
+  const storeDetail = useAppSelector((state) =>
+    selectFeedItemDetail(state, itemId),
+  );
   const status = useAppSelector((state) =>
     selectFeedItemDetailStatus(state, itemId),
   );
@@ -255,16 +277,46 @@ export function BreakdownPage() {
   );
   const reaction = useAppSelector((state) => selectItemReaction(state, itemId));
 
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [shareOpen, setShareOpen] = useState(false);
+  const [chipsExpanded, setChipsExpanded] = useState(false);
+  const [sourcesExpanded, setSourcesExpanded] = useState(false);
+
   const activeRequestRef = useRef<{ abort: () => void } | null>(null);
+  const bookmarkFlow = useBookmarkFlow(isGuest);
+
+  const detail = storeDetail ?? (isGuest ? DEMO_FEED_DETAILS[itemId] : undefined);
+
+  useEffect(() => {
+    setChipsExpanded(false);
+    setSourcesExpanded(false);
+  }, [itemId]);
 
   useEffect(() => {
     if (!Number.isFinite(itemId) || itemId < 1) {
       return;
     }
-    if (!detail && status === 'idle') {
+    if (isGuest) {
+      if (!storeDetail && DEMO_FEED_DETAILS[itemId]) {
+        const hydration = getGuestFeedHydration();
+        dispatch(
+          hydrateGuestFeed({
+            items: DEMO_FEED_ITEMS,
+            detailsById: DEMO_FEED_DETAILS,
+            bookmarkedKeys: hydration.bookmarkedKeys,
+            reactionsByKey: hydration.reactionsByKey,
+            hiddenIds: hydration.hiddenIds,
+          }),
+        );
+      }
+      return;
+    }
+    if (!storeDetail && status === 'idle') {
       activeRequestRef.current = dispatch(loadItemDetail(itemId));
     }
-  }, [itemId, detail, status, dispatch]);
+  }, [itemId, isGuest, storeDetail, status, dispatch]);
 
   useEffect(() => {
     return () => {
@@ -273,39 +325,48 @@ export function BreakdownPage() {
     };
   }, [itemId]);
 
+  const markdownContent = useMemo(
+    () => (detail ? buildItemMarkdown(detail) : ''),
+    [detail],
+  );
+  const markdownFilename = useMemo(
+    () => (detail ? buildItemMarkdownFilename(detail) : 'upivo-material.md'),
+    [detail],
+  );
+
   const handleBack = () => {
     navigate('/feed');
-  };
-
-  const handleStub = (label: string) => {
-    dispatch(showToast(`${label} скоро появится`));
   };
 
   const handleImageError = (imageKey: string) => {
     setFailedImageIds((prev) => ({ ...prev, [imageKey]: true }));
   };
 
-  if (!Number.isFinite(itemId) || itemId < 1) {
+  const isInvalidId = !Number.isFinite(itemId) || itemId < 1;
+  const isGuestMissing = isGuest && !isInvalidId && !detail;
+  const isNotFound =
+    isInvalidId ||
+    isGuestMissing ||
+    (!detail && status === 'failed' && error === 'Материал не найден');
+
+  if (isNotFound) {
     return (
       <MobileShell>
         <TopBar variant="back" title="Разбор" onBack={handleBack} />
         <main className="flex flex-1 flex-col gap-4 p-4">
-          <Card className="items-center gap-3 rounded-card border-border bg-secondary px-4 py-5 text-center shadow-none">
-            <p className="m-0 text-sm text-zinc-600">Материал не найден</p>
-            <Button
-              type="button"
-              className="h-[52px] rounded-button px-5 text-sm font-semibold"
-              onClick={handleBack}
-            >
-              Вернуться в ленту
-            </Button>
-          </Card>
+          <EmptyState
+            variant="empty"
+            title="Пост или дайджест не найден"
+            description="Возможно, материал был удалён или ссылка устарела."
+            actionLabel="Вернуться в ленту"
+            onAction={handleBack}
+          />
         </main>
       </MobileShell>
     );
   }
 
-  if (!detail && (status === 'loading' || status === 'idle')) {
+  if (!detail && !isGuest && (status === 'loading' || status === 'idle')) {
     return (
       <MobileShell>
         <TopBar variant="back" title="Разбор" onBack={handleBack} />
@@ -319,23 +380,15 @@ export function BreakdownPage() {
       <MobileShell>
         <TopBar variant="back" title="Разбор" onBack={handleBack} />
         <main className="flex flex-1 flex-col gap-4 p-4">
-          <Card
-            className="items-center gap-3 rounded-card border-border bg-secondary px-4 py-5 text-center shadow-none"
-            role="alert"
-          >
-            <p className="m-0 text-sm text-zinc-600">
-              {error ?? 'Не удалось загрузить разбор'}
-            </p>
-            <Button
-              type="button"
-              className="h-[52px] rounded-button px-5 text-sm font-semibold"
-              onClick={() => {
-                activeRequestRef.current = dispatch(loadItemDetail(itemId));
-              }}
-            >
-              Повторить
-            </Button>
-          </Card>
+          <EmptyState
+            variant="error"
+            title="Не удалось загрузить разбор"
+            description={error ?? 'Ошибка на сервере. Попробуйте ещё раз.'}
+            actionLabel="Повторить"
+            onAction={() => {
+              activeRequestRef.current = dispatch(loadItemDetail(itemId));
+            }}
+          />
         </main>
       </MobileShell>
     );
@@ -346,18 +399,44 @@ export function BreakdownPage() {
   }
 
   const ref = getTargetRef(detail);
+  const displayTitle = detail.title?.trim() || 'Без названия';
   const deepSummary = detail.deep_summary?.trim();
   const summaryText = detail.summary?.trim();
+  const primaryText = deepSummary || summaryText || detail.body_text || '';
+  const readingMeta = formatReadingTimeMeta(
+    estimateReadingTimeMinutes(primaryText),
+    detail.published_at,
+  );
+  const topicTag = detail.tags?.[0]?.trim() || null;
+  const chips = extractEntityChips(detail);
+  const visibleChips = chipsExpanded ? chips : chips.slice(0, INITIAL_CHIP_COUNT);
+  const hiddenChipsCount = chips.length - visibleChips.length;
+  const showOpinion = shouldShowCommunityOpinion(detail);
+  const safeShareUrl =
+    getSafeExternalUrl(detail.original_url) ??
+    `${window.location.origin}/item/${detail.id}`;
 
   const onToggleBookmark = () =>
-    void dispatch(
-      toggleBookmark({
-        targetType: ref.targetType,
-        targetId: ref.targetId,
-      }),
+    void bookmarkFlow.handleToggleBookmark(
+      ref.targetType,
+      ref.targetId,
+      bookmarked,
     );
 
-  const onReact = (nextReaction: 'interested' | 'not_interested') =>
+  const onReact = (nextReaction: FeedbackType) => {
+    const resolved = reaction === nextReaction ? undefined : nextReaction;
+    if (isGuest) {
+      setGuestReaction(ref.targetType, ref.targetId, resolved, false);
+      dispatch(setReactionKey({ key: ref.targetKey, reaction: resolved }));
+      if (resolved === 'not_interested') {
+        dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
+      }
+      return;
+    }
+
+    if (resolved === 'not_interested') {
+      dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
+    }
     void dispatch(
       toggleReaction({
         targetType: ref.targetType,
@@ -365,10 +444,65 @@ export function BreakdownPage() {
         reaction: nextReaction,
       }),
     );
+  };
+
+  const shareButton = (
+    <Button
+      type="button"
+      variant="outline"
+      size="icon"
+      className={iconButtonClass}
+      onClick={() => setShareOpen(true)}
+      aria-label="Поделиться"
+    >
+      <Share2 className="size-[19px]" strokeWidth={1.8} />
+    </Button>
+  );
+
+  const overlays = (
+    <>
+      <ShareExportSheet
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        title={displayTitle}
+        shareUrl={safeShareUrl}
+        markdownContent={markdownContent}
+        markdownFilename={markdownFilename}
+        onCopied={() =>
+          dispatch(
+            showToast({ message: 'Ссылка скопирована', tone: 'success' }),
+          )
+        }
+        onCopyError={() =>
+          dispatch(
+            showToast({
+              message: 'Не удалось скопировать ссылку',
+              tone: 'error',
+            }),
+          )
+        }
+        onExported={() =>
+          dispatch(showToast({ message: 'Файл сохранён', tone: 'success' }))
+        }
+      />
+      <FolderPickerSheet
+        open={bookmarkFlow.pickerOpen}
+        onClose={bookmarkFlow.closePicker}
+        folders={bookmarkFlow.folders}
+        selectedFolderId={bookmarkFlow.selectedFolderId}
+        saving={bookmarkFlow.savingFolder}
+        onSelect={(folderId) => void bookmarkFlow.handleSelectFolder(folderId)}
+      />
+    </>
+  );
 
   if (detail.is_cluster) {
-    const chips = extractEntityChips(detail);
     const sourcesCount = detail.related_items.length || detail.items_count;
+    const visibleSources = sourcesExpanded
+      ? detail.related_items
+      : detail.related_items.slice(0, INITIAL_CLUSTER_SOURCES);
+    const hasMoreSources = detail.related_items.length > INITIAL_CLUSTER_SOURCES;
+
     const footerLinksMap = new Map<string, { name: string; url: string }>();
     for (const sourceItem of detail.related_items) {
       const safeUrl = getSafeExternalUrl(sourceItem.original_url);
@@ -384,57 +518,39 @@ export function BreakdownPage() {
     return (
       <MobileShell>
         <TopBar
-          variant="cluster"
+          variant="back"
           title="Разбор новости"
           onBack={handleBack}
-          rightSlot={
-            <>
-              <BookmarkButton active={bookmarked} onToggle={onToggleBookmark} />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className={iconButtonClass}
-                onClick={() => handleStub('Поделиться')}
-                aria-label="Поделиться"
-              >
-                <Share2 className="size-[19px]" strokeWidth={1.8} />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className={iconButtonClass}
-                onClick={() => handleStub('Дополнительные действия')}
-                aria-label="Ещё"
-              >
-                <MoreHorizontal className="size-5" strokeWidth={1.8} />
-              </Button>
-            </>
-          }
+          rightSlot={shareButton}
         />
 
         <main className="flex flex-1 flex-col gap-4 p-4">
           <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
-            <SourceBadge
-              isCluster
-              clusterPrefix="Объединено"
-              itemsCount={sourcesCount}
-            />
-            {detail.published_at && (
-              <span className="text-xs leading-4 text-zinc-600">
-                {formatFullDate(detail.published_at)}
-              </span>
-            )}
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <SourceBadge
+                isCluster
+                clusterPrefix="Объединено"
+                itemsCount={sourcesCount}
+              />
+              {topicTag && (
+                <Badge
+                  variant="secondary"
+                  className="rounded-sm border border-border-default bg-surface-subtle px-2 py-0.5 text-caption-medium text-text-secondary"
+                >
+                  {topicTag}
+                </Badge>
+              )}
+            </div>
+            <span className="text-caption text-text-muted">{readingMeta}</span>
           </div>
 
-          <h1 className="m-0 break-words text-xl leading-6 font-semibold tracking-normal text-foreground">
-            {detail.title}
+          <h1 className="m-0 break-words text-h2 text-text-primary">
+            {displayTitle}
           </h1>
 
           <MediaBlock
             itemId={detail.id}
-            title={detail.title}
+            title={displayTitle}
             sourceName={detail.source.name}
             images={detail.images ?? []}
             failedImageIds={failedImageIds}
@@ -443,21 +559,25 @@ export function BreakdownPage() {
 
           {deepSummary ? (
             <section aria-label="Глубокий разбор">
-              <Card className="gap-2 rounded-card border-border bg-secondary p-4 shadow-none">
-                <SafeMarkdownText
-                  text={deepSummary}
-                  className="text-sm leading-5 font-normal text-foreground"
-                />
+              <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+                <div style={{ fontSize: 'var(--reading-font-size)' }}>
+                  <SafeMarkdownText
+                    text={deepSummary}
+                    className="leading-[1.55] font-normal text-text-primary"
+                  />
+                </div>
               </Card>
             </section>
           ) : (
             summaryText && (
               <section aria-label="Сводка">
-                <Card className="gap-2 rounded-card border-border bg-secondary p-4 shadow-none">
-                  <SafeMarkdownText
-                    text={summaryText}
-                    className="text-sm leading-5 font-normal text-foreground"
-                  />
+                <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+                  <div style={{ fontSize: 'var(--reading-font-size)' }}>
+                    <SafeMarkdownText
+                      text={summaryText}
+                      className="leading-[1.55] font-normal text-text-primary"
+                    />
+                  </div>
                 </Card>
               </section>
             )
@@ -465,53 +585,64 @@ export function BreakdownPage() {
 
           {chips.length > 0 && (
             <div className="flex flex-wrap gap-2" aria-label="Ключевые темы">
-              {chips.map((chip) => (
+              {visibleChips.map((chip) => (
                 <Badge
                   key={chip}
                   variant="secondary"
-                  className="rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-zinc-600"
+                  className="rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption-medium text-text-secondary"
                 >
                   {chip}
                 </Badge>
               ))}
+              {!chipsExpanded && hiddenChipsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setChipsExpanded(true)}
+                  className="inline-flex min-h-7 items-center rounded-full border border-border-default bg-surface-elevated px-2.5 py-1 text-caption-semibold text-action-primary hover:bg-action-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                >
+                  +{hiddenChipsCount}
+                </button>
+              )}
             </div>
           )}
 
-          <OpinionSection opinion={detail.community_opinion} />
+          {showOpinion && <OpinionSection opinion={detail.community_opinion} />}
 
           <CommentsSection comments={detail.comments} />
 
           <div>
             <ReactionBar
-              leftSlot={<span>Оцените разбор</span>}
+              leftSlot={
+                <BookmarkButton active={bookmarked} onToggle={onToggleBookmark} />
+              }
               reaction={reaction}
               onReact={onReact}
             />
           </div>
 
           <section className="flex flex-col gap-2.5">
-            <h2 className="m-0 text-base font-semibold text-foreground">
+            <h2 className="m-0 text-h3 text-text-primary">
               Источники ({sourcesCount})
             </h2>
 
-            {detail.related_items.map((sourceItem) => {
+            {visibleSources.map((sourceItem) => {
               const safeUrl = getSafeExternalUrl(sourceItem.original_url);
               const itemSummary = sourceItem.summary?.trim();
               return (
                 <Card
                   key={sourceItem.id}
-                  className="flex-row items-start justify-between gap-2.5 rounded-card border-border bg-card py-3 pr-3 pl-3.5 shadow-none"
+                  className="flex-row items-start justify-between gap-2.5 rounded-card border-border-default bg-surface-card py-3 pr-3 pl-3.5 shadow-none"
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="text-xs font-semibold text-muted-foreground">
+                    <span className="text-caption-semibold text-text-muted">
                       {sourceItem.source.name} ·{' '}
                       {formatRelativeTime(sourceItem.published_at)}
                     </span>
-                    <p className="m-0 break-words text-sm leading-[1.4] font-medium text-foreground">
-                      {sourceItem.title}
+                    <p className="m-0 break-words text-body-medium text-text-primary">
+                      {sourceItem.title?.trim() || 'Без названия'}
                     </p>
                     {itemSummary && itemSummary !== '...' && (
-                      <p className="m-0 break-words text-xs leading-4 text-zinc-600">
+                      <p className="m-0 break-words text-caption text-text-secondary">
                         <SafeMarkdownText text={itemSummary} inline />
                       </p>
                     )}
@@ -539,11 +670,24 @@ export function BreakdownPage() {
                 </Card>
               );
             })}
+
+            {hasMoreSources && (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 min-h-11 w-full rounded-button border-border-default bg-surface-elevated text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
+                onClick={() => setSourcesExpanded((prev) => !prev)}
+              >
+                {sourcesExpanded
+                  ? 'Свернуть'
+                  : `Показать все (${detail.related_items.length})`}
+              </Button>
+            )}
           </section>
 
           {footerLinks.length > 0 && (
-            <footer className="border-t border-border pt-3 text-xs leading-5 text-muted-foreground">
-              <span className="font-medium text-foreground">Источники:</span>{' '}
+            <footer className="border-t border-border-default pt-3 text-caption leading-5 text-text-muted">
+              <span className="font-medium text-text-primary">Источники:</span>{' '}
               {footerLinks.map((link, index) => (
                 <Fragment key={link.url}>
                   {index > 0 && ', '}
@@ -551,7 +695,7 @@ export function BreakdownPage() {
                     href={link.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-primary underline underline-offset-2 hover:text-primary/80"
+                    className="text-action-primary underline underline-offset-2 hover:text-action-primary-pressed"
                   >
                     {link.name}
                   </a>
@@ -560,66 +704,111 @@ export function BreakdownPage() {
             </footer>
           )}
         </main>
+
+        {overlays}
       </MobileShell>
     );
   }
 
+  const originalUnavailable = !detail.body_text?.trim();
+
   return (
     <MobileShell>
-      <TopBar variant="back" title="Разбор" onBack={handleBack} />
+      <TopBar
+        variant="back"
+        title="Разбор"
+        onBack={handleBack}
+        rightSlot={shareButton}
+      />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
-        <div className="flex min-h-6 items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <SourceBadge
               sourceName={detail.source.name}
               sourceType={detail.source.type}
             />
             {detail.author && (
-              <span className="truncate text-xs leading-4 text-zinc-600">
+              <span className="truncate text-caption text-text-secondary">
                 {detail.author}
               </span>
             )}
+            {topicTag && (
+              <Badge
+                variant="secondary"
+                className="rounded-sm border border-border-default bg-surface-subtle px-2 py-0.5 text-caption-medium text-text-secondary"
+              >
+                {topicTag}
+              </Badge>
+            )}
           </div>
-          {detail.published_at && (
-            <span className="shrink-0 text-xs leading-4 text-zinc-600">
-              {formatFullDate(detail.published_at)}
-            </span>
-          )}
+          <span className="shrink-0 text-caption text-text-muted">
+            {readingMeta}
+          </span>
         </div>
 
-        <h1 className="m-0 break-words text-xl leading-6 font-semibold tracking-normal text-foreground">
-          {detail.title}
+        <h1 className="m-0 break-words text-h2 text-text-primary">
+          {displayTitle}
         </h1>
 
         <MediaBlock
           itemId={detail.id}
-          title={detail.title}
+          title={displayTitle}
           sourceName={detail.source.name}
           images={detail.images ?? []}
           failedImageIds={failedImageIds}
           onImageError={handleImageError}
         />
 
+        {originalUnavailable && (
+          <InfoBanner
+            tone="warning"
+            icon={<AlertTriangle className="size-[18px]" strokeWidth={1.9} />}
+            title="Источник недоступен"
+            description="Оригинал сейчас недоступен, показываем сохранённый разбор"
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 min-h-11 rounded-input border-border-warning bg-surface-elevated px-3.5 text-ui-medium text-status-warning shadow-none hover:bg-surface-warning"
+                onClick={() => {
+                  if (isGuest) {
+                    navigate(`/item/${detail.id}/source_reader`);
+                    return;
+                  }
+                  activeRequestRef.current?.abort();
+                  activeRequestRef.current = dispatch(loadItemDetail(itemId));
+                }}
+              >
+                Повторить открытие оригинала
+              </Button>
+            }
+          />
+        )}
+
         {deepSummary ? (
           <section aria-label="Глубокий разбор">
-            <Card className="gap-2 rounded-card border-border bg-secondary p-4 shadow-none">
-              <SafeMarkdownText
-                text={deepSummary}
-                className="text-sm leading-5 font-normal text-foreground"
-              />
+            <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+              <div style={{ fontSize: 'var(--reading-font-size)' }}>
+                <SafeMarkdownText
+                  text={deepSummary}
+                  className="leading-[1.55] font-normal text-text-primary"
+                />
+              </div>
             </Card>
           </section>
         ) : (
           <section aria-label="Сводка">
-            <Card className="gap-2 rounded-card border-border bg-secondary p-4 shadow-none">
+            <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
               {summaryText ? (
-                <SafeMarkdownText
-                  text={summaryText}
-                  className="text-sm leading-5 font-normal text-foreground"
-                />
+                <div style={{ fontSize: 'var(--reading-font-size)' }}>
+                  <SafeMarkdownText
+                    text={summaryText}
+                    className="leading-[1.55] font-normal text-text-primary"
+                  />
+                </div>
               ) : (
-                <p className="m-0 text-sm leading-5 font-normal text-muted-foreground">
+                <p className="m-0 text-body font-normal text-text-muted">
                   Выжимка для этого материала пока не готова.
                 </p>
               )}
@@ -627,7 +816,30 @@ export function BreakdownPage() {
           </section>
         )}
 
-        <OpinionSection opinion={detail.community_opinion} />
+        {chips.length > 0 && (
+          <div className="flex flex-wrap gap-2" aria-label="Ключевые темы">
+            {visibleChips.map((chip) => (
+              <Badge
+                key={chip}
+                variant="secondary"
+                className="rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption-medium text-text-secondary"
+              >
+                {chip}
+              </Badge>
+            ))}
+            {!chipsExpanded && hiddenChipsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setChipsExpanded(true)}
+                className="inline-flex min-h-7 items-center rounded-full border border-border-default bg-surface-elevated px-2.5 py-1 text-caption-semibold text-action-primary hover:bg-action-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+              >
+                +{hiddenChipsCount}
+              </button>
+            )}
+          </div>
+        )}
+
+        {showOpinion && <OpinionSection opinion={detail.community_opinion} />}
 
         <CommentsSection comments={detail.comments} />
 
@@ -643,13 +855,15 @@ export function BreakdownPage() {
 
         <Button
           type="button"
-          className="h-[52px] w-full rounded-button px-6 text-sm leading-5 font-semibold"
+          className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
           onClick={() => navigate(`/item/${detail.id}/source_reader`)}
         >
           <BookOpen className="size-[18px]" strokeWidth={2} />
           <span>Открыть первоисточник</span>
         </Button>
       </main>
+
+      {overlays}
     </MobileShell>
   );
 }

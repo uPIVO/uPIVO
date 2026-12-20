@@ -50,3 +50,13 @@ export {
 export { StepperRow, type StepperRowProps } from './StepperRow/StepperRow';
 export { Toast } from './Toast/Toast';
 export { TopBar, type TopBarProps } from './TopBar/TopBar';
+export {
+  FilterSheet,
+  FolderPickerSheet,
+  ShareExportSheet,
+  type FilterSheetProps,
+  type FilterSourceOption,
+  type FolderPickerOption,
+  type FolderPickerSheetProps,
+  type ShareExportSheetProps,
+} from './overlays';

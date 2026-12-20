@@ -274,11 +274,11 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
       screen.queryByText('Изображение не загружено'),
     ).not.toBeInTheDocument();
 
-    // Missing community opinion visible state
-    expect(screen.getByText('Мнение сообщества')).toBeInTheDocument();
+    // Community opinion is hidden when fewer than 3 comments exist (spec FR-008)
+    expect(screen.queryByText('Мнение сообщества')).not.toBeInTheDocument();
     expect(
-      screen.getByText('Мнение сообщества пока не сформировано.'),
-    ).toBeInTheDocument();
+      screen.queryByText('Мнение сообщества пока не сформировано.'),
+    ).not.toBeInTheDocument();
 
     // Related items & '...' hidden
     expect(screen.getByText('Источники (3)')).toBeInTheDocument();
@@ -341,7 +341,9 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
     expect(screen.getByText('Vite 6').tagName).toBe('STRONG');
     expect(screen.getByText('Environment API').tagName).toBe('CODE');
-    expect(screen.getByText('· по 1 комментарию')).toBeInTheDocument();
+    // Only 1 comment (< 3): Мнение сообщества must remain hidden
+    expect(screen.queryByText('Мнение сообщества')).not.toBeInTheDocument();
+    expect(screen.queryByText('· по 1 комментарию')).not.toBeInTheDocument();
   });
 
   it('handles deep_summary: null and summary: null on single post gracefully without crashing', async () => {
@@ -374,7 +376,223 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
       screen.queryByText('Изображение не загружено'),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText('Мнение сообщества пока не сформировано.'),
+      screen.queryByText('Мнение сообщества пока не сформировано.'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Мнение сообщества')).not.toBeInTheDocument();
+  });
+
+  it('shows Мнение сообщества at 3 comments and strictly hides it at 2 comments', async () => {
+    const baseDetail: FeedItemDetail = {
+      id: 500,
+      title: 'Тест порога комментариев',
+      summary: 'Сводка',
+      body_text: 'Полный текст',
+      author: 'Автор',
+      published_at: new Date().toISOString(),
+      original_url: 'https://habr.com/ru/articles/500/',
+      source: { id: 1, name: 'Habr', type: 'habr' },
+      tags: ['Backend'],
+      extracted_entities: null,
+      is_cluster: false,
+      cluster_id: null,
+      items_count: 1,
+      related_items: [],
+      images: [],
+      community_opinion: {
+        summary: 'Сообщество разделилось.',
+        comment_count: 2,
+        generated_at: new Date().toISOString(),
+      },
+      comments: [
+        {
+          id: 1,
+          external_id: 'c1',
+          parent_external_id: null,
+          reply_depth: 0,
+          author_label: 'A',
+          body_text: 'Первый',
+          score: 1,
+          selection_bucket: 'top',
+          published_at: null,
+        },
+        {
+          id: 2,
+          external_id: 'c2',
+          parent_external_id: null,
+          reply_depth: 0,
+          author_label: 'B',
+          body_text: 'Второй',
+          score: 2,
+          selection_bucket: 'top',
+          published_at: null,
+        },
+      ],
+    };
+
+    const { unmount } = await renderBreakdown(baseDetail);
+    expect(await screen.findByText('Тест порога комментариев')).toBeInTheDocument();
+    expect(screen.queryByText('Мнение сообщества')).not.toBeInTheDocument();
+    unmount();
+
+    const detailThree: FeedItemDetail = {
+      ...baseDetail,
+      id: 501,
+      community_opinion: {
+        summary: 'Сообщество поддерживает обновление.',
+        comment_count: 3,
+        generated_at: new Date().toISOString(),
+      },
+      comments: [
+        ...(baseDetail.comments ?? []),
+        {
+          id: 3,
+          external_id: 'c3',
+          parent_external_id: null,
+          reply_depth: 0,
+          author_label: 'C',
+          body_text: 'Третий',
+          score: 5,
+          selection_bucket: 'top',
+          published_at: null,
+        },
+      ],
+    };
+
+    await renderBreakdown(detailThree);
+    expect(await screen.findByText('Мнение сообщества')).toBeInTheDocument();
+    expect(
+      screen.getByText('Сообщество поддерживает обновление.'),
     ).toBeInTheDocument();
+  });
+
+  it('shows 404 empty state when item detail returns 404', async () => {
+    vi.spyOn(httpClient, 'request').mockImplementation(async (config) => {
+      const url = config.url ?? '';
+      if (url.includes('/api/auth/login')) {
+        return axiosResponse({
+          token: 'test-token',
+          token_type: 'bearer',
+          user_id: 1,
+          email: 'u@e.ru',
+        });
+      }
+      if (url.includes('/api/feed/99999')) {
+        const err = new Error('Not found') as Error & {
+          isAxiosError: boolean;
+          response: { status: number; data: { detail: string } };
+        };
+        err.isAxiosError = true;
+        err.response = { status: 404, data: { detail: 'Материал не найден' } };
+        throw err;
+      }
+      return axiosResponse({});
+    });
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/item/99999']}>
+          <Routes>
+            <Route path="/item/:id" element={<BreakdownPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText('Пост или дайджест не найден'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Вернуться в ленту' }),
+    ).toBeInTheDocument();
+  });
+
+  it('loads demo breakdown in guest mode with zero API calls and opens ShareExportSheet without Telegram-bot', async () => {
+    const requestMock = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+    store.dispatch({ type: 'auth/enterGuestMode' });
+
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/item/9001']}>
+          <Routes>
+            <Route path="/item/:id" element={<BreakdownPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Мнение сообщества')).toBeInTheDocument();
+    expect(requestMock).not.toHaveBeenCalled();
+
+    // Reading time format check (never "Разбор - N мин")
+    expect(screen.getByText(/мин чтения/)).toBeInTheDocument();
+    expect(screen.queryByText(/Разбор\s*[-–—]\s*\d+\s*мин/i)).not.toBeInTheDocument();
+
+    // Open ShareExportSheet
+    await user.click(screen.getByRole('button', { name: 'Поделиться' }));
+    expect(screen.getByText('Поделиться и экспорт')).toBeInTheDocument();
+    expect(screen.getByText('Скопировать ссылку')).toBeInTheDocument();
+    expect(
+      screen.getByText('Экспортировать в Markdown (.md)'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Telegram/i)).not.toBeInTheDocument();
+  });
+
+  it('collapses cluster related sources at 5 items and expands on click, plus collapses entity chips with +N', async () => {
+    const relatedItems = Array.from({ length: 7 }, (_, i) => ({
+      id: 600 + i,
+      title: `Связанный материал ${i + 1}`,
+      summary: 'Кратко',
+      published_at: new Date().toISOString(),
+      source: { id: i + 1, name: `Source ${i + 1}`, type: 'habr' as const },
+      original_url: `https://habr.com/ru/articles/${600 + i}/`,
+      is_cluster: false,
+      cluster_id: null,
+      items_count: 1,
+      related_sources: [],
+      preview_image: null,
+    }));
+
+    const detail: FeedItemDetail = {
+      id: 600,
+      title: 'Большой сюжет',
+      summary: 'Сводка сюжета',
+      body_text: '',
+      author: null,
+      published_at: new Date().toISOString(),
+      original_url: 'https://habr.com/ru/articles/600/',
+      source: { id: 1, name: 'Habr', type: 'habr' },
+      tags: ['Тег1', 'Тег2', 'Тег3', 'Тег4', 'Тег5', 'Тег6', 'Тег7'],
+      extracted_entities: null,
+      is_cluster: true,
+      cluster_id: 77,
+      items_count: 7,
+      related_items: relatedItems,
+      images: [],
+      community_opinion: null,
+      comments: [],
+    };
+
+    const user = userEvent.setup();
+    await renderBreakdown(detail);
+
+    expect(await screen.findByText('Связанный материал 5')).toBeInTheDocument();
+    expect(screen.queryByText('Связанный материал 6')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Показать все (7)' }));
+    expect(screen.getByText('Связанный материал 7')).toBeInTheDocument();
+
+    // Entity chips collapsed with +2
+    expect(screen.queryByText('Тег6')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '+2' }));
+    expect(screen.getByText('Тег6')).toBeInTheDocument();
+    expect(screen.getByText('Тег7')).toBeInTheDocument();
   });
 });

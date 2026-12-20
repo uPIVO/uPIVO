@@ -35,6 +35,7 @@ export const selectFontSizePx = (state: RootState) => state.ui.fontSizePx;
 
 /* --- Feed --- */
 export const selectFeedItems = (state: RootState) => state.feed.items;
+export const selectFeedTotal = (state: RootState) => state.feed.total;
 export const selectFeedStatus = (state: RootState) => state.feed.status;
 export const selectFeedError = (state: RootState) => state.feed.error;
 export const selectFeedHasMore = (state: RootState) => state.feed.hasMore;
