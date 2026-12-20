@@ -42,7 +42,6 @@ function triggerMarkdownDownload(content: string, filename: string): void {
 export function ShareExportSheet({
   open,
   onClose,
-  title,
   shareUrl,
   markdownContent,
   markdownFilename,
@@ -75,7 +74,6 @@ export function ShareExportSheet({
       open={open}
       onClose={onClose}
       title="Поделиться и экспорт"
-      subtitle={title}
     >
       <div className="flex flex-col gap-2">
         <button

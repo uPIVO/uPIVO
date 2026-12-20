@@ -6,7 +6,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { SlidersHorizontal, WifiOff, X } from 'lucide-react';
+import { Filter, WifiOff, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
@@ -59,7 +59,6 @@ import {
   selectSourcesItems,
 } from '@/store/selectors';
 import { loadSourcesThunk } from '@/store/sourcesSlice';
-import { showToast } from '@/store/uiSlice';
 import {
   SUPPORTED_PLATFORMS,
   type FeedbackType,
@@ -347,7 +346,6 @@ export function FeedPage() {
       dispatch(setReactionKey({ key: targetKey, reaction: resolvedReaction }));
       if (resolvedReaction === 'not_interested') {
         dispatch(hideItem(targetKey));
-        dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
       } else {
         dispatch(restoreHiddenItem(targetKey));
       }
@@ -356,7 +354,6 @@ export function FeedPage() {
 
     if (resolvedReaction === 'not_interested') {
       dispatch(hideItem(targetKey));
-      dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
     } else {
       dispatch(restoreHiddenItem(targetKey));
     }
@@ -436,7 +433,7 @@ export function FeedPage() {
                 : 'Фильтры'
             }
           >
-            <SlidersHorizontal className="size-5" strokeWidth={1.8} />
+            <Filter className="size-5" strokeWidth={1.8} />
             {activeFiltersCount > 0 && (
               <span
                 className="absolute -top-1 -right-1 inline-flex min-w-5 items-center justify-center rounded-full bg-action-primary px-1 text-micro font-semibold text-text-on-action"

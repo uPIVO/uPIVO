@@ -363,7 +363,6 @@ export function FavoritesPage() {
     if (isGuest) {
       setGuestReaction(ref.targetType, ref.targetId, resolved, false);
       dispatch(setReactionKey({ key: ref.targetKey, reaction: resolved }));
-      dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
       return;
     }
     void dispatch(

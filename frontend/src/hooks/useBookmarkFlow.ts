@@ -46,7 +46,6 @@ export function useBookmarkFlow(isGuest: boolean) {
     null,
   );
   const [guestFolders, setGuestFolders] = useState<FolderPickerOption[]>([]);
-  const pendingFavoritePromiseRef = useRef<Promise<number | null> | null>(null);
   const foldersRequestRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
@@ -176,11 +175,9 @@ export function useBookmarkFlow(isGuest: boolean) {
         return;
       }
 
-      // Adding bookmark: save immediately and open folder picker
+      // Adding bookmark: open folder picker without persisting until user confirms
       if (isGuest) {
         const currentFolderId = getGuestBookmarkFolderId(targetType, targetId);
-        upsertGuestBookmark(targetType, targetId, currentFolderId);
-        dispatch(setBookmarkedKey({ key, value: true }));
         refreshGuestFolders();
         setPendingTarget({
           targetType,
@@ -195,7 +192,6 @@ export function useBookmarkFlow(isGuest: boolean) {
       const existing = authFavorites.find(
         (fav) => fav.target_type === targetType && fav.target_id === targetId,
       );
-      dispatch(setBookmarkedKey({ key, value: true }));
       setPendingTarget({
         targetType,
         targetId,
@@ -208,41 +204,6 @@ export function useBookmarkFlow(isGuest: boolean) {
         foldersRequestRef.current?.abort();
         foldersRequestRef.current = dispatch(loadFoldersThunk());
       }
-
-      const createPromise = dispatch(
-        createFavoriteThunk({
-          target_type: targetType,
-          target_id: targetId,
-        }),
-      ).then((action) => {
-        if (createFavoriteThunk.fulfilled.match(action)) {
-          const created = action.payload;
-          setPendingTarget((prev) =>
-            prev &&
-            prev.targetType === targetType &&
-            prev.targetId === targetId
-              ? {
-                  ...prev,
-                  favoriteId: created.id,
-                  selectedFolderId: created.folder_id ?? null,
-                }
-              : prev,
-          );
-          return created.id;
-        }
-        if (!action.meta.aborted) {
-          dispatch(setBookmarkedKey({ key, value: false }));
-          dispatch(
-            showToast({
-              message: 'Не удалось обновить избранное',
-              tone: 'error',
-            }),
-          );
-          setPickerOpen(false);
-        }
-        return null;
-      });
-      pendingFavoritePromiseRef.current = createPromise;
     },
     [
       isGuest,
@@ -265,12 +226,18 @@ export function useBookmarkFlow(isGuest: boolean) {
           ? 'Без папки'
           : (folders.find((f) => f.id === folderId)?.name ?? 'выбранную папку');
 
+      const targetKey = makeTargetKey(
+        pendingTarget.targetType,
+        pendingTarget.targetId,
+      );
+
       if (isGuest) {
         upsertGuestBookmark(
           pendingTarget.targetType,
           pendingTarget.targetId,
           folderId,
         );
+        dispatch(setBookmarkedKey({ key: targetKey, value: true }));
         setPickerOpen(false);
         setPendingTarget(null);
         dispatch(
@@ -287,10 +254,7 @@ export function useBookmarkFlow(isGuest: boolean) {
 
       setSavingFolder(true);
       try {
-        let favoriteId = pendingTarget.favoriteId;
-        if (favoriteId === null && pendingFavoritePromiseRef.current) {
-          favoriteId = await pendingFavoritePromiseRef.current;
-        }
+        const favoriteId = pendingTarget.favoriteId;
 
         if (favoriteId !== null) {
           const action = await dispatch(
@@ -321,6 +285,7 @@ export function useBookmarkFlow(isGuest: boolean) {
           }
         }
 
+        dispatch(setBookmarkedKey({ key: targetKey, value: true }));
         setPickerOpen(false);
         setPendingTarget(null);
         dispatch(

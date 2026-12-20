@@ -250,7 +250,10 @@ describe('FeedPage', () => {
     expect(
       screen.getByText('Учтём это и будем реже показывать похожие темы'),
     ).toBeInTheDocument();
-    expect(screen.getByText('Оценка сохранена')).toBeInTheDocument();
+    expect(screen.queryByText('Оценка сохранена')).not.toBeInTheDocument();
+    expect(
+      Object.values(store.getState().feed.reactionsByKey),
+    ).toContain('not_interested');
 
     await user.click(screen.getByRole('button', { name: 'Отменить' }));
     expect(screen.queryByText('Скрыто из вашей ленты')).not.toBeInTheDocument();

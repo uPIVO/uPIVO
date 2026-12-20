@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, ChevronRight, Clock, Sparkles } from 'lucide-react';
+import { Clock, Sparkle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BookmarkButton } from '@/components/BookmarkButton/BookmarkButton';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
@@ -22,7 +22,6 @@ import {
   toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
 import { loadGuestState } from '@/guest/guestStorage';
-import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   loadDigestsThunk,
@@ -49,18 +48,24 @@ import { getDigestRetentionLabel } from '@/utils/digestMarkdown';
 import { formatRelativeTime } from '@/utils/formatTime';
 
 type PeriodFilter = 'today' | 'week';
-type TypeFilter = 'all' | 'general' | 'topic';
 
 const PERIOD_OPTIONS = [
   { value: 'today', label: 'Сегодня' },
   { value: 'week', label: 'За неделю' },
 ] as const;
 
-const TYPE_FILTERS: ReadonlyArray<{ value: TypeFilter; label: string }> = [
-  { value: 'all', label: 'Все' },
-  { value: 'general', label: 'Общие' },
-  { value: 'topic', label: 'По темам' },
-];
+function pluralizePublications(count: number): string {
+  const abs = Math.abs(count);
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod10 === 1 && mod100 !== 11) {
+    return `${count} публикация`;
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${count} публикации`;
+  }
+  return `${count} публикаций`;
+}
 
 export function DigestsPage() {
   const navigate = useNavigate();
@@ -76,7 +81,6 @@ export function DigestsPage() {
   const folderCountsReady = useAppSelector(selectFolderCountsReady);
 
   const [period, setPeriod] = useState<PeriodFilter>('today');
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [pickerDigestId, setPickerDigestId] = useState<number | null>(null);
   const [pickerSelectedFolderId, setPickerSelectedFolderId] = useState<
     number | null
@@ -135,16 +139,13 @@ export function DigestsPage() {
       period === 'today' ? 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
 
     return digests.filter((item) => {
-      if (typeFilter !== 'all' && item.type !== typeFilter) {
-        return false;
-      }
       const createdMs = new Date(item.created_at).getTime();
       if (!Number.isNaN(createdMs) && nowMs - createdMs > maxAgeMs) {
         return false;
       }
       return true;
     });
-  }, [digests, period, typeFilter]);
+  }, [digests, period]);
 
   const handleRetry = () => {
     digestsReqRef.current?.abort();
@@ -316,70 +317,44 @@ export function DigestsPage() {
           onChange={setPeriod}
         />
 
-        <div
-          role="group"
-          aria-label="Тип дайджеста"
-          className="flex flex-wrap gap-2"
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => navigate('/digests/settings')}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              navigate('/digests/settings');
+            }
+          }}
+          className="cursor-pointer gap-3 rounded-card border-border-default bg-surface-card p-4 shadow-none transition-colors hover:border-border-strong active:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
         >
-          {TYPE_FILTERS.map((chip) => {
-            const active = typeFilter === chip.value;
-            return (
-              <button
-                key={chip.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setTypeFilter(chip.value)}
-                className={cn(
-                  'inline-flex min-h-11 items-center rounded-full border px-4 text-ui-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus',
-                  active
-                    ? 'border-action-primary bg-action-primary-soft text-action-primary'
-                    : 'border-border-default bg-surface-elevated text-text-secondary hover:border-border-strong hover:text-text-primary',
-                )}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <Card className="gap-3 rounded-card border-action-primary-border bg-action-primary-soft p-4 shadow-none">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="inline-flex items-center gap-1.5 text-caption-medium text-action-primary">
-                <CalendarClock className="size-4" strokeWidth={1.9} aria-hidden="true" />
-                <span>По расписанию</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => navigate('/digests/settings')}
-                className="flex min-h-11 w-full items-center justify-between gap-2 rounded-input border border-action-primary-border bg-surface-elevated px-3.5 py-2 text-left transition-colors hover:bg-surface-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
-              >
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-body-semibold text-text-primary">
-                    Каждый день, {scheduleTime}
-                  </span>
-                  <span className="text-caption text-text-muted">
-                    Настроить период, тип и источники
-                  </span>
-                </span>
-                <ChevronRight
-                  className="size-4 shrink-0 text-text-muted"
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                />
-              </button>
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 rounded-[6px] border border-accent-secondary-border bg-accent-secondary-soft px-2 py-0.5 text-caption-medium text-accent-secondary">
+              <Sparkle className="size-3" strokeWidth={1.8} aria-hidden="true" />
+              <span>По расписанию</span>
+            </span>
+            <span className="text-caption text-text-secondary">
+              Сегодня, {scheduleTime}
+            </span>
           </div>
-
-          <Button
-            type="button"
-            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-5 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
-            onClick={() => navigate('/digests/create')}
-          >
-            <Sparkles className="size-[18px]" strokeWidth={1.9} aria-hidden="true" />
-            <span>Собрать дайджест сейчас</span>
-          </Button>
+          <h2 className="m-0 text-h2 text-text-primary">
+            Вечерний выпуск настроен на {scheduleTime}
+          </h2>
+          <p className="m-0 text-body text-text-secondary">
+            Можно собрать внеочередной дайджест прямо сейчас по всем активным
+            каналам.
+          </p>
         </Card>
+
+        <Button
+          type="button"
+          className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-5 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
+          onClick={() => navigate('/digests/create')}
+        >
+          Собрать дайджест сейчас
+        </Button>
 
         {isGuest && (
           <InfoBanner
@@ -388,12 +363,6 @@ export function DigestsPage() {
             description="Вы видите два примера дайджестов — их можно читать и сохранять в локальные папки. Сборка новых выпусков по вашим источникам доступна после создания аккаунта."
           />
         )}
-
-        <InfoBanner
-          tone="info"
-          icon={<Clock className="size-[18px]" strokeWidth={1.9} />}
-          description="Обычные дайджесты хранятся 3 дня и затем удаляются автоматически. Сохраните выпуск флажком, чтобы оставить его в избранном."
-        />
 
         <section className="flex flex-col gap-3" aria-label="Прошлые выпуски">
           <h2 className="m-0 text-h3 text-text-primary">Прошлые выпуски</h2>
@@ -456,50 +425,35 @@ export function DigestsPage() {
                           navigate(`/digests/${item.id}`);
                         }
                       }}
-                      className="cursor-pointer gap-2.5 rounded-card border-border-default bg-surface-card p-4 shadow-card transition-colors hover:border-border-strong active:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                      className="cursor-pointer flex-row items-start justify-between gap-2 rounded-card border-border-default bg-surface-card p-4 shadow-card transition-colors hover:border-border-strong active:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center rounded-full border border-border-default bg-surface-elevated px-2.5 py-0.5 text-caption-medium text-text-secondary">
-                            {item.type === 'topic' && item.topic
-                              ? item.topic
-                              : 'Общий'}
-                          </span>
-                          <span
-                            className={cn(
-                              'inline-flex items-center rounded-full border px-2.5 py-0.5 text-caption-medium',
-                              item.is_favorite
-                                ? 'border-accent-favorite bg-accent-favorite-soft text-accent-favorite-text'
-                                : 'border-border-default bg-surface-subtle text-text-muted',
-                            )}
-                          >
-                            {retentionLabel}
-                          </span>
-                        </div>
-                        <BookmarkButton
-                          active={item.is_favorite}
-                          onToggle={() => {
-                            void handleToggleBookmark(item);
-                          }}
-                        />
-                      </div>
-
-                      <h3 className="m-0 line-clamp-2 text-h3 text-text-primary">
-                        {displayTitle}
-                      </h3>
-
-                      {(item.teaser || item.preview) && (
-                        <p className="m-0 line-clamp-2 text-body text-text-secondary">
-                          {item.teaser || item.preview}
-                        </p>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 pt-0.5 text-caption text-text-muted">
-                        <span>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <h3 className="m-0 line-clamp-2 text-body-semibold text-text-primary">
+                          {displayTitle}
+                        </h3>
+                        <p className="m-0 text-caption text-text-secondary">
+                          {formatRelativeTime(item.created_at)},{' '}
+                          {pluralizePublications(item.items_count)},{' '}
                           {Math.max(1, item.reading_time_minutes)} мин чтения
-                        </span>
-                        <span>{formatRelativeTime(item.created_at)}</span>
+                        </p>
+                        {!item.is_favorite && (
+                          <span className="inline-flex items-center gap-1 pt-0.5 text-caption-medium text-text-muted">
+                            <Clock
+                              className="size-3 shrink-0"
+                              strokeWidth={1.8}
+                              aria-hidden="true"
+                            />
+                            <span>{retentionLabel}</span>
+                          </span>
+                        )}
                       </div>
+                      <BookmarkButton
+                        bare
+                        active={item.is_favorite}
+                        onToggle={() => {
+                          void handleToggleBookmark(item);
+                        }}
+                      />
                     </Card>
                   </article>
                 );

@@ -90,6 +90,18 @@ describe('Digests flows', () => {
       screen.getByRole('heading', { name: 'Разработка и архитектура' }),
     ).toBeInTheDocument();
     expect(screen.getByText('Гостевой режим')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: /Вечерний выпуск настроен на/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Собрать дайджест сейчас' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('group', { name: 'Тип дайджеста' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Обычные дайджесты хранятся 3 дня/),
+    ).not.toBeInTheDocument();
     expect(screen.getAllByText(/Удалится через \d+ дн\./).length).toBeGreaterThan(0);
     expect(requestSpy).not.toHaveBeenCalled();
   });

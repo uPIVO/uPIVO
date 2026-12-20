@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, ImageOff } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SafeMarkdownText } from '@/components/SafeMarkdownText/SafeMarkdownText';
@@ -41,6 +41,7 @@ function formatCommentScore(score: number): string {
 export function ReaderPage() {
   const { id } = useParams<{ id: string }>();
   const itemId = Number(id);
+  const location = useLocation();
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
@@ -94,7 +95,15 @@ export function ReaderPage() {
   }, [itemId]);
 
   const handleBack = () => {
-    navigate(`/item/${itemId}`);
+    if (
+      typeof window !== 'undefined' &&
+      window.history.length > 1 &&
+      location.key !== 'default'
+    ) {
+      navigate(-1);
+      return;
+    }
+    navigate(`/item/${itemId}`, { replace: true });
   };
 
   const isInvalidId = !Number.isFinite(itemId) || itemId < 1;

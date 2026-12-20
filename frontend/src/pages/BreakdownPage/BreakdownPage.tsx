@@ -447,15 +447,9 @@ export function BreakdownPage() {
     if (isGuest) {
       setGuestReaction(ref.targetType, ref.targetId, resolved, false);
       dispatch(setReactionKey({ key: ref.targetKey, reaction: resolved }));
-      if (resolved === 'not_interested') {
-        dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
-      }
       return;
     }
 
-    if (resolved === 'not_interested') {
-      dispatch(showToast({ message: 'Оценка сохранена', tone: 'default' }));
-    }
     void dispatch(
       toggleReaction({
         targetType: ref.targetType,
@@ -608,9 +602,9 @@ export function BreakdownPage() {
                 <Badge
                   key={chip}
                   variant="secondary"
-                  className="rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption-medium text-text-secondary"
+                  className="max-w-full rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption-medium text-text-secondary"
                 >
-                  {chip}
+                  <span className="truncate">{chip}</span>
                 </Badge>
               ))}
               {!chipsExpanded && hiddenChipsCount > 0 && (
@@ -792,7 +786,9 @@ export function BreakdownPage() {
                 className="h-11 min-h-11 rounded-input border-border-warning bg-surface-elevated px-3.5 text-ui-medium text-status-warning shadow-none hover:bg-surface-warning"
                 onClick={() => {
                   if (isGuest) {
-                    navigate(`/item/${detail.id}/source_reader`);
+                    navigate(`/item/${detail.id}/source_reader`, {
+                      state: { from: `/item/${detail.id}` },
+                    });
                     return;
                   }
                   activeRequestRef.current?.abort();
@@ -841,9 +837,9 @@ export function BreakdownPage() {
               <Badge
                 key={chip}
                 variant="secondary"
-                className="rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption-medium text-text-secondary"
+                className="max-w-full rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption-medium text-text-secondary"
               >
-                {chip}
+                <span className="truncate">{chip}</span>
               </Badge>
             ))}
             {!chipsExpanded && hiddenChipsCount > 0 && (
@@ -875,7 +871,11 @@ export function BreakdownPage() {
         <Button
           type="button"
           className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
-          onClick={() => navigate(`/item/${detail.id}/source_reader`)}
+          onClick={() =>
+            navigate(`/item/${detail.id}/source_reader`, {
+              state: { from: `/item/${detail.id}` },
+            })
+          }
         >
           <BookOpen className="size-[18px]" strokeWidth={2} />
           <span>Открыть первоисточник</span>

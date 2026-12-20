@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AlertCircle, CheckCircle2, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -17,16 +17,32 @@ const TONE_CLASSES: Record<ToastTone, string> = {
 export function Toast() {
   const toast = useAppSelector(selectToast);
   const dispatch = useAppDispatch();
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!toast) {
       return;
     }
-    const timeoutMs = toast.undoKey ? 4500 : 2800;
+    const timeoutMs = toast.undoKey ? 3500 : 2800;
     const timer = window.setTimeout(() => {
       dispatch(clearToast());
     }, timeoutMs);
     return () => window.clearTimeout(timer);
+  }, [toast, dispatch]);
+
+  useEffect(() => {
+    if (!toast) {
+      return;
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!cardRef.current?.contains(event.target as Node)) {
+        dispatch(clearToast());
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
   }, [toast, dispatch]);
 
   if (!toast) {
@@ -47,6 +63,7 @@ export function Toast() {
       aria-live="polite"
     >
       <div
+        ref={cardRef}
         className={cn(
           'pointer-events-auto flex w-full items-center justify-between gap-3 rounded-button border px-4 py-3 text-body-medium shadow-overlay',
           TONE_CLASSES[toast.tone],
