@@ -40,6 +40,7 @@ from app.services.user_sources import (
     DuplicateSourceLinkError,
     InvalidSourceAttachError,
     SourceCheckCooldownError,
+    SourceDisabledError,
     UnknownSourceLinkError,
     attach_source,
     check_source,
@@ -80,7 +81,7 @@ def _raise_http(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail="Unknown feed item") from exc
     if isinstance(exc, TopicItemNotLinkedError):
         raise HTTPException(status_code=404, detail="Feed item is not in this topic") from exc
-    if isinstance(exc, DuplicateSourceLinkError):
+    if isinstance(exc, DuplicateSourceLinkError | SourceDisabledError):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if isinstance(exc, InvalidSourceAttachError | InvalidTopicError):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -209,7 +210,7 @@ def post_source_check(
                 "retry_after_seconds": exc.retry_after_seconds,
             },
         )
-    except (UnknownUserError, UnknownSourceLinkError) as exc:
+    except (UnknownUserError, UnknownSourceLinkError, SourceDisabledError) as exc:
         _raise_http(exc)
         raise
 

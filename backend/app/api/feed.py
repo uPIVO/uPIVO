@@ -43,10 +43,11 @@ def get_user_feed(
     q: Annotated[
         str | None,
         Query(
+            max_length=200,
             description=(
                 "Поиск подстроки без учёта регистра по заголовку, саммари, тексту, "
                 "кластеру и названию источника"
-            )
+            ),
         ),
     ] = None,
     topic: Annotated[

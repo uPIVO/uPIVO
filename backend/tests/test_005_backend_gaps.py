@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from threading import Barrier, Thread
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -24,6 +26,13 @@ def env(monkeypatch):
         poolclass=StaticPool,
         connect_args={"check_same_thread": False},
     )
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fk(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.close()
+
     clear_introspection_cache()
     ddl = [
         """CREATE TABLE users (
@@ -47,15 +56,16 @@ def env(monkeypatch):
         )""",
         """CREATE TABLE user_sources (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            source_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            source_id INTEGER NOT NULL REFERENCES sources(id),
             enabled BOOLEAN NOT NULL DEFAULT 1,
+            display_name TEXT,
             created_at DATETIME,
             UNIQUE (user_id, source_id)
         )""",
         """CREATE TABLE feed_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL REFERENCES sources(id),
             external_id TEXT NOT NULL,
             title TEXT,
             body_text TEXT NOT NULL,
@@ -84,34 +94,34 @@ def env(monkeypatch):
         )""",
         """CREATE TABLE cluster_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            cluster_id INTEGER NOT NULL,
-            feed_item_id INTEGER NOT NULL,
+            cluster_id INTEGER NOT NULL REFERENCES content_clusters(id),
+            feed_item_id INTEGER NOT NULL REFERENCES feed_items(id),
             is_primary BOOLEAN NOT NULL DEFAULT 0,
             created_at DATETIME
         )""",
         """CREATE TABLE folders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             name TEXT NOT NULL,
             description TEXT,
-            parent_id INTEGER,
+            parent_id INTEGER REFERENCES folders(id),
             created_at DATETIME,
             updated_at DATETIME
         )""",
         """CREATE TABLE feed_item_folders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            folder_id INTEGER NOT NULL,
-            feed_item_id INTEGER NOT NULL,
+            folder_id INTEGER NOT NULL REFERENCES folders(id),
+            feed_item_id INTEGER NOT NULL REFERENCES feed_items(id),
             created_at DATETIME,
             UNIQUE (folder_id, feed_item_id)
         )""",
         """CREATE TABLE favorites (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             target_type TEXT NOT NULL DEFAULT 'feed_item',
-            feed_item_id INTEGER,
-            cluster_id INTEGER,
-            folder_id INTEGER,
+            feed_item_id INTEGER REFERENCES feed_items(id),
+            cluster_id INTEGER REFERENCES content_clusters(id),
+            folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
             note TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             UNIQUE (user_id, target_type, feed_item_id),
@@ -119,7 +129,7 @@ def env(monkeypatch):
         )""",
         """CREATE TABLE digests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             type TEXT NOT NULL DEFAULT 'general',
             title TEXT NOT NULL,
             topic TEXT,
@@ -129,17 +139,17 @@ def env(monkeypatch):
             items_count INTEGER NOT NULL DEFAULT 0,
             items_snapshot JSON NOT NULL,
             is_favorite BOOLEAN NOT NULL DEFAULT 0,
-            folder_id INTEGER,
+            folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE digest_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            digest_id INTEGER NOT NULL,
-            feed_item_id INTEGER NOT NULL,
+            digest_id INTEGER NOT NULL REFERENCES digests(id),
+            feed_item_id INTEGER NOT NULL REFERENCES feed_items(id),
             included_updated_at DATETIME
         )""",
         """CREATE TABLE user_digest_settings (
-            user_id INTEGER PRIMARY KEY,
+            user_id INTEGER PRIMARY KEY REFERENCES users(id),
             period_hours INTEGER NOT NULL DEFAULT 24,
             max_items INTEGER NOT NULL DEFAULT 15,
             default_type TEXT NOT NULL DEFAULT 'general',
@@ -150,25 +160,25 @@ def env(monkeypatch):
         )""",
         """CREATE TABLE user_interests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             text TEXT NOT NULL,
             normalized_text TEXT NOT NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE feedback (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             target_type TEXT NOT NULL,
-            feed_item_id INTEGER,
-            cluster_id INTEGER,
+            feed_item_id INTEGER REFERENCES feed_items(id),
+            cluster_id INTEGER REFERENCES content_clusters(id),
             feedback_type TEXT NOT NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE user_item_scores (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            feed_item_id INTEGER,
-            cluster_id INTEGER,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            feed_item_id INTEGER REFERENCES feed_items(id),
+            cluster_id INTEGER REFERENCES content_clusters(id),
             relevance_score REAL,
             rank_score REAL,
             reason TEXT,
@@ -1004,3 +1014,450 @@ def test_source_preview_update_and_manual_check_cooldown(env):
         json={"url": "https://t.me/habr_com"},
     )
     assert conflict.status_code == 409
+
+
+# --- 6. Регрессионные тесты по замечаниям критического ревью ---
+
+
+def test_source_rename_is_isolated_per_user(env):
+    client, factory = env
+    user_a, token_a = _register_and_login(client, "alice@example.com")
+    user_b, token_b = _register_and_login(client, "bob@example.com")
+    h_a, h_b = _headers(token_a), _headers(token_b)
+    client.cookies.clear()
+
+    source_id = _seed_source(
+        factory,
+        source_type="telegram",
+        name="Original Shared Name",
+        canonical_url="https://t.me/shared_src",
+    )
+    _link_user_source(factory, user_a, source_id)
+    _link_user_source(factory, user_b, source_id)
+    item_id = _seed_item(
+        factory,
+        source_id=source_id,
+        external_id="shared-rename-1",
+        title="Общая публикация",
+        body_text="Содержимое новости",
+    )
+
+    # User A переименовывает общий источник без url
+    rename_resp = client.patch(
+        f"/api/users/{user_a}/sources/{source_id}",
+        headers=h_a,
+        json={"name": "Личный псевдоним Алисы"},
+    )
+    assert rename_resp.status_code == 200
+    assert rename_resp.json()["name"] == "Личный псевдоним Алисы"
+
+    # Общая строка sources.name не изменилась
+    with factory() as session:
+        shared_name = session.scalar(
+            text("SELECT name FROM sources WHERE id = :sid"),
+            {"sid": source_id},
+        )
+    assert shared_name == "Original Shared Name"
+
+    # User A видит своё имя в sources, feed, detail, q-поиске и дайджесте
+    assert client.get(f"/api/users/{user_a}/sources", headers=h_a).json()[0]["name"] == (
+        "Личный псевдоним Алисы"
+    )
+    feed_a = client.get(f"/api/feed?user_id={user_a}", headers=h_a)
+    assert feed_a.status_code == 200
+    assert feed_a.json()["items"][0]["source"]["name"] == "Личный псевдоним Алисы"
+    search_a = client.get(f"/api/feed?user_id={user_a}&q=Алисы", headers=h_a)
+    assert search_a.status_code == 200
+    assert search_a.json()["total"] == 1
+    detail_a = client.get(f"/api/feed/{item_id}?user_id={user_a}", headers=h_a)
+    assert detail_a.status_code == 200
+    assert detail_a.json()["source"]["name"] == "Личный псевдоним Алисы"
+    digest_a = client.post(
+        "/api/digests/generate",
+        headers=h_a,
+        json={"user_id": user_a, "type": "general"},
+    )
+    assert digest_a.status_code == 201
+    assert digest_a.json()["items"][0]["source"]["name"] == "Личный псевдоним Алисы"
+    assert "Личный псевдоним Алисы" in digest_a.json()["summary_text"]
+
+    # User B продолжает видеть оригинальное общее имя везде (и в preview)
+    assert client.get(f"/api/users/{user_b}/sources", headers=h_b).json()[0]["name"] == (
+        "Original Shared Name"
+    )
+    feed_b = client.get(f"/api/feed?user_id={user_b}", headers=h_b)
+    assert feed_b.status_code == 200
+    assert feed_b.json()["items"][0]["source"]["name"] == "Original Shared Name"
+    assert client.get(f"/api/feed?user_id={user_b}&q=Алисы", headers=h_b).json()["total"] == 0
+    digest_b = client.post(
+        "/api/digests/generate",
+        headers=h_b,
+        json={"user_id": user_b, "type": "general"},
+    )
+    assert digest_b.status_code == 201
+    assert digest_b.json()["items"][0]["source"]["name"] == "Original Shared Name"
+    assert "Личный псевдоним Алисы" not in digest_b.json()["summary_text"]
+    preview_b = client.post(
+        "/api/sources/preview",
+        headers=h_b,
+        json={"url": "https://t.me/shared_src"},
+    )
+    assert preview_b.status_code == 200
+    assert preview_b.json()["name"] == "Original Shared Name"
+
+    # Замена URL + name на новый канал тоже не пишет пользовательский name в sources.name
+    replace_resp = client.patch(
+        f"/api/users/{user_a}/sources/{source_id}",
+        headers=h_a,
+        json={"url": "https://t.me/brand_new_ch", "name": "Секретное имя Алисы"},
+    )
+    assert replace_resp.status_code == 200
+    assert replace_resp.json()["name"] == "Секретное имя Алисы"
+    new_sid = replace_resp.json()["source_id"]
+    with factory() as session:
+        assert (
+            session.scalar(text("SELECT name FROM sources WHERE id = :sid"), {"sid": new_sid})
+            == "brand_new_ch"
+        )
+    preview_new = client.post(
+        "/api/sources/preview",
+        headers=h_b,
+        json={"url": "https://t.me/brand_new_ch"},
+    )
+    assert preview_new.status_code == 200
+    assert preview_new.json()["name"] == "brand_new_ch"
+
+
+def test_feed_search_escapes_like_wildcards_and_bounds_length(env):
+    client, factory = env
+    user_id, token = _register_and_login(client, "like@example.com")
+    headers = _headers(token)
+    client.cookies.clear()
+
+    sid = _seed_source(
+        factory, source_type="telegram", name="Tech Channel", canonical_url="https://t.me/tech_ch"
+    )
+    _link_user_source(factory, user_id, sid)
+    _seed_item(
+        factory,
+        source_id=sid,
+        external_id="l-plain",
+        title="Plain news title",
+        body_text="No special characters here",
+    )
+    _seed_item(
+        factory,
+        source_id=sid,
+        external_id="l-pct",
+        title="Discount 50% today",
+        body_text="Half price offer",
+    )
+    _seed_item(
+        factory,
+        source_id=sid,
+        external_id="l-under",
+        title="Variable snake_case name",
+        body_text="Underscore inside",
+    )
+    _seed_item(
+        factory,
+        source_id=sid,
+        external_id="l-slash",
+        title=r"Path C:\tools\app",
+        body_text="Backslash inside",
+    )
+
+    pct_res = client.get(f"/api/feed?user_id={user_id}&q=%25", headers=headers)
+    assert pct_res.status_code == 200
+    assert [it["title"] for it in pct_res.json()["items"]] == ["Discount 50% today"]
+
+    under_res = client.get(f"/api/feed?user_id={user_id}&q=_", headers=headers)
+    assert under_res.status_code == 200
+    assert [it["title"] for it in under_res.json()["items"]] == ["Variable snake_case name"]
+
+    slash_res = client.get(f"/api/feed?user_id={user_id}&q=%5C", headers=headers)
+    assert slash_res.status_code == 200
+    assert [it["title"] for it in slash_res.json()["items"]] == [r"Path C:\tools\app"]
+
+    too_long = client.get(f"/api/feed?user_id={user_id}&q={'a' * 201}", headers=headers)
+    assert too_long.status_code == 422
+
+
+def test_source_check_rejects_disabled_link_and_enforces_atomic_cooldown(env, monkeypatch):
+    client, factory = env
+    user_id, token = _register_and_login(client, "chk@example.com")
+    headers = _headers(token)
+    client.cookies.clear()
+
+    notified: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        "app.services.user_sources._notify_source_activated",
+        lambda uid, sid: notified.append((uid, sid)),
+    )
+
+    sid = _seed_source(
+        factory,
+        source_type="telegram",
+        name="Broken TG",
+        canonical_url="https://t.me/broken_tg",
+        sync_status="error",
+        last_error="Ошибка доступа",
+    )
+    _link_user_source(factory, user_id, sid, enabled=False)
+
+    # Для отключённой связи проверка отклоняется с 4xx и не меняет общую запись sources
+    disabled_resp = client.post(
+        f"/api/users/{user_id}/sources/{sid}/check",
+        headers=headers,
+    )
+    assert disabled_resp.status_code == 409
+    assert "отключ" in disabled_resp.json()["detail"].lower()
+    assert notified == []
+    with factory() as session:
+        row = session.execute(
+            text(
+                "SELECT sync_status, last_error, last_manual_check_at FROM sources WHERE id = :sid"
+            ),
+            {"sid": sid},
+        ).first()
+    assert tuple(row) == ("error", "Ошибка доступа", None)
+
+    # После включения проверяем атомарный cooldown на реальных параллельных соединениях
+    # (отдельный файловый SQLite, чтобы два потока не делили одну транзакцию StaticPool).
+    enable_resp = client.patch(
+        f"/api/users/{user_id}/sources/{sid}",
+        headers=headers,
+        json={"enabled": True},
+    )
+    assert enable_resp.status_code == 200
+    notified.clear()
+
+    # Первая проверка проходит -> 200, немедленный повтор -> 429
+    first_ok = client.post(f"/api/users/{user_id}/sources/{sid}/check", headers=headers)
+    assert first_ok.status_code == 200
+    assert first_ok.json()["status"] == "syncing"
+    assert first_ok.json()["error_reason"] is None
+    assert len(notified) == 1
+
+    second_429 = client.post(f"/api/users/{user_id}/sources/{sid}/check", headers=headers)
+    assert second_429.status_code == 429
+    assert int(second_429.headers["Retry-After"]) >= 1
+    assert second_429.json()["retry_after_seconds"] == int(second_429.headers["Retry-After"])
+    assert len(notified) == 1
+
+
+def test_source_check_concurrent_atomic_cooldown_multiconn(tmp_path, monkeypatch):
+    db_file = tmp_path / "concurrent.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    clear_introspection_cache(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, "
+                "created_at DATETIME, updated_at DATETIME)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "type TEXT NOT NULL, name TEXT NOT NULL, canonical_url TEXT NOT NULL, "
+                "external_id TEXT, last_synced_at DATETIME, "
+                "sync_status TEXT NOT NULL DEFAULT 'active', last_error TEXT, "
+                "last_manual_check_at DATETIME, created_at DATETIME)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE user_sources (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "user_id INTEGER NOT NULL, source_id INTEGER NOT NULL, "
+                "enabled BOOLEAN NOT NULL DEFAULT 1, display_name TEXT, "
+                "created_at DATETIME, UNIQUE (user_id, source_id))"
+            )
+        )
+    factory = sessionmaker(bind=engine)
+    notified: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        "app.services.user_sources._notify_source_activated",
+        lambda uid, sid: notified.append((uid, sid)),
+    )
+
+    from app.services.auth import register_user
+    from app.services.user_sources import SourceCheckCooldownError, check_source
+
+    with factory() as setup_session:
+        user = register_user(setup_session, "race@example.com", "StrongPass123")
+        user_id = user.id
+    sid = _seed_source(
+        factory,
+        source_type="telegram",
+        name="Race TG",
+        canonical_url="https://t.me/race_tg",
+        sync_status="error",
+        last_error="timeout",
+    )
+    _link_user_source(factory, user_id, sid, enabled=True)
+
+    barrier = Barrier(2)
+    outcomes: list[str] = []
+
+    def _worker() -> None:
+        with factory() as sess:
+            barrier.wait()
+            try:
+                check_source(sess, user_id, sid)
+                outcomes.append("ok")
+            except SourceCheckCooldownError:
+                outcomes.append("429")
+
+    t1 = Thread(target=_worker)
+    t2 = Thread(target=_worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    clear_introspection_cache(engine)
+    engine.dispose()
+
+    assert sorted(outcomes) == ["429", "ok"]
+    assert len(notified) == 1
+
+
+def test_malformed_urls_and_concurrent_duplicate_relink(env, monkeypatch):
+    client, factory = env
+    user_id, token = _register_and_login(client, "mal@example.com")
+    headers = _headers(token)
+    client.cookies.clear()
+
+    s1 = _seed_source(
+        factory, source_type="telegram", name="Chan 1", canonical_url="https://t.me/chan_one"
+    )
+    s2 = _seed_source(
+        factory, source_type="telegram", name="Chan 2", canonical_url="https://t.me/chan_two"
+    )
+    _link_user_source(factory, user_id, s1)
+    _link_user_source(factory, user_id, s2)
+
+    for bad_url in ["https://[::1", "https://t.me:abc/chan", "https://t.me:99999/chan"]:
+        prev = client.post("/api/sources/preview", headers=headers, json={"url": bad_url})
+        assert prev.status_code == 422, f"{bad_url}: {prev.status_code} {prev.text}"
+        patch = client.patch(
+            f"/api/users/{user_id}/sources/{s1}",
+            headers=headers,
+            json={"url": bad_url},
+        )
+        assert patch.status_code == 422, f"{bad_url}: {patch.status_code} {patch.text}"
+
+    # Симуляция гонки: pre-check не видит дубликат, но БД бросает IntegrityError -> 409
+    from app.services import user_sources as us_mod
+
+    orig_find_link = us_mod._find_link
+
+    def _race_find_link(session, uid, sid, *, has_display_name=False):
+        if sid == s2:
+            return None
+        return orig_find_link(session, uid, sid, has_display_name=has_display_name)
+
+    monkeypatch.setattr(us_mod, "_find_link", _race_find_link)
+    race_resp = client.patch(
+        f"/api/users/{user_id}/sources/{s1}",
+        headers=headers,
+        json={"url": "https://t.me/chan_two"},
+    )
+    assert race_resp.status_code == 409
+
+    # Также проверяем прямой IntegrityError на flush
+    monkeypatch.setattr(us_mod, "_find_link", orig_find_link)
+    from sqlalchemy.orm import Session as _Session
+
+    orig_flush = _Session.flush
+
+    def _patched_flush(self, *args, **kwargs):
+        if any(getattr(o, "__tablename__", "") == "user_sources" for o in self.dirty):
+            raise IntegrityError(
+                "UPDATE user_sources",
+                {},
+                Exception("uq_user_sources_user_source"),
+            )
+        return orig_flush(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Session, "flush", _patched_flush)
+    _seed_source(
+        factory, source_type="telegram", name="Chan 3", canonical_url="https://t.me/chan_three"
+    )
+    flush_conflict = client.patch(
+        f"/api/users/{user_id}/sources/{s1}",
+        headers=headers,
+        json={"url": "https://t.me/chan_three"},
+    )
+    assert flush_conflict.status_code == 409
+
+
+def test_delete_account_cookie_and_source_owner_isolation(env):
+    client, factory = env
+    cookie_name = get_settings().auth_cookie_name
+
+    # Неаутентифицированный DELETE /api/auth/me -> 401
+    client.cookies.clear()
+    assert client.delete("/api/auth/me").status_code == 401
+
+    owner_id, owner_token = _register_and_login(client, "own@example.com")
+    other_id, other_token = _register_and_login(client, "oth@example.com")
+    h_other = _headers(other_token)
+
+    sid = _seed_source(
+        factory, source_type="telegram", name="Iso TG", canonical_url="https://t.me/iso_tg"
+    )
+    _link_user_source(factory, owner_id, sid)
+
+    # 401/403/404 для PATCH /sources/{id} и POST /sources/{id}/check
+    client.cookies.clear()
+    assert (
+        client.patch(f"/api/users/{owner_id}/sources/{sid}", json={"enabled": False}).status_code
+        == 401
+    )
+    assert client.post(f"/api/users/{owner_id}/sources/{sid}/check").status_code == 401
+    assert (
+        client.patch(
+            f"/api/users/{owner_id}/sources/{sid}",
+            headers=h_other,
+            json={"enabled": False},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(f"/api/users/{owner_id}/sources/{sid}/check", headers=h_other).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/users/{other_id}/sources/{sid}",
+            headers=h_other,
+            json={"enabled": False},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(f"/api/users/{other_id}/sources/{sid}/check", headers=h_other).status_code
+        == 404
+    )
+
+    # Удаление аккаунта исключительно по HttpOnly cookie (без Authorization header)
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "own@example.com", "password": "StrongPass123"},
+    )
+    assert login.status_code == 200
+    assert cookie_name in client.cookies
+    del_resp = client.delete("/api/auth/me")
+    assert del_resp.status_code == 204
+    set_cookie = del_resp.headers.get("set-cookie", "")
+    assert cookie_name in set_cookie
+    assert "Max-Age=0" in set_cookie
+    assert "HttpOnly" in set_cookie
+
+    # Повторное использование прежнего токена -> 401
+    assert client.get("/api/auth/me", headers=_headers(owner_token)).status_code == 401

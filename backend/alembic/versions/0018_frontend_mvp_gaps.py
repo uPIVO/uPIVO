@@ -75,8 +75,12 @@ def upgrade() -> None:
         "sync_status IN ('active', 'syncing', 'error')",
     )
 
+    op.add_column("user_sources", sa.Column("display_name", sa.String(255), nullable=True))
+
 
 def downgrade() -> None:
+    op.drop_column("user_sources", "display_name")
+
     op.drop_constraint("ck_sources_sync_status", "sources", type_="check")
     op.drop_column("sources", "last_manual_check_at")
     op.drop_column("sources", "last_error")

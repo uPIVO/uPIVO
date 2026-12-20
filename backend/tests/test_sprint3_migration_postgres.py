@@ -39,7 +39,7 @@ def test_sprint3_upgrade_preserves_main_data_and_digest_snapshots(migration_data
             == snapshots
         )
         assert conn.scalars(text("SELECT version_num FROM alembic_version")).all() == [
-            "0017_cards_caption_folder"
+            "0018_frontend_mvp_gaps"
         ]
     # New tables are empty; downgrading just the sprint is safe for existing main data.
     result = _alembic(url, "downgrade", "0010_digest_items_snapshot")

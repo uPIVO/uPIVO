@@ -276,16 +276,22 @@ class DigestService:
         period_end = now
 
         # Базовый запрос публикаций пользователя за период с информацией о кластерах
-        base_query = (
-            select(
-                FeedItem,
-                Source,
-                ClusterItem.cluster_id,
-                ClusterItem.is_primary,
-                ContentCluster.title.label("cluster_title"),
-                ContentCluster.summary.label("cluster_summary"),
-                ContentCluster.importance_score.label("cluster_importance_score"),
+        has_display_name = has_column(self.db, "user_sources", "display_name")
+        base_cols = [
+            FeedItem,
+            Source,
+            ClusterItem.cluster_id,
+            ClusterItem.is_primary,
+            ContentCluster.title.label("cluster_title"),
+            ContentCluster.summary.label("cluster_summary"),
+            ContentCluster.importance_score.label("cluster_importance_score"),
+        ]
+        if has_display_name:
+            base_cols.append(
+                func.coalesce(UserSource.display_name, Source.name).label("source_display_name")
             )
+        base_query = (
+            select(*base_cols)
             .join(Source, FeedItem.source_id == Source.id)
             .join(
                 UserSource,
@@ -356,17 +362,32 @@ class DigestService:
         # Группировка в карточки историй с дедупликацией
         story_cards: list[dict] = []
         cluster_map: dict[int, int] = {}
+        source_display_names: dict[int, str] = {}
 
         for row in candidates:
-            (
-                feed_item,
-                source,
-                cluster_id,
-                is_primary,
-                cluster_title,
-                cluster_summary,
-                cluster_importance,
-            ) = row
+            if has_display_name:
+                (
+                    feed_item,
+                    source,
+                    cluster_id,
+                    is_primary,
+                    cluster_title,
+                    cluster_summary,
+                    cluster_importance,
+                    source_display_name,
+                ) = row
+                source_display_names[source.id] = source_display_name or source.name
+            else:
+                (
+                    feed_item,
+                    source,
+                    cluster_id,
+                    is_primary,
+                    cluster_title,
+                    cluster_summary,
+                    cluster_importance,
+                ) = row
+                source_display_names[source.id] = source.name
 
             if cluster_id is not None:
                 if cluster_id in cluster_map:
@@ -516,7 +537,7 @@ class DigestService:
                     related_sources.append(
                         SourceBrief(
                             id=src.id,
-                            name=src.name,
+                            name=source_display_names.get(src.id, src.name),
                             type=src.type,
                         )
                     )
@@ -529,7 +550,7 @@ class DigestService:
                     published_at=primary_item.published_at,
                     source=SourceBrief(
                         id=primary_source.id,
-                        name=primary_source.name,
+                        name=source_display_names.get(primary_source.id, primary_source.name),
                         type=primary_source.type,
                     ),
                     original_url=primary_item.original_url,
@@ -553,6 +574,7 @@ class DigestService:
             title=display_title,
             cards=story_cards,
             topic=request.topic,
+            source_names=source_display_names,
         )
 
         # Сохранение в БД
@@ -753,6 +775,7 @@ class DigestService:
         title: str,
         cards: list[dict],
         topic: str | None,
+        source_names: dict[int, str] | None = None,
     ) -> str:
         """Сборка единого документа дайджеста формата Карточки 4 («мини-газета»)."""
         if not cards:
@@ -761,6 +784,8 @@ class DigestService:
                 f"### {title}\n\nЗа прошедший период новых значимых публикаций{topic_hint} "
                 "в ваших источниках не обнаружено."
             )
+
+        names = source_names or {}
 
         def _extract_card_parts(card: dict) -> tuple[str, str, list[tuple[str, str]]]:
             primary_item: FeedItem = card["primary_item"]
@@ -788,12 +813,14 @@ class DigestService:
             source_links: list[tuple[str, str]] = []
             seen_names: set[str] = set()
             if primary_item.original_url:
-                seen_names.add(primary_source.name)
-                source_links.append((primary_source.name, primary_item.original_url))
+                primary_name = names.get(primary_source.id, primary_source.name)
+                seen_names.add(primary_name)
+                source_links.append((primary_name, primary_item.original_url))
             for f_item, src, _ in card["feed_items"]:
-                if src.name not in seen_names and f_item.original_url:
-                    seen_names.add(src.name)
-                    source_links.append((src.name, f_item.original_url))
+                src_name = names.get(src.id, src.name)
+                if src_name not in seen_names and f_item.original_url:
+                    seen_names.add(src_name)
+                    source_links.append((src_name, f_item.original_url))
 
             return post_title, body, source_links
 
