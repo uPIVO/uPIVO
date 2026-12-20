@@ -20,6 +20,98 @@ interface PydanticErrorItem {
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 128;
+
+export interface RegisterFieldErrors {
+  email?: string;
+  password?: string;
+  confirmPassword?: string;
+  acceptedTerms?: string;
+  acceptedPrivacy?: string;
+}
+
+export interface ChangePasswordFieldErrors {
+  currentPassword?: string;
+  newPassword?: string;
+  confirmPassword?: string;
+}
+
+export function validateRegisterForm(values: {
+  email: string;
+  password: string;
+  confirmPassword: string;
+  acceptedTerms: boolean;
+  acceptedPrivacy: boolean;
+}): RegisterFieldErrors {
+  const errors: RegisterFieldErrors = {};
+  const trimmedEmail = values.email.trim();
+
+  if (!trimmedEmail) {
+    errors.email = 'Введите электронную почту';
+  } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
+    errors.email = 'Введите корректный адрес электронной почты';
+  }
+
+  if (!values.password) {
+    errors.password = 'Введите пароль';
+  } else if (values.password.length < MIN_PASSWORD_LENGTH) {
+    errors.password = `Пароль должен быть не короче ${MIN_PASSWORD_LENGTH} символов`;
+  } else if (values.password.length > MAX_PASSWORD_LENGTH) {
+    errors.password = `Пароль должен быть не длиннее ${MAX_PASSWORD_LENGTH} символов`;
+  }
+
+  if (!values.confirmPassword) {
+    errors.confirmPassword = 'Повторите пароль';
+  } else if (values.password !== values.confirmPassword) {
+    errors.confirmPassword = 'Пароли не совпадают';
+  }
+
+  if (!values.acceptedTerms) {
+    errors.acceptedTerms = 'Необходимо принять условия сервиса';
+  }
+
+  if (!values.acceptedPrivacy) {
+    errors.acceptedPrivacy =
+      'Необходимо дать согласие на обработку персональных данных';
+  }
+
+  return errors;
+}
+
+export function validateChangePasswordForm(values: {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): ChangePasswordFieldErrors {
+  const errors: ChangePasswordFieldErrors = {};
+
+  if (!values.currentPassword) {
+    errors.currentPassword = 'Введите текущий пароль';
+  }
+
+  if (!values.newPassword) {
+    errors.newPassword = 'Введите новый пароль';
+  } else if (values.newPassword.length < MIN_PASSWORD_LENGTH) {
+    errors.newPassword = `Пароль должен быть не короче ${MIN_PASSWORD_LENGTH} символов`;
+  } else if (values.newPassword.length > MAX_PASSWORD_LENGTH) {
+    errors.newPassword = `Пароль должен быть не длиннее ${MAX_PASSWORD_LENGTH} символов`;
+  } else if (
+    values.currentPassword &&
+    values.newPassword === values.currentPassword
+  ) {
+    errors.newPassword = 'Новый пароль должен отличаться от текущего';
+  }
+
+  if (!values.confirmPassword) {
+    errors.confirmPassword = 'Повторите новый пароль';
+  } else if (values.newPassword !== values.confirmPassword) {
+    errors.confirmPassword = 'Пароли не совпадают';
+  }
+
+  return errors;
+}
+
 export function validateLoginForm(
   email: string,
   password: string,

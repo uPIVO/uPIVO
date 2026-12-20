@@ -1,15 +1,25 @@
-import { useCallback, useEffect, useRef, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Loader2, WifiOff } from 'lucide-react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { MobileShell } from './components/MobileShell/MobileShell';
 import { Toast } from './components/Toast/Toast';
 import { Button } from './components/ui/button';
 import { Card } from './components/ui/card';
+import { isGuestOnboarded } from './guest/guestStorage';
+import { AboutPage } from './pages/AboutPage/AboutPage';
+import { AppSettingsPage } from './pages/AppSettingsPage/AppSettingsPage';
 import { BreakdownPage } from './pages/BreakdownPage/BreakdownPage';
+import { ChangePasswordPage } from './pages/ChangePasswordPage/ChangePasswordPage';
+import { DocumentsPage } from './pages/DocumentsPage/DocumentsPage';
 import { FeedPage } from './pages/FeedPage/FeedPage';
 import { LoginPage } from './pages/LoginPage/LoginPage';
+import { OnboardingInterestsPage } from './pages/OnboardingInterestsPage/OnboardingInterestsPage';
+import { OnboardingSourcesPage } from './pages/OnboardingSourcesPage/OnboardingSourcesPage';
 import { PlaceholderPage } from './pages/PlaceholderPage/PlaceholderPage';
+import { ProfilePage } from './pages/ProfilePage/ProfilePage';
 import { ReaderPage } from './pages/ReaderPage/ReaderPage';
+import { RegisterPage } from './pages/RegisterPage/RegisterPage';
+import { SessionExpiredPage } from './pages/SessionExpiredPage/SessionExpiredPage';
 import { WelcomePage } from './pages/WelcomePage/WelcomePage';
 import { useAppDispatch, useAppSelector } from './store';
 import { checkSessionThunk } from './store/authSlice';
@@ -41,7 +51,7 @@ function RequireAuthOnly({ children }: { children: ReactElement }) {
 function WelcomeGuard({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
   const mode = useAppSelector(selectAuthMode);
-  if (session || mode === 'guest') {
+  if (session || mode === 'guest' || isGuestOnboarded()) {
     return <Navigate to="/feed" replace />;
   }
   return children;
@@ -50,6 +60,15 @@ function WelcomeGuard({ children }: { children: ReactElement }) {
 function UnauthenticatedOnly({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
   if (session) {
+    return <Navigate to="/feed" replace />;
+  }
+  return children;
+}
+
+function RegisterRouteGuard({ children }: { children: ReactElement }) {
+  const session = useAppSelector(selectAuthSession);
+  const [enteredAuthenticated] = useState(() => session !== null);
+  if (enteredAuthenticated && session) {
     return <Navigate to="/feed" replace />;
   }
   return children;
@@ -174,30 +193,20 @@ export function App() {
         <Route
           path="/register"
           element={
-            <UnauthenticatedOnly>
-              <PlaceholderPage title="Регистрация" backTo="/" />
-            </UnauthenticatedOnly>
+            <RegisterRouteGuard>
+              <RegisterPage />
+            </RegisterRouteGuard>
           }
         />
-        <Route
-          path="/session-expired"
-          element={
-            <PlaceholderPage title="Сессия истекла" backTo="/login" />
-          }
-        />
+        <Route path="/session-expired" element={<SessionExpiredPage />} />
 
         <Route
           path="/onboarding/sources"
-          element={<PlaceholderPage title="Источники" backTo="/" />}
+          element={<OnboardingSourcesPage />}
         />
         <Route
           path="/onboarding/interests"
-          element={
-            <PlaceholderPage
-              title="Интересы и темы"
-              backTo="/onboarding/sources"
-            />
-          }
+          element={<OnboardingInterestsPage />}
         />
 
         <Route
@@ -344,11 +353,7 @@ export function App() {
           path="/profile"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Ещё"
-                showBack={false}
-                showTabBar
-              />
+              <ProfilePage />
             </RequireSessionOrGuest>
           }
         />
@@ -356,10 +361,7 @@ export function App() {
           path="/settings"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Настройки приложения"
-                backTo="/profile"
-              />
+              <AppSettingsPage />
             </RequireSessionOrGuest>
           }
         />
@@ -367,20 +369,12 @@ export function App() {
           path="/settings/password"
           element={
             <RequireAuthOnly>
-              <PlaceholderPage title="Смена пароля" backTo="/settings" />
+              <ChangePasswordPage />
             </RequireAuthOnly>
           }
         />
-        <Route
-          path="/about"
-          element={
-            <PlaceholderPage title="О проекте Upivo" backTo="/profile" />
-          }
-        />
-        <Route
-          path="/documents"
-          element={<PlaceholderPage title="Документы" backTo="/about" />}
-        />
+        <Route path="/about" element={<AboutPage />} />
+        <Route path="/documents" element={<DocumentsPage />} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
