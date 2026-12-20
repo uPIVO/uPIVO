@@ -29,6 +29,7 @@ import {
   getGuestFoldersList,
   toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
+import { loadGuestState } from '@/guest/guestStorage';
 import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
@@ -45,6 +46,8 @@ import {
   selectDigestsError,
   selectDigestsLoading,
   selectFavoritesFolders,
+  selectFolderCounts,
+  selectFolderCountsReady,
   selectIsGuestMode,
 } from '@/store/selectors';
 import { registerUndoCallback, showToast } from '@/store/uiSlice';
@@ -74,6 +77,8 @@ export function DigestDetailPage() {
   const loading = useAppSelector(selectDigestsLoading);
   const error = useAppSelector(selectDigestsError);
   const folders = useAppSelector(selectFavoritesFolders);
+  const folderCounts = useAppSelector(selectFolderCounts);
+  const folderCountsReady = useAppSelector(selectFolderCountsReady);
 
   const [shareOpen, setShareOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -112,15 +117,26 @@ export function DigestDetailPage() {
     };
   }, [dispatch, isGuest, digestId, validId]);
 
-  const folderOptions = useMemo<FolderPickerOption[]>(
-    () =>
-      folders.map((folder) => ({
+  const folderOptions = useMemo<FolderPickerOption[]>(() => {
+    if (isGuest) {
+      const counts = new Map<number, number>();
+      for (const bookmark of loadGuestState().bookmarks) {
+        if (bookmark.folderId !== null) {
+          counts.set(bookmark.folderId, (counts.get(bookmark.folderId) ?? 0) + 1);
+        }
+      }
+      return folders.map((folder) => ({
         id: folder.id,
         name: folder.name,
-        count: folder.feed_item_ids.length,
-      })),
-    [folders],
-  );
+        count: counts.get(folder.id) ?? 0,
+      }));
+    }
+    return folders.map((folder) => ({
+      id: folder.id,
+      name: folder.name,
+      count: folderCountsReady ? (folderCounts.get(folder.id) ?? 0) : undefined,
+    }));
+  }, [isGuest, folders, folderCounts, folderCountsReady]);
 
   const uniqueSourcesCount = useMemo(() => {
     if (!digest) return 0;
@@ -435,7 +451,7 @@ export function DigestDetailPage() {
                             `/item/${digest.main_story?.item_id}/source_reader`,
                           )
                         }
-                        className="inline-flex min-h-8 items-center rounded-full border border-action-primary-border bg-surface-elevated px-2.5 text-caption-medium text-text-primary hover:bg-surface-subtle"
+                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-action-primary-border bg-surface-elevated px-3 text-caption-medium text-text-primary hover:bg-surface-subtle"
                       >
                         {src.name}
                       </button>
@@ -447,7 +463,7 @@ export function DigestDetailPage() {
                       href={safeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex min-h-8 items-center rounded-full border border-action-primary-border bg-surface-elevated px-2.5 text-caption-medium text-text-primary hover:bg-surface-subtle"
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-action-primary-border bg-surface-elevated px-3 text-caption-medium text-text-primary hover:bg-surface-subtle"
                     >
                       {src.name}
                     </a>
@@ -478,29 +494,41 @@ export function DigestDetailPage() {
                 </div>
                 {story.sources.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1">
-                    {story.sources.map((src) => (
-                      <button
-                        key={`${src.name}-${src.url}`}
-                        type="button"
-                        onClick={() => {
-                          if (story.item_id) {
-                            navigate(`/item/${story.item_id}/source_reader`);
-                          } else {
-                            const safeUrl = getSafeExternalUrl(src.url);
-                            if (safeUrl) {
-                              window.open(
-                                safeUrl,
-                                '_blank',
-                                'noopener,noreferrer',
-                              );
+                    {story.sources.map((src) => {
+                      const safeUrl = getSafeExternalUrl(src.url);
+                      if (story.item_id) {
+                        return (
+                          <button
+                            key={`${src.name}-${src.url}`}
+                            type="button"
+                            onClick={() =>
+                              navigate(`/item/${story.item_id}/source_reader`)
                             }
-                          }
-                        }}
-                        className="inline-flex min-h-8 items-center rounded-full border border-border-default bg-surface-elevated px-2.5 text-caption-medium text-text-secondary hover:border-border-strong hover:text-text-primary"
-                      >
-                        {src.name}
-                      </button>
-                    ))}
+                            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-border-default bg-surface-elevated px-3 text-caption-medium text-text-secondary hover:border-border-strong hover:text-text-primary"
+                          >
+                            {src.name}
+                          </button>
+                        );
+                      }
+                      return safeUrl ? (
+                        <a
+                          key={`${src.name}-${src.url}`}
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-border-default bg-surface-elevated px-3 text-caption-medium text-text-secondary hover:border-border-strong hover:text-text-primary"
+                        >
+                          {src.name}
+                        </a>
+                      ) : (
+                        <span
+                          key={`${src.name}-${src.url}`}
+                          className="inline-flex min-h-8 items-center rounded-full border border-border-default bg-surface-elevated px-2.5 text-caption-medium text-text-secondary"
+                        >
+                          {src.name}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
               </Card>

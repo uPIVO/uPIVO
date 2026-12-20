@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/BottomSheet/BottomSheet';
 import { FormField } from '@/components/FormField/FormField';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { PlatformPicker } from '@/components/PlatformPicker/PlatformPicker';
 import { Button } from '@/components/ui/button';
 import { ApiError, isAbortError } from '@/api/client';
@@ -50,6 +51,7 @@ export function AddSourceSheet({
   const [canonicalUrl, setCanonicalUrl] = useState('');
   const [displayName, setDisplayName] = useState(initialName);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const previewAbortRef = useRef<AbortController | null>(null);
@@ -62,6 +64,7 @@ export function AddSourceSheet({
       setCanonicalUrl('');
       setDisplayName(initialName);
       setNameError(null);
+      setFormError(null);
       setSaving(false);
     } else {
       previewAbortRef.current?.abort();
@@ -134,6 +137,11 @@ export function AddSourceSheet({
     }
   };
 
+  const isUrlRelatedError = (message: string): boolean =>
+    /url|ссылк|уже существует|уже добавлен|already exists|не поддержива/i.test(
+      message,
+    );
+
   const handleConfirmSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedName = displayName.trim();
@@ -142,6 +150,7 @@ export function AddSourceSheet({
       return;
     }
     setNameError(null);
+    setFormError(null);
 
     if (isGuest) {
       if (mode === 'replace' && sourceIdToReplace !== undefined) {
@@ -173,7 +182,13 @@ export function AddSourceSheet({
           onSuccess?.(result.payload);
           onClose();
         } else if (!result.meta.aborted) {
-          setNameError(result.payload ?? 'Не удалось обновить источник');
+          const message = result.payload ?? 'Не удалось обновить источник';
+          if (isUrlRelatedError(message)) {
+            setUrlError(message);
+            setStep('input');
+          } else {
+            setFormError(message);
+          }
         }
         return;
       }
@@ -189,7 +204,13 @@ export function AddSourceSheet({
         onSuccess?.(result.payload);
         onClose();
       } else if (!result.meta.aborted) {
-        setNameError(result.payload ?? 'Не удалось добавить источник');
+        const message = result.payload ?? 'Не удалось добавить источник';
+        if (isUrlRelatedError(message)) {
+          setUrlError(message);
+          setStep('input');
+        } else {
+          setFormError(message);
+        }
       }
     } finally {
       setSaving(false);
@@ -244,6 +265,7 @@ export function AddSourceSheet({
               className="h-11 min-h-11 w-full rounded-button border-border-default bg-surface-elevated text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
               onClick={() => {
                 setNameError(null);
+                setFormError(null);
                 setStep('input');
               }}
             >
@@ -336,6 +358,8 @@ export function AddSourceSheet({
             maxLength={255}
             error={nameError}
           />
+
+          {formError && <InfoBanner tone="danger" description={formError} />}
         </form>
       )}
     </BottomSheet>

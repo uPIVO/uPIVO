@@ -8,8 +8,15 @@ import {
   register as registerRequest,
 } from '../api/authApi';
 import { ApiError, isAbortError } from '../api/client';
-import { discardGuestDraft, migrateGuestDataToAccount } from '../guest/guestMigration';
-import { isGuestOnboarded } from '../guest/guestStorage';
+import {
+  discardGuestDraft,
+  migrateGuestDataToAccount,
+  type GuestMigrationResult,
+} from '../guest/guestMigration';
+import {
+  clearOfflineFeedCache,
+  isGuestOnboarded,
+} from '../guest/guestStorage';
 import type {
   ChangePasswordRequest,
   LoginRequest,
@@ -49,6 +56,7 @@ export interface AuthState {
   status: 'idle' | 'loading' | 'error';
   error: string | null;
   errorField: LoginField | null;
+  partialSignup: boolean;
   sessionNotice: string | null;
   sessionExpiredFlag: boolean;
 }
@@ -62,6 +70,7 @@ const initialState: AuthState = {
   status: 'idle',
   error: null,
   errorField: null,
+  partialSignup: false,
   sessionNotice: null,
   sessionExpiredFlag: false,
 };
@@ -131,6 +140,7 @@ export const loginThunk = createAsyncThunk<
   { rejectValue: LoginErrorPayload }
 >('auth/login', async (credentials, { rejectWithValue }) => {
   clearLegacySessionStorage();
+  clearOfflineFeedCache();
   try {
     const response = await loginRequest(credentials);
     discardGuestDraft();
@@ -144,26 +154,50 @@ export const loginThunk = createAsyncThunk<
 });
 
 export const registerThunk = createAsyncThunk<
-  { session: UserSession; migratedFromGuest: boolean },
+  {
+    session: UserSession;
+    migratedFromGuest: boolean;
+    migrationResult: GuestMigrationResult | null;
+  },
   RegisterRequest & { migrateGuest?: boolean },
-  { rejectValue: { field?: LoginField; message: string; status?: number } }
+  {
+    rejectValue: {
+      field?: LoginField;
+      message: string;
+      status?: number;
+      partialSignup?: boolean;
+    };
+  }
 >(
   'auth/register',
   async ({ email, password, migrateGuest = false }, { rejectWithValue, signal }) => {
     clearLegacySessionStorage();
     try {
       await registerRequest({ email, password }, signal);
-      const loginRes = await loginRequest({ email, password });
+      let loginRes;
+      try {
+        loginRes = await loginRequest({ email, password });
+      } catch (loginErr: unknown) {
+        if (isAbortError(loginErr)) {
+          throw loginErr;
+        }
+        return rejectWithValue({
+          partialSignup: true,
+          message:
+            'Аккаунт создан, но не удалось войти автоматически. Перейдите на страницу входа.',
+        });
+      }
       const session: UserSession = {
         userId: loginRes.user_id,
         email: loginRes.email,
       };
+      let migrationResult: GuestMigrationResult | null = null;
       if (migrateGuest) {
-        await migrateGuestDataToAccount(session.userId, signal);
+        migrationResult = await migrateGuestDataToAccount(session.userId, signal);
       } else {
         discardGuestDraft();
       }
-      return { session, migratedFromGuest: migrateGuest };
+      return { session, migratedFromGuest: migrateGuest, migrationResult };
     } catch (err: unknown) {
       if (isAbortError(err)) {
         throw err;
@@ -214,6 +248,7 @@ export const deleteAccountThunk = createAsyncThunk<
   try {
     await deleteAccountRequest(signal);
     clearLegacySessionStorage();
+    clearOfflineFeedCache();
     discardGuestDraft();
   } catch (err: unknown) {
     if (isAbortError(err)) {
@@ -232,6 +267,7 @@ export const logoutThunk = createAsyncThunk<
   { rejectValue: string }
 >('auth/logout', async (_, { rejectWithValue }) => {
   clearLegacySessionStorage();
+  clearOfflineFeedCache();
   try {
     await logoutRequest();
   } catch (err: unknown) {
@@ -258,27 +294,32 @@ const authSlice = createSlice({
     },
     sessionExpired(state) {
       clearLegacySessionStorage();
+      clearOfflineFeedCache();
       state.session = null;
       state.mode = 'unauthenticated';
       state.status = 'idle';
       state.error = null;
       state.errorField = null;
+      state.partialSignup = false;
       state.sessionNotice = 'Сессия истекла, войдите снова';
       state.sessionExpiredFlag = true;
     },
     logout(state) {
       clearLegacySessionStorage();
+      clearOfflineFeedCache();
       state.session = null;
       state.mode = 'unauthenticated';
       state.status = 'idle';
       state.error = null;
       state.errorField = null;
+      state.partialSignup = false;
       state.sessionNotice = null;
       state.sessionExpiredFlag = false;
     },
     clearAuthError(state) {
       state.error = null;
       state.errorField = null;
+      state.partialSignup = false;
     },
     clearSessionNotice(state) {
       state.sessionNotice = null;
@@ -318,7 +359,7 @@ const authSlice = createSlice({
           return;
         }
         state.initStatus = 'error';
-        state.mode = 'unauthenticated';
+        state.mode = isGuestOnboarded() ? 'guest' : 'unauthenticated';
         state.initError =
           action.payload ??
           'Не удалось проверить сессию. Проверьте подключение.';
@@ -351,6 +392,7 @@ const authSlice = createSlice({
         state.status = 'loading';
         state.error = null;
         state.errorField = null;
+        state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
       })
@@ -362,6 +404,7 @@ const authSlice = createSlice({
         state.initError = null;
         state.error = null;
         state.errorField = null;
+        state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
       })
@@ -375,22 +418,27 @@ const authSlice = createSlice({
           action.payload?.message ??
           'Не удалось создать аккаунт. Попробуйте ещё раз.';
         state.errorField = action.payload?.field ?? null;
+        state.partialSignup = Boolean(action.payload?.partialSignup);
       })
       .addCase(deleteAccountThunk.fulfilled, (state) => {
+        clearOfflineFeedCache();
         state.session = null;
         state.mode = 'unauthenticated';
         state.status = 'idle';
         state.error = null;
         state.errorField = null;
+        state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
       })
       .addCase(logoutThunk.fulfilled, (state) => {
+        clearOfflineFeedCache();
         state.session = null;
         state.mode = 'unauthenticated';
         state.status = 'idle';
         state.error = null;
         state.errorField = null;
+        state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
       });

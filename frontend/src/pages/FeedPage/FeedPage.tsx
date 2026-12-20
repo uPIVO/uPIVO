@@ -107,6 +107,7 @@ export function FeedPage() {
   const activeLoadRef = useRef<{ abort: () => void } | null>(null);
   const sourcesLoadRef = useRef<{ abort: () => void } | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
+  const scrollRestoredRef = useRef(false);
 
   const bookmarkFlow = useBookmarkFlow(isGuest);
 
@@ -175,10 +176,15 @@ export function FeedPage() {
   }, []);
 
   useEffect(() => {
-    if (scrollY > 0 && cardItems.length > 0) {
-      window.scrollTo(0, scrollY);
+    if (scrollRestoredRef.current) {
+      return;
     }
-  }, [scrollY, cardItems.length]);
+    if (scrollY > 0 && cardItems.length > 0) {
+      scrollRestoredRef.current = true;
+      window.scrollTo(0, scrollY);
+      dispatch(setScrollY(0));
+    }
+  }, [scrollY, cardItems.length, dispatch]);
 
   const reloadAuthFeed = useCallback(() => {
     activeLoadRef.current?.abort();
@@ -323,7 +329,7 @@ export function FeedPage() {
 
   const handleOpenItem = (itemId: number) => {
     dispatch(setScrollY(window.scrollY));
-    navigate(`/item/${itemId}`);
+    navigate(`/item/${itemId}`, { state: { from: '/feed' } });
   };
 
   const handleReact = (
@@ -466,7 +472,7 @@ export function FeedPage() {
                   type="button"
                   onClick={() => handleRemovePlatform(platform)}
                   aria-label={`Убрать фильтр ${PLATFORM_LABELS[platform]}`}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-action-primary-border bg-action-primary-soft px-3 py-1 text-caption-medium text-action-primary transition-colors hover:bg-action-primary/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-action-primary-border bg-action-primary-soft px-3.5 py-1 text-caption-medium text-action-primary transition-colors hover:bg-action-primary/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
                 >
                   <span>{PLATFORM_LABELS[platform]}</span>
                   <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
@@ -480,7 +486,7 @@ export function FeedPage() {
                     type="button"
                     onClick={() => handleRemoveSource(id)}
                     aria-label={`Убрать фильтр ${label}`}
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border-default bg-surface-subtle px-3 py-1 text-caption-medium text-text-primary transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border-default bg-surface-subtle px-3.5 py-1 text-caption-medium text-text-primary transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
                   >
                     <span className="max-w-[160px] truncate">{label}</span>
                     <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
@@ -490,7 +496,7 @@ export function FeedPage() {
               <button
                 type="button"
                 onClick={handleResetAll}
-                className="inline-flex min-h-9 items-center px-2 text-caption-semibold text-action-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center px-2 text-caption-semibold text-action-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
               >
                 Сбросить всё
               </button>

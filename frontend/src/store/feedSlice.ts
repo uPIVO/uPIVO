@@ -59,6 +59,8 @@ export interface FeedState {
   favoritesHydrated: boolean;
   reactionsByKey: Record<string, FeedbackType | undefined>;
   pendingPreviousReactions: Record<string, FeedbackType | undefined>;
+  pendingReactionRequestIds: Record<string, string | undefined>;
+  pendingReactionPreviousById: Record<string, FeedbackType | undefined>;
 }
 
 const initialState: FeedState = {
@@ -84,6 +86,8 @@ const initialState: FeedState = {
   favoritesHydrated: false,
   reactionsByKey: {},
   pendingPreviousReactions: {},
+  pendingReactionRequestIds: {},
+  pendingReactionPreviousById: {},
 };
 
 function makeKey(targetType: TargetType, targetId: number): string {
@@ -360,6 +364,48 @@ export const toggleBookmark = createAsyncThunk<
   },
 );
 
+export const loadReactionsForTargets = createAsyncThunk<
+  Record<string, FeedbackType>,
+  Array<{ targetType: TargetType; targetId: number }>,
+  { state: RootState }
+>('feed/loadReactionsForTargets', async (targets, { getState, signal }) => {
+  const userId = getState().auth.session?.userId;
+  if (!userId || targets.length === 0) {
+    return {};
+  }
+  const feedItemIds = Array.from(
+    new Set(
+      targets.filter((t) => t.targetType === 'feed_item').map((t) => t.targetId),
+    ),
+  );
+  const clusterIds = Array.from(
+    new Set(
+      targets.filter((t) => t.targetType === 'cluster').map((t) => t.targetId),
+    ),
+  );
+
+  const [itemFeedbacks, clusterFeedbacks] = await Promise.all([
+    fetchFeedbackBatch(userId, 'feed_item', feedItemIds, signal).catch(
+      (err: unknown) => {
+        if (isAbortError(err)) throw err;
+        return [];
+      },
+    ),
+    fetchFeedbackBatch(userId, 'cluster', clusterIds, signal).catch(
+      (err: unknown) => {
+        if (isAbortError(err)) throw err;
+        return [];
+      },
+    ),
+  ]);
+
+  const reactionsByKey: Record<string, FeedbackType> = {};
+  for (const fb of [...itemFeedbacks, ...clusterFeedbacks]) {
+    reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
+  }
+  return reactionsByKey;
+});
+
 export const toggleReaction = createAsyncThunk<
   { key: string; nextReaction: FeedbackType | undefined },
   { targetType: TargetType; targetId: number; reaction: FeedbackType },
@@ -371,13 +417,13 @@ export const toggleReaction = createAsyncThunk<
   'feed/toggleReaction',
   async (
     { targetType, targetId },
-    { getState, dispatch, rejectWithValue },
+    { getState, dispatch, rejectWithValue, requestId },
   ) => {
     const state = getState();
     const userId = state.auth.session?.userId;
     const key = makeKey(targetType, targetId);
     const nextReaction = state.feed.reactionsByKey[key];
-    const previousReaction = state.feed.pendingPreviousReactions[key];
+    const previousReaction = state.feed.pendingReactionPreviousById[requestId];
 
     if (!userId) {
       return rejectWithValue({ key, previousReaction });
@@ -581,22 +627,40 @@ const feedSlice = createSlice({
             action.payload.previousValue;
         }
       })
+      .addCase(loadReactionsForTargets.fulfilled, (state, action) => {
+        for (const [key, reaction] of Object.entries(action.payload)) {
+          state.reactionsByKey[key] = reaction;
+        }
+      })
       .addCase(toggleReaction.pending, (state, action) => {
         const { targetType, targetId, reaction } = action.meta.arg;
         const key = makeKey(targetType, targetId);
         const current = state.reactionsByKey[key];
         state.pendingPreviousReactions[key] = current;
+        state.pendingReactionPreviousById[action.meta.requestId] = current;
+        state.pendingReactionRequestIds[key] = action.meta.requestId;
         state.reactionsByKey[key] = current === reaction ? undefined : reaction;
       })
       .addCase(toggleReaction.fulfilled, (state, action) => {
-        delete state.pendingPreviousReactions[action.payload.key];
+        const { key } = action.payload;
+        if (state.pendingReactionRequestIds[key] === action.meta.requestId) {
+          delete state.pendingReactionRequestIds[key];
+          delete state.pendingPreviousReactions[key];
+        }
+        delete state.pendingReactionPreviousById[action.meta.requestId];
       })
       .addCase(toggleReaction.rejected, (state, action) => {
-        if (action.payload) {
-          state.reactionsByKey[action.payload.key] =
-            action.payload.previousReaction;
-          delete state.pendingPreviousReactions[action.payload.key];
+        const { targetType, targetId } = action.meta.arg;
+        const key = makeKey(targetType, targetId);
+        if (
+          action.payload &&
+          state.pendingReactionRequestIds[key] === action.meta.requestId
+        ) {
+          state.reactionsByKey[key] = action.payload.previousReaction;
+          delete state.pendingReactionRequestIds[key];
+          delete state.pendingPreviousReactions[key];
         }
+        delete state.pendingReactionPreviousById[action.meta.requestId];
       })
       .addCase(sessionExpired, () => initialState)
       .addCase(logout, () => initialState)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { addFavorite, removeFavoriteByTarget } from '@/api/favoritesApi';
+import { removeFavoriteByTarget } from '@/api/favoritesApi';
 import type { FolderPickerOption } from '@/components/overlays';
 import {
   getGuestBookmarkFolderId,
@@ -11,12 +11,18 @@ import { loadGuestState } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   createFavoriteThunk,
+  loadFavoritesThunk,
   loadFoldersThunk,
   moveFavoriteToFolderThunk,
   removeFavoriteLocal,
 } from '@/store/favoritesSlice';
 import { setBookmarkedKey } from '@/store/feedSlice';
-import { selectFavoritesFolders, selectFavoritesItems } from '@/store/selectors';
+import {
+  selectFavoritesFolders,
+  selectFavoritesItems,
+  selectFolderCounts,
+  selectFolderCountsReady,
+} from '@/store/selectors';
 import { registerUndoCallback, showToast } from '@/store/uiSlice';
 import type { TargetType } from '@/types/api';
 
@@ -31,6 +37,8 @@ export function useBookmarkFlow(isGuest: boolean) {
   const dispatch = useAppDispatch();
   const authFolders = useAppSelector(selectFavoritesFolders);
   const authFavorites = useAppSelector(selectFavoritesItems);
+  const folderCounts = useAppSelector(selectFolderCounts);
+  const folderCountsReady = useAppSelector(selectFolderCountsReady);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savingFolder, setSavingFolder] = useState(false);
@@ -55,9 +63,9 @@ export function useBookmarkFlow(isGuest: boolean) {
     return authFolders.map((folder) => ({
       id: folder.id,
       name: folder.name,
-      count: folder.feed_item_ids.length,
+      count: folderCountsReady ? (folderCounts.get(folder.id) ?? 0) : undefined,
     }));
-  }, [isGuest, guestFolders, authFolders]);
+  }, [isGuest, guestFolders, authFolders, folderCounts, folderCountsReady]);
 
   const refreshGuestFolders = useCallback(() => {
     const state = loadGuestState();
@@ -103,10 +111,24 @@ export function useBookmarkFlow(isGuest: boolean) {
           return;
         }
 
-        const existing = authFavorites.find(
+        let existing = authFavorites.find(
           (fav) => fav.target_type === targetType && fav.target_id === targetId,
         );
-        const previousFolderId = existing?.folder_id ?? null;
+        if (!existing) {
+          const loadAction = await dispatch(loadFavoritesThunk());
+          if (loadFavoritesThunk.fulfilled.match(loadAction)) {
+            existing = loadAction.payload.find(
+              (fav) =>
+                fav.target_type === targetType && fav.target_id === targetId,
+            );
+          }
+        }
+        const previousFolderId =
+          existing?.folder_id ??
+          (targetType === 'feed_item'
+            ? (authFolders.find((f) => f.feed_item_ids.includes(targetId))?.id ??
+              null)
+            : null);
 
         dispatch(setBookmarkedKey({ key, value: false }));
         try {
@@ -225,7 +247,7 @@ export function useBookmarkFlow(isGuest: boolean) {
     [
       isGuest,
       authFavorites,
-      authFolders.length,
+      authFolders,
       dispatch,
       refreshGuestFolders,
     ],
@@ -278,15 +300,24 @@ export function useBookmarkFlow(isGuest: boolean) {
             throw new Error(action.payload ?? 'move_failed');
           }
         } else {
-          const created = await addFavorite({
-            target_type: pendingTarget.targetType,
-            target_id: pendingTarget.targetId,
-            folder_id: folderId,
-          });
+          const createAction = await dispatch(
+            createFavoriteThunk({
+              target_type: pendingTarget.targetType,
+              target_id: pendingTarget.targetId,
+              folder_id: folderId,
+            }),
+          );
+          if (createFavoriteThunk.rejected.match(createAction)) {
+            throw new Error(createAction.payload ?? 'create_failed');
+          }
+          const created = createAction.payload;
           if (created.folder_id !== folderId) {
-            await dispatch(
+            const moveAction = await dispatch(
               moveFavoriteToFolderThunk({ favoriteId: created.id, folderId }),
             );
+            if (moveFavoriteToFolderThunk.rejected.match(moveAction)) {
+              throw new Error(moveAction.payload ?? 'move_failed');
+            }
           }
         }
 

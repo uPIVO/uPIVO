@@ -278,4 +278,83 @@ describe('App startup session hydration', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Войти' })).toBeNull();
   });
+
+  it('renders WelcomePage on / when /api/auth/me fails with network error', async () => {
+    vi.spyOn(httpClient, 'request').mockRejectedValue(
+      new AxiosError('Network Error', AxiosError.ERR_NETWORK),
+    );
+
+    const store = renderApp('/');
+
+    expect(
+      await screen.findByRole('button', { name: 'Начать настройку' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
+    expect(store.getState().auth.mode).toBe('unauthenticated');
+  });
+
+  it('opens offline guest /feed when /api/auth/me fails with network error for onboarded guest', async () => {
+    localStorage.setItem(
+      'upivo_guest_v1',
+      JSON.stringify({
+        onboarded: true,
+        sources: [],
+        interests: [],
+        reactions: {},
+        hiddenKeys: [],
+        folders: [],
+        bookmarks: [],
+        digestSettings: {
+          defaultType: 'general',
+          periodHours: 24,
+          maxItems: 10,
+          scheduleTime: '20:00',
+          sourceIds: null,
+        },
+        deletedDigestIds: [],
+      }),
+    );
+
+    vi.spyOn(httpClient, 'request').mockRejectedValue(
+      new AxiosError('Network Error', AxiosError.ERR_NETWORK),
+    );
+
+    const store = renderApp('/feed');
+
+    expect(
+      await screen.findByPlaceholderText('Поиск по новостям и источникам'),
+    ).toBeInTheDocument();
+    expect(store.getState().auth.mode).toBe('guest');
+  });
+
+  it('routes authenticated user to /session-expired on mid-use 401 and navigates to /login on button click', async () => {
+    const user = userEvent.setup();
+    let authed = true;
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      const url = config.url ?? '';
+      if (url === '/api/auth/me') {
+        return Promise.resolve(
+          axiosResponse({ user_id: 7, email: 'user@example.com' }),
+        );
+      }
+      if (url.startsWith('/api/feed') && authed) {
+        authed = false;
+        return Promise.reject(axiosHttpError({ detail: 'Unauthorized' }, 401));
+      }
+      return Promise.resolve(axiosResponse({}));
+    });
+
+    const store = renderApp('/feed');
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Сессия истекла' }),
+    ).toBeInTheDocument();
+    expect(store.getState().auth.sessionExpiredFlag).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: 'Войти снова' }));
+    expect(
+      await screen.findByRole('button', { name: 'Войти' }),
+    ).toBeInTheDocument();
+  });
 });

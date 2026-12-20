@@ -164,4 +164,66 @@ describe('RegisterPage', () => {
       expect.objectContaining({ url: '/api/users/5/interests', method: 'POST' }),
     );
   });
+
+  it('shows honest warning toast when guest migration partially fails', async () => {
+    const user = userEvent.setup();
+    const guest = createDefaultGuestState();
+    guest.onboarded = true;
+    guest.sources = [
+      {
+        id: -1,
+        type: 'telegram',
+        url: 'https://t.me/dev_news',
+        name: '@dev_news',
+        enabled: true,
+        status: 'active',
+        createdAt: '2026-12-20T00:00:00Z',
+      },
+    ];
+    guest.interests = [{ id: -1, text: 'PostgreSQL' }];
+    saveGuestState(guest);
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.url === '/api/auth/register') {
+        return Promise.resolve(
+          axiosResponse({ id: 5, email: 'guest@example.com', created_at: '2026-12-20T00:00:00Z' }),
+        );
+      }
+      if (config.url === '/api/auth/login') {
+        return Promise.resolve(
+          axiosResponse({
+            token: 'tok',
+            token_type: 'bearer',
+            user_id: 5,
+            email: 'guest@example.com',
+          }),
+        );
+      }
+      if (config.url === '/api/users/5/sources') {
+        return Promise.reject(axiosHttpError({ detail: 'Server Error' }, 500));
+      }
+      if (config.url === '/api/users/5/interests') {
+        return Promise.resolve(axiosResponse({ id: 20, text: 'PostgreSQL' }));
+      }
+      return Promise.resolve(axiosResponse({}));
+    });
+
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+    renderRegister(store);
+
+    await user.type(screen.getByLabelText('Email'), 'guest@example.com');
+    await user.type(screen.getByLabelText('Пароль'), 'strongpass1');
+    await user.type(screen.getByLabelText('Повторите пароль'), 'strongpass1');
+    await user.click(screen.getByRole('checkbox', { name: /условия сервиса/i }));
+    await user.click(screen.getByRole('checkbox', { name: /персональных данных/i }));
+    await user.click(screen.getByRole('button', { name: 'Создать аккаунт' }));
+
+    expect(await screen.findByText('FEED_HOME')).toBeInTheDocument();
+    expect(store.getState().ui.toast?.message).toContain(
+      'часть настроек не перенеслась',
+    );
+    expect(store.getState().ui.toast?.message).toContain('источники: 1');
+    expect(localStorage.getItem('upivo_guest_v1')).not.toBeNull();
+  });
 });

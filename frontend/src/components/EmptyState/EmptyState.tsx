@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { cn } from '@/lib/utils';
 
 export type EmptyStateVariant =
   | 'empty'
@@ -134,13 +133,7 @@ export function EmptyState({
         role={variant === 'error' ? 'alert' : undefined}
       >
         <span
-          className={cn(
-            'inline-flex size-11 items-center justify-center rounded-input border border-border-default bg-surface-elevated',
-            variant === 'end' && 'border-border-success bg-surface-success',
-            variant === 'error' && 'border-border-danger bg-surface-danger',
-            variant === 'digests' &&
-              'border-action-primary-border bg-action-primary-soft',
-          )}
+          className="inline-flex shrink-0 items-center justify-center"
           aria-hidden="true"
         >
           {icon ?? renderDefaultIcon(variant)}

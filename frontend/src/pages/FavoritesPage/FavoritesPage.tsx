@@ -5,6 +5,7 @@ import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { ConfirmDialog } from '@/components/ConfirmDialog/ConfirmDialog';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { FeedCard } from '@/components/FeedCard/FeedCard';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SegmentedControl } from '@/components/SegmentedControl/SegmentedControl';
 import { FeedSkeleton } from '@/components/Skeleton/Skeleton';
@@ -27,7 +28,8 @@ import {
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   loadDigestsThunk,
-  setDigests,
+  restoreFavoriteDigestLocal,
+  setFavoriteDigests,
   toggleDigestFavoriteThunk,
   updateDigestFavoriteLocal,
 } from '@/store/digestsSlice';
@@ -46,16 +48,21 @@ import {
   setFolders,
 } from '@/store/favoritesSlice';
 import {
+  loadReactionsForTargets,
   setBookmarkedKey,
   setReactionKey,
   toggleReaction,
 } from '@/store/feedSlice';
 import {
   selectFavoriteDigests,
+  selectFavoriteDigestsError,
+  selectFavoriteDigestsLoading,
   selectFavoritesError,
   selectFavoritesFolders,
   selectFavoritesItems,
   selectFavoritesLoading,
+  selectFoldersError,
+  selectFoldersLoading,
   selectIsGuestMode,
   selectReactionsByKey,
 } from '@/store/selectors';
@@ -87,7 +94,11 @@ export function FavoritesPage() {
   const isGuest = useAppSelector(selectIsGuestMode);
   const favorites = useAppSelector(selectFavoritesItems);
   const favoriteDigests = useAppSelector(selectFavoriteDigests);
+  const favoriteDigestsLoading = useAppSelector(selectFavoriteDigestsLoading);
+  const favoriteDigestsError = useAppSelector(selectFavoriteDigestsError);
   const folders = useAppSelector(selectFavoritesFolders);
+  const foldersLoading = useAppSelector(selectFoldersLoading);
+  const foldersError = useAppSelector(selectFoldersError);
   const loading = useAppSelector(selectFavoritesLoading);
   const error = useAppSelector(selectFavoritesError);
   const reactionsByKey = useAppSelector(selectReactionsByKey);
@@ -112,6 +123,7 @@ export function FavoritesPage() {
   const favReqRef = useRef<{ abort: () => void } | null>(null);
   const foldersReqRef = useRef<{ abort: () => void } | null>(null);
   const digestsReqRef = useRef<{ abort: () => void } | null>(null);
+  const reactionsReqRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
@@ -126,11 +138,22 @@ export function FavoritesPage() {
     if (isGuest) {
       dispatch(setFavorites(getGuestFavoritesList()));
       dispatch(setFolders(getGuestFoldersList()));
-      dispatch(setDigests(getGuestFavoriteDigests()));
+      dispatch(setFavoriteDigests(getGuestFavoriteDigests()));
       return;
     }
 
-    favReqRef.current = dispatch(loadFavoritesThunk());
+    const favPromise = dispatch(loadFavoritesThunk());
+    favReqRef.current = favPromise;
+    void favPromise.then((action) => {
+      if (loadFavoritesThunk.fulfilled.match(action) && action.payload.length > 0) {
+        const targets = action.payload.map((fav) => {
+          const ref = getTargetRef(fav.card);
+          return { targetType: ref.targetType, targetId: ref.targetId };
+        });
+        reactionsReqRef.current?.abort();
+        reactionsReqRef.current = dispatch(loadReactionsForTargets(targets));
+      }
+    });
     foldersReqRef.current = dispatch(loadFoldersThunk());
     digestsReqRef.current = dispatch(loadDigestsThunk({ onlyFavorites: true }));
 
@@ -138,6 +161,7 @@ export function FavoritesPage() {
       favReqRef.current?.abort();
       foldersReqRef.current?.abort();
       digestsReqRef.current?.abort();
+      reactionsReqRef.current?.abort();
     };
   }, [dispatch, isGuest]);
 
@@ -171,7 +195,19 @@ export function FavoritesPage() {
     favReqRef.current?.abort();
     foldersReqRef.current?.abort();
     digestsReqRef.current?.abort();
-    favReqRef.current = dispatch(loadFavoritesThunk());
+    reactionsReqRef.current?.abort();
+    const favPromise = dispatch(loadFavoritesThunk());
+    favReqRef.current = favPromise;
+    void favPromise.then((action) => {
+      if (loadFavoritesThunk.fulfilled.match(action) && action.payload.length > 0) {
+        const targets = action.payload.map((fav) => {
+          const ref = getTargetRef(fav.card);
+          return { targetType: ref.targetType, targetId: ref.targetId };
+        });
+        reactionsReqRef.current?.abort();
+        reactionsReqRef.current = dispatch(loadReactionsForTargets(targets));
+      }
+    });
     foldersReqRef.current = dispatch(loadFoldersThunk());
     digestsReqRef.current = dispatch(loadDigestsThunk({ onlyFavorites: true }));
   };
@@ -249,10 +285,10 @@ export function FavoritesPage() {
       const undoKey = registerUndoCallback(() => {
         toggleGuestDigestFavorite(digest.id, true, prevFolderId);
         dispatch(
-          updateDigestFavoriteLocal({
-            id: digest.id,
-            isFavorite: true,
-            folderId: prevFolderId,
+          restoreFavoriteDigestLocal({
+            ...digest,
+            is_favorite: true,
+            folder_id: prevFolderId,
           }),
         );
       });
@@ -276,10 +312,10 @@ export function FavoritesPage() {
     if (toggleDigestFavoriteThunk.rejected.match(result)) {
       if (!result.meta.aborted) {
         dispatch(
-          updateDigestFavoriteLocal({
-            id: digest.id,
-            isFavorite: true,
-            folderId: prevFolderId,
+          restoreFavoriteDigestLocal({
+            ...digest,
+            is_favorite: true,
+            folder_id: prevFolderId,
           }),
         );
         dispatch(
@@ -294,10 +330,10 @@ export function FavoritesPage() {
 
     const undoKey = registerUndoCallback(() => {
       dispatch(
-        updateDigestFavoriteLocal({
-          id: digest.id,
-          isFavorite: true,
-          folderId: prevFolderId,
+        restoreFavoriteDigestLocal({
+          ...digest,
+          is_favorite: true,
+          folder_id: prevFolderId,
         }),
       );
       void dispatch(
@@ -491,13 +527,13 @@ export function FavoritesPage() {
 
         {activeTab === 'items' && (
           <>
-            {loading && !hasSavedItems ? (
+            {(loading || favoriteDigestsLoading) && !hasSavedItems ? (
               <FeedSkeleton count={4} />
-            ) : error && !hasSavedItems ? (
+            ) : (error || favoriteDigestsError) && !hasSavedItems ? (
               <EmptyState
                 variant="error"
                 title="Не удалось загрузить избранное"
-                description={error}
+                description={error ?? favoriteDigestsError ?? undefined}
                 actionLabel="Повторить"
                 onAction={handleRetry}
               />
@@ -509,6 +545,26 @@ export function FavoritesPage() {
               />
             ) : (
               <div className="flex flex-col gap-3">
+                {(error || favoriteDigestsError) && (
+                  <InfoBanner
+                    tone="danger"
+                    description={
+                      error
+                        ? `Не удалось загрузить сохранённые статьи: ${error}`
+                        : `Не удалось загрузить сохранённые дайджесты: ${favoriteDigestsError}`
+                    }
+                    action={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-11 min-h-11 rounded-input border-border-danger bg-surface-elevated px-3.5 text-ui-medium text-status-danger shadow-none hover:bg-surface-danger"
+                        onClick={handleRetry}
+                      >
+                        Повторить
+                      </Button>
+                    }
+                  />
+                )}
                 {favoriteDigests.map((digest) => (
                   <SavedDigestCard
                     key={`digest-${digest.id}`}
@@ -527,7 +583,11 @@ export function FavoritesPage() {
                       item={fav.card}
                       bookmarked
                       reaction={reactionsByKey[ref.targetKey]}
-                      onOpen={(itemId) => navigate(`/item/${itemId}`)}
+                      onOpen={(itemId) =>
+                        navigate(`/item/${itemId}`, {
+                          state: { from: '/favorites' },
+                        })
+                      }
                       onToggleBookmark={() => {
                         void handleUnbookmarkArticle(fav);
                       }}
@@ -542,88 +602,119 @@ export function FavoritesPage() {
 
         {activeTab === 'folders' && (
           <div className="flex flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={() => navigate('/favorites/folders/none')}
-              className="flex min-h-16 w-full items-center gap-3 rounded-card border border-border-default bg-surface-card px-4 py-3 text-left transition-colors hover:border-border-strong active:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
-            >
-              <span
-                className="inline-flex size-10 shrink-0 items-center justify-center rounded-input border border-border-default bg-surface-elevated text-text-secondary"
-                aria-hidden="true"
-              >
-                <FolderOpen className="size-[18px]" strokeWidth={1.8} />
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-body-semibold text-text-primary">
-                  Без папки
-                </span>
-                <span className="truncate text-caption text-text-muted">
-                  {pluralizeMaterials(withoutFolderCount)}
-                </span>
-              </div>
-              <ChevronRight
-                className="size-4 shrink-0 text-text-muted"
-                strokeWidth={1.8}
-                aria-hidden="true"
-              />
-            </button>
-
-            {folders.map((folder) => {
-              const count = folderCounts.get(folder.id) ?? 0;
-              return (
-                <div
-                  key={folder.id}
-                  className="flex min-h-16 w-full items-center gap-2 rounded-card border border-border-default bg-surface-card py-2 pr-2 pl-4 transition-colors hover:border-border-strong"
-                >
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/favorites/folders/${folder.id}`)}
-                    className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
-                  >
-                    <span
-                      className="inline-flex size-10 shrink-0 items-center justify-center rounded-input border border-border-default bg-surface-elevated text-text-secondary"
-                      aria-hidden="true"
-                    >
-                      <Folder className="size-[18px]" strokeWidth={1.8} />
-                    </span>
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-body-semibold text-text-primary">
-                        {folder.name}
-                      </span>
-                      <span className="truncate text-caption text-text-muted">
-                        {folder.description
-                          ? `${folder.description} · ${pluralizeMaterials(count)}`
-                          : pluralizeMaterials(count)}
-                      </span>
-                    </div>
-                  </button>
+            {foldersError && folders.length > 0 && (
+              <InfoBanner
+                tone="danger"
+                description={`Не удалось обновить папки: ${foldersError}`}
+                action={
                   <Button
                     type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 shrink-0 rounded-input text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
-                    aria-label={`Меню папки ${folder.name}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setMenuFolder(folder);
-                    }}
+                    variant="outline"
+                    className="h-11 min-h-11 rounded-input border-border-danger bg-surface-elevated px-3.5 text-ui-medium text-status-danger shadow-none hover:bg-surface-danger"
+                    onClick={handleRetry}
                   >
-                    <MoreVertical className="size-[18px]" strokeWidth={1.8} />
+                    Повторить
                   </Button>
-                </div>
-              );
-            })}
+                }
+              />
+            )}
 
-            {folders.length === 0 && (
-              <div className="pt-2">
-                <EmptyState
-                  variant="folder"
-                  title="Пользовательских папок пока нет"
-                  description="Создавайте папки, чтобы раскладывать статьи и дайджесты по темам."
-                  actionLabel="Создать папку"
-                  onAction={openCreateFolder}
-                />
-              </div>
+            {foldersLoading && folders.length === 0 ? (
+              <FeedSkeleton count={3} />
+            ) : foldersError && folders.length === 0 ? (
+              <EmptyState
+                variant="error"
+                title="Не удалось загрузить папки"
+                description={foldersError}
+                actionLabel="Повторить"
+                onAction={handleRetry}
+              />
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate('/favorites/folders/none')}
+                  className="flex min-h-16 w-full items-center gap-3 rounded-card border border-border-default bg-surface-card px-4 py-3 text-left transition-colors hover:border-border-strong active:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                >
+                  <span
+                    className="inline-flex size-10 shrink-0 items-center justify-center rounded-input border border-border-default bg-surface-elevated text-text-secondary"
+                    aria-hidden="true"
+                  >
+                    <FolderOpen className="size-[18px]" strokeWidth={1.8} />
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-body-semibold text-text-primary">
+                      Без папки
+                    </span>
+                    <span className="truncate text-caption text-text-muted">
+                      {pluralizeMaterials(withoutFolderCount)}
+                    </span>
+                  </div>
+                  <ChevronRight
+                    className="size-4 shrink-0 text-text-muted"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {folders.map((folder) => {
+                  const count = folderCounts.get(folder.id) ?? 0;
+                  return (
+                    <div
+                      key={folder.id}
+                      className="flex min-h-16 w-full items-center gap-2 rounded-card border border-border-default bg-surface-card py-2 pr-2 pl-4 transition-colors hover:border-border-strong"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/favorites/folders/${folder.id}`)}
+                        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                      >
+                        <span
+                          className="inline-flex size-10 shrink-0 items-center justify-center rounded-input border border-border-default bg-surface-elevated text-text-secondary"
+                          aria-hidden="true"
+                        >
+                          <Folder className="size-[18px]" strokeWidth={1.8} />
+                        </span>
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="truncate text-body-semibold text-text-primary">
+                            {folder.name}
+                          </span>
+                          <span className="truncate text-caption text-text-muted">
+                            {folder.description
+                              ? `${folder.description} · ${pluralizeMaterials(count)}`
+                              : pluralizeMaterials(count)}
+                          </span>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-11 shrink-0 rounded-input text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
+                        aria-label={`Меню папки ${folder.name}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setMenuFolder(folder);
+                        }}
+                      >
+                        <MoreVertical className="size-[18px]" strokeWidth={1.8} />
+                      </Button>
+                    </div>
+                  );
+                })}
+
+                {folders.length === 0 && (
+                  <div className="pt-2">
+                    <EmptyState
+                      variant="folder"
+                      title="Пользовательских папок пока нет"
+                      description="Создавайте папки, чтобы раскладывать статьи и дайджесты по темам."
+                      actionLabel="Создать папку"
+                      onAction={openCreateFolder}
+                    />
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

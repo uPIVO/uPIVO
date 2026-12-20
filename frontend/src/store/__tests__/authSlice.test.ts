@@ -3,10 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiRequest, configureApiClient, httpClient } from '../../api/client';
 import { axiosHttpError, axiosResponse } from '../../test/httpMock';
 import {
+  FEED_CACHE_STORAGE_KEY,
+} from '../../guest/guestStorage';
+import {
   LEGACY_SESSION_STORAGE_KEY,
   checkSessionThunk,
+  deleteAccountThunk,
   loginThunk,
+  logout,
   logoutThunk,
+  registerThunk,
   sessionExpired,
 } from '../authSlice';
 import { createAppStore } from '../index';
@@ -184,5 +190,47 @@ describe('authSlice, cookie session hydration, logout, and 401 handling', () => 
       'Сессия истекла, войдите снова',
     );
     expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('clears offline feed cache on logout, logoutThunk, deleteAccountThunk, and sessionExpired', async () => {
+    const store = createAppStore();
+
+    localStorage.setItem(FEED_CACHE_STORAGE_KEY, '{"updatedAt":"x","items":[]}');
+    store.dispatch(logout());
+    expect(localStorage.getItem(FEED_CACHE_STORAGE_KEY)).toBeNull();
+
+    localStorage.setItem(FEED_CACHE_STORAGE_KEY, '{"updatedAt":"x","items":[]}');
+    store.dispatch(sessionExpired());
+    expect(localStorage.getItem(FEED_CACHE_STORAGE_KEY)).toBeNull();
+
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse(undefined, 204))
+      .mockResolvedValueOnce(axiosResponse(undefined, 204));
+
+    localStorage.setItem(FEED_CACHE_STORAGE_KEY, '{"updatedAt":"x","items":[]}');
+    await store.dispatch(logoutThunk());
+    expect(localStorage.getItem(FEED_CACHE_STORAGE_KEY)).toBeNull();
+
+    localStorage.setItem(FEED_CACHE_STORAGE_KEY, '{"updatedAt":"x","items":[]}');
+    await store.dispatch(deleteAccountThunk());
+    expect(localStorage.getItem(FEED_CACHE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('reports partial signup clearly when register succeeds but auto-login fails', async () => {
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({ id: 12, email: 'p@example.com', created_at: '' }, 201),
+      )
+      .mockRejectedValueOnce(axiosHttpError({ detail: 'Server Error' }, 500));
+
+    const store = createAppStore();
+    const action = await store.dispatch(
+      registerThunk({ email: 'p@example.com', password: 'strongpassword1' }),
+    );
+
+    expect(registerThunk.rejected.match(action)).toBe(true);
+    expect(store.getState().auth.partialSignup).toBe(true);
+    expect(store.getState().auth.error).toContain('Аккаунт создан');
+    expect(store.getState().auth.error).toContain('входа');
   });
 });

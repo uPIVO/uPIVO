@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ConfirmDialog/ConfirmDialog';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { FeedCard } from '@/components/FeedCard/FeedCard';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SearchBar } from '@/components/SearchBar/SearchBar';
 import { SegmentedControl } from '@/components/SegmentedControl/SegmentedControl';
@@ -26,7 +27,8 @@ import {
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   loadDigestsThunk,
-  setDigests,
+  restoreFavoriteDigestLocal,
+  setFavoriteDigests,
   toggleDigestFavoriteThunk,
   updateDigestFavoriteLocal,
 } from '@/store/digestsSlice';
@@ -44,15 +46,22 @@ import {
   setFolders,
 } from '@/store/favoritesSlice';
 import {
+  loadReactionsForTargets,
   setBookmarkedKey,
   setReactionKey,
   toggleReaction,
 } from '@/store/feedSlice';
 import {
   selectFavoriteDigestsByFolder,
+  selectFavoriteDigestsError,
+  selectFavoriteDigestsLoading,
   selectFavoritesByFolder,
+  selectFavoritesError,
   selectFavoritesFolders,
   selectFavoritesLoading,
+  selectFoldersError,
+  selectFoldersLoaded,
+  selectFoldersLoading,
   selectIsGuestMode,
   selectReactionsByKey,
 } from '@/store/selectors';
@@ -91,6 +100,9 @@ export function FolderDetailPage() {
 
   const isGuest = useAppSelector(selectIsGuestMode);
   const folders = useAppSelector(selectFavoritesFolders);
+  const foldersLoading = useAppSelector(selectFoldersLoading);
+  const foldersError = useAppSelector(selectFoldersError);
+  const foldersLoaded = useAppSelector(selectFoldersLoaded);
   const folderFavorites = useAppSelector((state) =>
     selectFavoritesByFolder(state, isNoneFolder ? null : parsedFolderId),
   );
@@ -98,6 +110,9 @@ export function FolderDetailPage() {
     selectFavoriteDigestsByFolder(state, isNoneFolder ? null : parsedFolderId),
   );
   const loading = useAppSelector(selectFavoritesLoading);
+  const favoritesError = useAppSelector(selectFavoritesError);
+  const favoriteDigestsLoading = useAppSelector(selectFavoriteDigestsLoading);
+  const favoriteDigestsError = useAppSelector(selectFavoriteDigestsError);
   const reactionsByKey = useAppSelector(selectReactionsByKey);
 
   const [query, setQuery] = useState('');
@@ -112,6 +127,7 @@ export function FolderDetailPage() {
   const favReqRef = useRef<{ abort: () => void } | null>(null);
   const foldersReqRef = useRef<{ abort: () => void } | null>(null);
   const digestsReqRef = useRef<{ abort: () => void } | null>(null);
+  const reactionsReqRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
     if (!validFolderParam) {
@@ -120,11 +136,22 @@ export function FolderDetailPage() {
     if (isGuest) {
       dispatch(setFavorites(getGuestFavoritesList()));
       dispatch(setFolders(getGuestFoldersList()));
-      dispatch(setDigests(getGuestFavoriteDigests()));
+      dispatch(setFavoriteDigests(getGuestFavoriteDigests()));
       return;
     }
 
-    favReqRef.current = dispatch(loadFavoritesThunk());
+    const favPromise = dispatch(loadFavoritesThunk());
+    favReqRef.current = favPromise;
+    void favPromise.then((action) => {
+      if (loadFavoritesThunk.fulfilled.match(action) && action.payload.length > 0) {
+        const targets = action.payload.map((fav) => {
+          const ref = getTargetRef(fav.card);
+          return { targetType: ref.targetType, targetId: ref.targetId };
+        });
+        reactionsReqRef.current?.abort();
+        reactionsReqRef.current = dispatch(loadReactionsForTargets(targets));
+      }
+    });
     foldersReqRef.current = dispatch(loadFoldersThunk());
     digestsReqRef.current = dispatch(loadDigestsThunk({ onlyFavorites: true }));
 
@@ -132,8 +159,30 @@ export function FolderDetailPage() {
       favReqRef.current?.abort();
       foldersReqRef.current?.abort();
       digestsReqRef.current?.abort();
+      reactionsReqRef.current?.abort();
     };
   }, [dispatch, isGuest, validFolderParam]);
+
+  const handleRetry = () => {
+    favReqRef.current?.abort();
+    foldersReqRef.current?.abort();
+    digestsReqRef.current?.abort();
+    reactionsReqRef.current?.abort();
+    const favPromise = dispatch(loadFavoritesThunk());
+    favReqRef.current = favPromise;
+    void favPromise.then((action) => {
+      if (loadFavoritesThunk.fulfilled.match(action) && action.payload.length > 0) {
+        const targets = action.payload.map((fav) => {
+          const ref = getTargetRef(fav.card);
+          return { targetType: ref.targetType, targetId: ref.targetId };
+        });
+        reactionsReqRef.current?.abort();
+        reactionsReqRef.current = dispatch(loadReactionsForTargets(targets));
+      }
+    });
+    foldersReqRef.current = dispatch(loadFoldersThunk());
+    digestsReqRef.current = dispatch(loadDigestsThunk({ onlyFavorites: true }));
+  };
 
   const currentFolder = useMemo(
     () =>
@@ -254,10 +303,10 @@ export function FolderDetailPage() {
       const undoKey = registerUndoCallback(() => {
         toggleGuestDigestFavorite(digest.id, true, prevFolderId);
         dispatch(
-          updateDigestFavoriteLocal({
-            id: digest.id,
-            isFavorite: true,
-            folderId: prevFolderId,
+          restoreFavoriteDigestLocal({
+            ...digest,
+            is_favorite: true,
+            folder_id: prevFolderId,
           }),
         );
       });
@@ -281,10 +330,10 @@ export function FolderDetailPage() {
     if (toggleDigestFavoriteThunk.rejected.match(result)) {
       if (!result.meta.aborted) {
         dispatch(
-          updateDigestFavoriteLocal({
-            id: digest.id,
-            isFavorite: true,
-            folderId: prevFolderId,
+          restoreFavoriteDigestLocal({
+            ...digest,
+            is_favorite: true,
+            folder_id: prevFolderId,
           }),
         );
         dispatch(
@@ -299,10 +348,10 @@ export function FolderDetailPage() {
 
     const undoKey = registerUndoCallback(() => {
       dispatch(
-        updateDigestFavoriteLocal({
-          id: digest.id,
-          isFavorite: true,
-          folderId: prevFolderId,
+        restoreFavoriteDigestLocal({
+          ...digest,
+          is_favorite: true,
+          folder_id: prevFolderId,
         }),
       );
       void dispatch(
@@ -428,6 +477,35 @@ export function FolderDetailPage() {
   const totalCount = folderFavorites.length + folderDigests.length;
   const hasVisibleItems =
     visibleArticles.length > 0 || visibleDigests.length > 0;
+  const anyError = favoritesError ?? favoriteDigestsError ?? foldersError;
+  const isFolderNotFound =
+    !validFolderParam ||
+    (!isNoneFolder &&
+      !currentFolder &&
+      !foldersLoading &&
+      foldersLoaded &&
+      !foldersError);
+
+  if (isFolderNotFound) {
+    return (
+      <MobileShell>
+        <TopBar
+          variant="back"
+          title="Папка"
+          onBack={() => navigate('/favorites?tab=folders')}
+        />
+        <main className="flex flex-1 flex-col justify-center p-4">
+          <EmptyState
+            variant="error"
+            title="Папка не найдена"
+            description="Возможно, папка была удалена или ссылка некорректна."
+            actionLabel="К папкам"
+            onAction={() => navigate('/favorites?tab=folders')}
+          />
+        </main>
+      </MobileShell>
+    );
+  }
 
   return (
     <MobileShell>
@@ -466,8 +544,16 @@ export function FolderDetailPage() {
           onChange={setFilter}
         />
 
-        {loading && totalCount === 0 ? (
+        {(loading || favoriteDigestsLoading || foldersLoading) && totalCount === 0 ? (
           <FeedSkeleton count={3} />
+        ) : anyError && totalCount === 0 ? (
+          <EmptyState
+            variant="error"
+            title="Не удалось загрузить содержимое папки"
+            description={anyError}
+            actionLabel="Повторить"
+            onAction={handleRetry}
+          />
         ) : !hasVisibleItems ? (
           <EmptyState
             variant={normalizedQuery ? 'search' : 'folder'}
@@ -494,6 +580,22 @@ export function FolderDetailPage() {
           />
         ) : (
           <div className="flex flex-col gap-3">
+            {anyError && (
+              <InfoBanner
+                tone="danger"
+                description={`Не удалось загрузить часть данных: ${anyError}`}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11 min-h-11 rounded-input border-border-danger bg-surface-elevated px-3.5 text-ui-medium text-status-danger shadow-none hover:bg-surface-danger"
+                    onClick={handleRetry}
+                  >
+                    Повторить
+                  </Button>
+                }
+              />
+            )}
             {visibleDigests.map((digest) => (
               <SavedDigestCard
                 key={`digest-${digest.id}`}
@@ -512,7 +614,13 @@ export function FolderDetailPage() {
                   item={fav.card}
                   bookmarked
                   reaction={reactionsByKey[ref.targetKey]}
-                  onOpen={(itemId) => navigate(`/item/${itemId}`)}
+                  onOpen={(itemId) =>
+                    navigate(`/item/${itemId}`, {
+                      state: {
+                        from: `/favorites/folders/${folderId ?? 'none'}`,
+                      },
+                    })
+                  }
                   onToggleBookmark={() => {
                     void handleUnbookmarkArticle(fav);
                   }}

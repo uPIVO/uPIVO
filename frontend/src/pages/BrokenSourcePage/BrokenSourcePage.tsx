@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
+import { DetailSkeleton } from '@/components/Skeleton/Skeleton';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -16,6 +17,7 @@ import {
   selectIsGuestMode,
   selectSourceCooldownUntil,
   selectSourcesItems,
+  selectSourcesLoading,
 } from '@/store/selectors';
 import {
   checkSourceThunk,
@@ -37,6 +39,7 @@ export function BrokenSourcePage() {
 
   const isGuest = useAppSelector(selectIsGuestMode);
   const sources = useAppSelector(selectSourcesItems);
+  const sourcesLoading = useAppSelector(selectSourcesLoading);
   const cooldownUntil = useAppSelector((state) =>
     validId ? selectSourceCooldownUntil(state, sourceId) : 0,
   );
@@ -45,18 +48,33 @@ export function BrokenSourcePage() {
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [initialResolved, setInitialResolved] = useState(
+    () => !validId || isGuest || sources.length > 0,
+  );
 
   const reqRef = useRef<{ abort: () => void } | null>(null);
 
   useEffect(() => {
-    if (!validId) return;
-    if (isGuest) {
-      dispatch(setSources(getGuestSourceLinks()));
+    if (!validId) {
+      setInitialResolved(true);
       return;
     }
-    if (sources.length === 0) {
-      reqRef.current = dispatch(loadSourcesThunk());
+    if (isGuest) {
+      dispatch(setSources(getGuestSourceLinks()));
+      setInitialResolved(true);
+      return;
     }
+    if (sources.length > 0) {
+      setInitialResolved(true);
+      return;
+    }
+    const promise = dispatch(loadSourcesThunk());
+    reqRef.current = promise;
+    void promise.then((action) => {
+      if (!loadSourcesThunk.rejected.match(action) || !action.meta.aborted) {
+        setInitialResolved(true);
+      }
+    });
     return () => {
       reqRef.current?.abort();
     };
@@ -170,6 +188,21 @@ export function BrokenSourcePage() {
       setChecking(false);
     }
   };
+
+  if (validId && !source && (sourcesLoading || !initialResolved)) {
+    return (
+      <MobileShell>
+        <TopBar
+          variant="back"
+          title="Источник"
+          onBack={() => navigate('/sources')}
+        />
+        <main className="flex flex-1 flex-col gap-4 p-4">
+          <DetailSkeleton />
+        </main>
+      </MobileShell>
+    );
+  }
 
   if (!source) {
     return (

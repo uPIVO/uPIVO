@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Library, Plus, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, isAbortError } from '@/api/client';
@@ -45,6 +45,18 @@ export function OnboardingSourcesPage() {
   const [urlInput, setUrlInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (isGuest) {
@@ -116,9 +128,16 @@ export function OnboardingSourcesPage() {
       return;
     }
 
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+
     setSubmitting(true);
     try {
-      const preview = await previewSource({ url: trimmed });
+      const preview = await previewSource({ url: trimmed }, controller.signal);
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       const result = await dispatch(
         addSourceThunk({
           type: preview.platform,
@@ -126,13 +145,16 @@ export function OnboardingSourcesPage() {
           name: preview.name,
         }),
       );
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       if (addSourceThunk.fulfilled.match(result)) {
         setUrlInput('');
-      } else {
+      } else if (!result.meta.aborted) {
         setError(result.payload ?? 'Не удалось добавить источник');
       }
     } catch (err: unknown) {
-      if (isAbortError(err)) {
+      if (isAbortError(err) || !mountedRef.current || controller.signal.aborted) {
         return;
       }
       if (err instanceof ApiError) {
@@ -145,7 +167,12 @@ export function OnboardingSourcesPage() {
         setError('Не удалось проверить ссылку');
       }
     } finally {
-      setSubmitting(false);
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+      }
+      if (mountedRef.current && !controller.signal.aborted) {
+        setSubmitting(false);
+      }
     }
   };
 

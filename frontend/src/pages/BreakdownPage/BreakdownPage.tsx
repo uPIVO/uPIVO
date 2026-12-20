@@ -7,7 +7,7 @@ import {
   ImageOff,
   Share2,
 } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BookmarkButton } from '@/components/BookmarkButton/BookmarkButton';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
@@ -260,6 +260,7 @@ export function BreakdownPage() {
   const { id } = useParams<{ id: string }>();
   const itemId = Number(id);
   const navigate = useNavigate();
+  const location = useLocation();
   const dispatch = useAppDispatch();
 
   const isGuest = useAppSelector(selectIsGuestMode);
@@ -335,6 +336,24 @@ export function BreakdownPage() {
   );
 
   const handleBack = () => {
+    const state = location.state as { from?: unknown } | null;
+    if (
+      state &&
+      typeof state.from === 'string' &&
+      state.from.startsWith('/') &&
+      !state.from.startsWith('//')
+    ) {
+      navigate(state.from);
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      window.history.length > 1 &&
+      location.key !== 'default'
+    ) {
+      navigate(-1);
+      return;
+    }
     navigate('/feed');
   };
 
@@ -598,7 +617,7 @@ export function BreakdownPage() {
                 <button
                   type="button"
                   onClick={() => setChipsExpanded(true)}
-                  className="inline-flex min-h-7 items-center rounded-full border border-border-default bg-surface-elevated px-2.5 py-1 text-caption-semibold text-action-primary hover:bg-action-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-border-default bg-surface-elevated px-3 py-1 text-caption-semibold text-action-primary hover:bg-action-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
                 >
                   +{hiddenChipsCount}
                 </button>
@@ -831,7 +850,7 @@ export function BreakdownPage() {
               <button
                 type="button"
                 onClick={() => setChipsExpanded(true)}
-                className="inline-flex min-h-7 items-center rounded-full border border-border-default bg-surface-elevated px-2.5 py-1 text-caption-semibold text-action-primary hover:bg-action-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-border-default bg-surface-elevated px-3 py-1 text-caption-semibold text-action-primary hover:bg-action-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
               >
                 +{hiddenChipsCount}
               </button>

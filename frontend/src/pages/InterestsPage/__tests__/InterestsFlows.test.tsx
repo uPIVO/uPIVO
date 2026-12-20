@@ -9,7 +9,7 @@ import { EditInterestsPage } from '@/pages/EditInterestsPage/EditInterestsPage';
 import { InterestsPage } from '@/pages/InterestsPage/InterestsPage';
 import { createAppStore } from '@/store';
 import { loginThunk } from '@/store/authSlice';
-import { axiosResponse } from '@/test/httpMock';
+import { axiosHttpError, axiosResponse } from '@/test/httpMock';
 
 function createAuthedStore() {
   const store = createAppStore();
@@ -112,5 +112,87 @@ describe('Interests and EditInterests flows', () => {
       within(dialog2).getByRole('button', { name: 'Не сохранять' }),
     );
     expect(await screen.findByText('INTERESTS_LIST')).toBeInTheDocument();
+  });
+
+  it('keeps initialSnapshot and draft in sync after partial save and only sends remaining diff on retry', async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ method: string; url: string; data?: unknown }> = [];
+    let addRustFailedOnce = false;
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      const method = (config.method ?? 'GET').toUpperCase();
+      const url = config.url ?? '';
+      calls.push({ method, url, data: config.data });
+
+      if (method === 'GET' && url === '/api/users/5/interests') {
+        return Promise.resolve(axiosResponse(EXISTING_INTERESTS));
+      }
+      if (method === 'DELETE' && url === '/api/users/5/interests/1') {
+        return Promise.resolve(axiosResponse(undefined, 204));
+      }
+      if (method === 'POST' && url === '/api/users/5/interests') {
+        const body = config.data as { text?: string } | undefined;
+        if (body?.text === 'Go') {
+          return Promise.resolve(
+            axiosResponse(
+              { id: 10, user_id: 5, text: 'Go', created_at: '', updated_at: null },
+              201,
+            ),
+          );
+        }
+        if (body?.text === 'Rust' && !addRustFailedOnce) {
+          addRustFailedOnce = true;
+          return Promise.reject(
+            axiosHttpError({ detail: 'Временная ошибка' }, 500),
+          );
+        }
+        return Promise.resolve(
+          axiosResponse(
+            { id: 11, user_id: 5, text: 'Rust', created_at: '', updated_at: null },
+            201,
+          ),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAuthedStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/interests/edit']}>
+          <Routes>
+            <Route path="/interests/edit" element={<EditInterestsPage />} />
+            <Route path="/interests" element={<div>INTERESTS_LIST</div>} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('TypeScript')).toBeInTheDocument();
+
+    // Remove TypeScript (id=1), add Go and Rust
+    await user.click(
+      screen.getByRole('button', { name: 'Удалить интерес TypeScript' }),
+    );
+    const input = screen.getByLabelText('Новая тема');
+    await user.type(input, 'Go');
+    await user.click(screen.getByRole('button', { name: 'Добавить интерес' }));
+    await user.type(input, 'Rust');
+    await user.click(screen.getByRole('button', { name: 'Добавить интерес' }));
+
+    // First save: DELETE 1 succeeds, POST Go succeeds, POST Rust fails
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(await screen.findByText('Временная ошибка')).toBeInTheDocument();
+
+    const callsBeforeRetry = calls.length;
+    // Retry save: must only send POST Rust (no duplicate DELETE 1 or POST Go)
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(await screen.findByText('INTERESTS_LIST')).toBeInTheDocument();
+
+    const retryCalls = calls.slice(callsBeforeRetry);
+    expect(retryCalls).toEqual([
+      { method: 'POST', url: '/api/users/5/interests', data: { text: 'Rust' } },
+    ]);
   });
 });

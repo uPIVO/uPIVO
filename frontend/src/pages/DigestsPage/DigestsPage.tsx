@@ -21,6 +21,7 @@ import {
   getGuestFoldersList,
   toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
+import { loadGuestState } from '@/guest/guestStorage';
 import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
@@ -38,6 +39,8 @@ import {
   selectDigestsLoading,
   selectDigestSettings,
   selectFavoritesFolders,
+  selectFolderCounts,
+  selectFolderCountsReady,
   selectIsGuestMode,
 } from '@/store/selectors';
 import { registerUndoCallback, showToast } from '@/store/uiSlice';
@@ -69,6 +72,8 @@ export function DigestsPage() {
   const error = useAppSelector(selectDigestsError);
   const settings = useAppSelector(selectDigestSettings);
   const folders = useAppSelector(selectFavoritesFolders);
+  const folderCounts = useAppSelector(selectFolderCounts);
+  const folderCountsReady = useAppSelector(selectFolderCountsReady);
 
   const [period, setPeriod] = useState<PeriodFilter>('today');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
@@ -103,15 +108,26 @@ export function DigestsPage() {
 
   const scheduleTime = settings?.schedule_time ?? '20:00';
 
-  const folderOptions = useMemo<FolderPickerOption[]>(
-    () =>
-      folders.map((folder) => ({
+  const folderOptions = useMemo<FolderPickerOption[]>(() => {
+    if (isGuest) {
+      const counts = new Map<number, number>();
+      for (const bookmark of loadGuestState().bookmarks) {
+        if (bookmark.folderId !== null) {
+          counts.set(bookmark.folderId, (counts.get(bookmark.folderId) ?? 0) + 1);
+        }
+      }
+      return folders.map((folder) => ({
         id: folder.id,
         name: folder.name,
-        count: folder.feed_item_ids.length,
-      })),
-    [folders],
-  );
+        count: counts.get(folder.id) ?? 0,
+      }));
+    }
+    return folders.map((folder) => ({
+      id: folder.id,
+      name: folder.name,
+      count: folderCountsReady ? (folderCounts.get(folder.id) ?? 0) : undefined,
+    }));
+  }, [isGuest, folders, folderCounts, folderCountsReady]);
 
   const filteredDigests = useMemo(() => {
     const nowMs = Date.now();

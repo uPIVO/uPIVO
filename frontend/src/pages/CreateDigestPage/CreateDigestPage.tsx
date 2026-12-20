@@ -46,6 +46,8 @@ export function CreateDigestPage() {
   );
   const [selectedSourceIds, setSelectedSourceIds] = useState<number[]>([]);
   const [selectionInitialized, setSelectionInitialized] = useState(false);
+  const [sourcesSettled, setSourcesSettled] = useState(false);
+  const [settingsSettled, setSettingsSettled] = useState(false);
 
   const sourcesReqRef = useRef<{ abort: () => void } | null>(null);
   const settingsReqRef = useRef<{ abort: () => void } | null>(null);
@@ -54,8 +56,25 @@ export function CreateDigestPage() {
     if (isGuest) {
       return;
     }
-    sourcesReqRef.current = dispatch(loadSourcesThunk());
-    settingsReqRef.current = dispatch(loadDigestSettingsThunk());
+    setSourcesSettled(false);
+    setSettingsSettled(false);
+    const sourcesPromise = dispatch(loadSourcesThunk());
+    const settingsPromise = dispatch(loadDigestSettingsThunk());
+    sourcesReqRef.current = sourcesPromise;
+    settingsReqRef.current = settingsPromise;
+    void sourcesPromise.then((action) => {
+      if (!loadSourcesThunk.rejected.match(action) || !action.meta.aborted) {
+        setSourcesSettled(true);
+      }
+    });
+    void settingsPromise.then((action) => {
+      if (
+        !loadDigestSettingsThunk.rejected.match(action) ||
+        !action.meta.aborted
+      ) {
+        setSettingsSettled(true);
+      }
+    });
     return () => {
       sourcesReqRef.current?.abort();
       settingsReqRef.current?.abort();
@@ -63,7 +82,7 @@ export function CreateDigestPage() {
   }, [dispatch, isGuest]);
 
   useEffect(() => {
-    if (selectionInitialized || sources.length === 0) {
+    if (selectionInitialized || !sourcesSettled || !settingsSettled) {
       return;
     }
     if (storedSettings?.source_ids && storedSettings.source_ids.length > 0) {
@@ -77,7 +96,7 @@ export function CreateDigestPage() {
       );
     }
     setSelectionInitialized(true);
-  }, [sources, storedSettings, selectionInitialized]);
+  }, [sources, storedSettings, selectionInitialized, sourcesSettled, settingsSettled]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

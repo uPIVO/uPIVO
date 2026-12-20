@@ -143,18 +143,23 @@ export function EditInterestsPage() {
     setSaving(true);
     setInputError(null);
     try {
+      let nextInitialSnapshot = [...initialSnapshot];
+      let nextDraft = [...draft];
+
       const keptExistingIds = new Set(
-        draft.map((item) => item.id).filter((id): id is number => id !== null),
+        nextDraft.map((item) => item.id).filter((id): id is number => id !== null),
       );
-      const removedIds = initialSnapshot
+      const removedIds = nextInitialSnapshot
         .map((item) => item.id)
         .filter((id): id is number => id !== null && !keptExistingIds.has(id));
 
-      const addedItems = draft.filter((item) => item.id === null);
+      const addedItems = nextDraft.filter((item) => item.id === null);
 
       for (const removeId of removedIds) {
         const result = await dispatch(deleteInterestThunk(removeId));
         if (deleteInterestThunk.rejected.match(result)) {
+          setInitialSnapshot(nextInitialSnapshot);
+          setDraft(nextDraft);
           if (!result.meta.aborted) {
             dispatch(
               showToast({
@@ -166,11 +171,16 @@ export function EditInterestsPage() {
           setExitDialogOpen(false);
           return;
         }
+        nextInitialSnapshot = nextInitialSnapshot.filter(
+          (item) => item.id !== removeId,
+        );
       }
 
       for (const item of addedItems) {
         const result = await dispatch(addInterestThunk(item.text));
         if (addInterestThunk.rejected.match(result)) {
+          setInitialSnapshot(nextInitialSnapshot);
+          setDraft(nextDraft);
           if (!result.meta.aborted) {
             if (result.payload?.status === 409) {
               setInputError('Эта тема уже есть в вашем списке');
@@ -187,8 +197,19 @@ export function EditInterestsPage() {
           setExitDialogOpen(false);
           return;
         }
+        const created: DraftInterest = {
+          key: `existing-${result.payload.id}`,
+          id: result.payload.id,
+          text: result.payload.text,
+        };
+        nextDraft = nextDraft.map((entry) =>
+          entry.key === item.key ? created : entry,
+        );
+        nextInitialSnapshot = [...nextInitialSnapshot, created];
       }
 
+      setInitialSnapshot(nextInitialSnapshot);
+      setDraft(nextDraft);
       setExitDialogOpen(false);
       dispatch(
         showToast({

@@ -14,6 +14,7 @@ import {
   selectAuthError,
   selectAuthErrorField,
   selectAuthMode,
+  selectAuthPartialSignup,
   selectAuthStatus,
 } from '@/store/selectors';
 import { showToast } from '@/store/uiSlice';
@@ -31,6 +32,7 @@ export function RegisterPage() {
   const status = useAppSelector(selectAuthStatus);
   const serverError = useAppSelector(selectAuthError);
   const serverErrorField = useAppSelector(selectAuthErrorField);
+  const partialSignup = useAppSelector(selectAuthPartialSignup);
 
   // Capture at mount so switching auth.mode -> 'authenticated' during submit
   // doesn't flicker "Шаг 1 из 3" before navigation completes.
@@ -90,12 +92,31 @@ export function RegisterPage() {
 
     if (registerThunk.fulfilled.match(result)) {
       if (result.payload.migratedFromGuest) {
-        dispatch(
-          showToast({
-            message: 'Аккаунт создан, настройки перенесены',
-            tone: 'success',
-          }),
-        );
+        const migration = result.payload.migrationResult;
+        const failedSources = migration?.failedSources ?? 0;
+        const failedInterests = migration?.failedInterests ?? 0;
+        if (failedSources > 0 || failedInterests > 0) {
+          const parts: string[] = [];
+          if (failedSources > 0) {
+            parts.push(`источники: ${failedSources}`);
+          }
+          if (failedInterests > 0) {
+            parts.push(`интересы: ${failedInterests}`);
+          }
+          dispatch(
+            showToast({
+              message: `Аккаунт создан, но часть настроек не перенеслась (${parts.join(', ')}). Неперенесённые данные сохранены на устройстве.`,
+              tone: 'error',
+            }),
+          );
+        } else {
+          dispatch(
+            showToast({
+              message: 'Аккаунт создан, настройки перенесены',
+              tone: 'success',
+            }),
+          );
+        }
         navigate('/feed', { replace: true });
       } else {
         navigate('/onboarding/sources', { replace: true });
@@ -268,7 +289,20 @@ export function RegisterPage() {
 
           <div className="mt-auto flex flex-col gap-3 pb-1">
             {bannerError && (
-              <InfoBanner tone="danger" description={bannerError} />
+              <InfoBanner
+                tone="danger"
+                description={bannerError}
+                action={
+                  partialSignup ? (
+                    <Link
+                      to="/login"
+                      className="inline-flex min-h-11 items-center text-ui-medium font-semibold text-status-danger underline underline-offset-2"
+                    >
+                      Перейти ко входу
+                    </Link>
+                  ) : undefined
+                }
+              />
             )}
 
             <Button

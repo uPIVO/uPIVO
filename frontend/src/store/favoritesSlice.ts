@@ -36,6 +36,10 @@ export interface FavoritesState {
   folders: FolderResponse[];
   loading: boolean;
   error: string | null;
+  loaded: boolean;
+  foldersLoading: boolean;
+  foldersError: string | null;
+  foldersLoaded: boolean;
 }
 
 const initialState: FavoritesState = {
@@ -43,6 +47,10 @@ const initialState: FavoritesState = {
   folders: [],
   loading: false,
   error: null,
+  loaded: false,
+  foldersLoading: false,
+  foldersError: null,
+  foldersLoaded: false,
 };
 
 export const loadFavoritesThunk = createAsyncThunk<
@@ -208,9 +216,11 @@ const favoritesSlice = createSlice({
   reducers: {
     setFavorites(state, action: PayloadAction<FavoriteItemResponse[]>) {
       state.items = action.payload;
+      state.loaded = true;
     },
     setFolders(state, action: PayloadAction<FolderResponse[]>) {
       state.folders = action.payload;
+      state.foldersLoaded = true;
     },
     removeFavoriteLocal(state, action: PayloadAction<number>) {
       state.items = state.items.filter((item) => item.id !== action.payload);
@@ -238,6 +248,7 @@ const favoritesSlice = createSlice({
       .addCase(loadFavoritesThunk.fulfilled, (state, action) => {
         state.loading = false;
         state.items = action.payload;
+        state.loaded = true;
       })
       .addCase(loadFavoritesThunk.rejected, (state, action) => {
         state.loading = false;
@@ -245,8 +256,20 @@ const favoritesSlice = createSlice({
           state.error = action.payload ?? 'Не удалось загрузить избранное';
         }
       })
+      .addCase(loadFoldersThunk.pending, (state) => {
+        state.foldersLoading = true;
+        state.foldersError = null;
+      })
       .addCase(loadFoldersThunk.fulfilled, (state, action) => {
+        state.foldersLoading = false;
         state.folders = action.payload;
+        state.foldersLoaded = true;
+      })
+      .addCase(loadFoldersThunk.rejected, (state, action) => {
+        state.foldersLoading = false;
+        if (!action.meta.aborted) {
+          state.foldersError = action.payload ?? 'Не удалось загрузить папки';
+        }
       })
       .addCase(createFavoriteThunk.fulfilled, (state, action) => {
         state.items = [

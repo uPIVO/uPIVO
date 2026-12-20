@@ -189,7 +189,7 @@ export function OnboardingInterestsPage() {
               {items.map((item) => (
                 <li
                   key={item.id}
-                  className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-border-default bg-surface-card pl-3.5 pr-1 text-ui-medium text-text-primary"
+                  className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-border-default bg-surface-card pl-3.5 pr-0.5 text-ui-medium text-text-primary"
                 >
                   <span className="truncate">{item.text}</span>
                   <Button
@@ -200,7 +200,7 @@ export function OnboardingInterestsPage() {
                       void handleRemove(item.id);
                     }}
                     aria-label={`Удалить тему ${item.text}`}
-                    className="size-9 shrink-0 rounded-full text-text-secondary hover:bg-surface-danger hover:text-status-danger"
+                    className="size-11 shrink-0 rounded-full text-text-secondary hover:bg-surface-danger hover:text-status-danger"
                   >
                     <X className="size-4" strokeWidth={2} />
                   </Button>

@@ -1,7 +1,13 @@
-import { ApiError } from '@/api/client';
+import { ApiError, isAbortError } from '@/api/client';
 import { addInterest } from '@/api/interestsApi';
 import { addSource } from '@/api/sourcesApi';
-import { clearGuestState, loadGuestState } from './guestStorage';
+import {
+  clearGuestState,
+  loadGuestState,
+  saveGuestState,
+  type GuestInterest,
+  type GuestSource,
+} from './guestStorage';
 
 export interface GuestMigrationResult {
   migratedSources: number;
@@ -13,7 +19,7 @@ export interface GuestMigrationResult {
 /**
  * Transfers guest draft sources and interests to the authenticated account
  * right after registration, ignoring duplicate (409) conflicts.
- * Always clears local guest storage afterwards.
+ * Stops on abort and preserves unmigrated/failed items in local guest storage.
  */
 export async function migrateGuestDataToAccount(
   userId: number,
@@ -22,10 +28,21 @@ export async function migrateGuestDataToAccount(
   const guest = loadGuestState();
   let migratedSources = 0;
   let migratedInterests = 0;
-  let failedSources = 0;
-  let failedInterests = 0;
+  const remainingSources: GuestSource[] = [];
+  const remainingInterests: GuestInterest[] = [];
 
-  for (const source of guest.sources) {
+  for (let i = 0; i < guest.sources.length; i++) {
+    const source = guest.sources[i];
+    if (signal?.aborted) {
+      remainingSources.push(...guest.sources.slice(i));
+      remainingInterests.push(...guest.interests);
+      saveGuestState({
+        ...guest,
+        sources: remainingSources,
+        interests: remainingInterests,
+      });
+      throw new DOMException('Aborted', 'AbortError');
+    }
     try {
       await addSource(
         userId,
@@ -38,26 +55,66 @@ export async function migrateGuestDataToAccount(
       );
       migratedSources += 1;
     } catch (err: unknown) {
+      if (isAbortError(err)) {
+        remainingSources.push(...guest.sources.slice(i));
+        remainingInterests.push(...guest.interests);
+        saveGuestState({
+          ...guest,
+          sources: remainingSources,
+          interests: remainingInterests,
+        });
+        throw err;
+      }
       if (err instanceof ApiError && err.status === 409) {
         continue;
       }
-      failedSources += 1;
+      remainingSources.push(source);
     }
   }
 
-  for (const interest of guest.interests) {
+  for (let i = 0; i < guest.interests.length; i++) {
+    const interest = guest.interests[i];
+    if (signal?.aborted) {
+      remainingInterests.push(...guest.interests.slice(i));
+      saveGuestState({
+        ...guest,
+        sources: remainingSources,
+        interests: remainingInterests,
+      });
+      throw new DOMException('Aborted', 'AbortError');
+    }
     try {
       await addInterest(userId, { text: interest.text }, signal);
       migratedInterests += 1;
     } catch (err: unknown) {
+      if (isAbortError(err)) {
+        remainingInterests.push(...guest.interests.slice(i));
+        saveGuestState({
+          ...guest,
+          sources: remainingSources,
+          interests: remainingInterests,
+        });
+        throw err;
+      }
       if (err instanceof ApiError && err.status === 409) {
         continue;
       }
-      failedInterests += 1;
+      remainingInterests.push(interest);
     }
   }
 
-  clearGuestState();
+  const failedSources = remainingSources.length;
+  const failedInterests = remainingInterests.length;
+
+  if (failedSources === 0 && failedInterests === 0) {
+    clearGuestState();
+  } else {
+    saveGuestState({
+      ...guest,
+      sources: remainingSources,
+      interests: remainingInterests,
+    });
+  }
 
   return {
     migratedSources,

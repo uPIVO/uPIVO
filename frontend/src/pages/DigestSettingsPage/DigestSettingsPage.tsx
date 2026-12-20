@@ -63,6 +63,8 @@ export function DigestSettingsPage() {
   );
   const [selectedSourceIds, setSelectedSourceIds] = useState<number[]>([]);
   const [selectionInitialized, setSelectionInitialized] = useState(false);
+  const [sourcesSettled, setSourcesSettled] = useState(false);
+  const [settingsSettled, setSettingsSettled] = useState(false);
   const [timeError, setTimeError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -73,11 +75,30 @@ export function DigestSettingsPage() {
     if (isGuest) {
       dispatch(setDigestSettings(getGuestDigestSettingsResponse()));
       dispatch(setSources(getGuestSourceLinks()));
+      setSettingsSettled(true);
+      setSourcesSettled(true);
       return;
     }
 
-    settingsReqRef.current = dispatch(loadDigestSettingsThunk());
-    sourcesReqRef.current = dispatch(loadSourcesThunk());
+    setSettingsSettled(false);
+    setSourcesSettled(false);
+    const settingsPromise = dispatch(loadDigestSettingsThunk());
+    const sourcesPromise = dispatch(loadSourcesThunk());
+    settingsReqRef.current = settingsPromise;
+    sourcesReqRef.current = sourcesPromise;
+    void settingsPromise.then((action) => {
+      if (
+        !loadDigestSettingsThunk.rejected.match(action) ||
+        !action.meta.aborted
+      ) {
+        setSettingsSettled(true);
+      }
+    });
+    void sourcesPromise.then((action) => {
+      if (!loadSourcesThunk.rejected.match(action) || !action.meta.aborted) {
+        setSourcesSettled(true);
+      }
+    });
     return () => {
       settingsReqRef.current?.abort();
       sourcesReqRef.current?.abort();
@@ -97,7 +118,7 @@ export function DigestSettingsPage() {
   }, [storedSettings]);
 
   useEffect(() => {
-    if (selectionInitialized || sources.length === 0) {
+    if (selectionInitialized || !sourcesSettled || !settingsSettled) {
       return;
     }
     if (storedSettings?.source_ids && storedSettings.source_ids.length > 0) {
@@ -111,7 +132,7 @@ export function DigestSettingsPage() {
       );
     }
     setSelectionInitialized(true);
-  }, [sources, storedSettings, selectionInitialized]);
+  }, [sources, storedSettings, selectionInitialized, sourcesSettled, settingsSettled]);
 
   const handleSubmit = async () => {
     const trimmedTime = scheduleTime.trim();

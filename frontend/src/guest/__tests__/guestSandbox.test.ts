@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '@/api/client';
-import { axiosHttpError, axiosResponse } from '@/test/httpMock';
+import { axiosCanceledError, axiosHttpError, axiosResponse } from '@/test/httpMock';
 import {
   DEMO_DIGESTS_LIST,
   DEMO_DIGEST_DETAILS,
@@ -145,5 +145,92 @@ describe('Guest sandbox storage, demo data, and migration', () => {
     discardGuestDraft();
     expect(localStorage.getItem(GUEST_STORAGE_KEY)).toBeNull();
     clearGuestState();
+  });
+
+  it('stops migration on AbortError and retains unmigrated guest items', async () => {
+    saveGuestState({
+      ...loadGuestState(),
+      onboarded: true,
+      sources: [
+        {
+          id: -1,
+          type: 'telegram',
+          url: 'https://t.me/one',
+          name: 'One',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -2,
+          type: 'habr',
+          url: 'https://habr.com/ru/hubs/ts/',
+          name: 'TS Hub',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+      ],
+      interests: [{ id: -1, text: 'React' }],
+    });
+
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse({ source_id: 10 }, 201))
+      .mockRejectedValueOnce(axiosCanceledError());
+
+    await expect(migrateGuestDataToAccount(7)).rejects.toBeTruthy();
+
+    const retained = loadGuestState();
+    expect(retained.sources.map((s) => s.url)).toEqual([
+      'https://habr.com/ru/hubs/ts/',
+    ]);
+    expect(retained.interests.map((i) => i.text)).toEqual(['React']);
+  });
+
+  it('retains non-409 failed guest items in localStorage and counts them', async () => {
+    saveGuestState({
+      ...loadGuestState(),
+      onboarded: true,
+      sources: [
+        {
+          id: -1,
+          type: 'telegram',
+          url: 'https://t.me/ok',
+          name: 'OK',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -2,
+          type: 'habr',
+          url: 'https://habr.com/ru/hubs/fail/',
+          name: 'Fail',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+      ],
+      interests: [{ id: -1, text: 'Rust' }],
+    });
+
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(axiosResponse({ source_id: 10 }, 201))
+      .mockRejectedValueOnce(axiosHttpError({ detail: 'Server Error' }, 500))
+      .mockRejectedValueOnce(axiosHttpError({ detail: 'Server Error' }, 500));
+
+    const result = await migrateGuestDataToAccount(7);
+
+    expect(result).toEqual({
+      migratedSources: 1,
+      migratedInterests: 0,
+      failedSources: 1,
+      failedInterests: 1,
+    });
+    const retained = loadGuestState();
+    expect(retained.sources.map((s) => s.url)).toEqual([
+      'https://habr.com/ru/hubs/fail/',
+    ]);
+    expect(retained.interests.map((i) => i.text)).toEqual(['Rust']);
   });
 });

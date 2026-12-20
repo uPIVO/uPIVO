@@ -309,6 +309,11 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+
   button:not(:disabled) {
     cursor: pointer;
   }

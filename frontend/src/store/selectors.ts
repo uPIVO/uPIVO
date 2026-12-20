@@ -24,6 +24,8 @@ export const selectAuthInitError = (state: RootState) => state.auth.initError;
 export const selectAuthStatus = (state: RootState) => state.auth.status;
 export const selectAuthError = (state: RootState) => state.auth.error;
 export const selectAuthErrorField = (state: RootState) => state.auth.errorField;
+export const selectAuthPartialSignup = (state: RootState) =>
+  state.auth.partialSignup;
 export const selectSessionNotice = (state: RootState) =>
   state.auth.sessionNotice;
 export const selectSessionExpiredFlag = (state: RootState) =>
@@ -123,10 +125,14 @@ export const selectDigestGenerating = (state: RootState) =>
 export const selectDigestGenerateError = (state: RootState) =>
   state.digests.generateError;
 
-export const selectFavoriteDigests = createSelector(
-  [selectDigestsItems],
-  (items) => items.filter((item) => item.is_favorite),
-);
+export const selectFavoriteDigests = (state: RootState) =>
+  state.digests.favoriteItems;
+export const selectFavoriteDigestsLoading = (state: RootState) =>
+  state.digests.favoritesLoading;
+export const selectFavoriteDigestsError = (state: RootState) =>
+  state.digests.favoritesError;
+export const selectFavoriteDigestsLoaded = (state: RootState) =>
+  state.digests.favoritesLoaded;
 
 export const selectFavoriteDigestsByFolder = createSelector(
   [
@@ -146,6 +152,33 @@ export const selectFavoritesFolders = (state: RootState) =>
 export const selectFavoritesLoading = (state: RootState) =>
   state.favorites.loading;
 export const selectFavoritesError = (state: RootState) => state.favorites.error;
+export const selectFavoritesLoaded = (state: RootState) =>
+  state.favorites.loaded;
+export const selectFoldersLoading = (state: RootState) =>
+  state.favorites.foldersLoading;
+export const selectFoldersError = (state: RootState) =>
+  state.favorites.foldersError;
+export const selectFoldersLoaded = (state: RootState) =>
+  state.favorites.foldersLoaded;
+
+export const selectFolderCounts = createSelector(
+  [selectFavoritesItems, selectFavoriteDigests],
+  (favorites, favoriteDigests) => {
+    const counts = new Map<number | null, number>();
+    for (const fav of favorites) {
+      const key = fav.folder_id ?? null;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const digest of favoriteDigests) {
+      const key = digest.folder_id ?? null;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  },
+);
+
+export const selectFolderCountsReady = (state: RootState) =>
+  state.favorites.loaded && state.digests.favoritesLoaded;
 
 export const selectFavoritesByFolder = createSelector(
   [selectFavoritesItems, (_state: RootState, folderId: number | null) => folderId],

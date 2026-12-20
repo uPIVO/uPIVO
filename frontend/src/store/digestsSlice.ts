@@ -32,6 +32,10 @@ import type { RootState } from './index';
 
 export interface DigestsState {
   items: DigestListItem[];
+  favoriteItems: DigestListItem[];
+  favoritesLoading: boolean;
+  favoritesError: string | null;
+  favoritesLoaded: boolean;
   detailsById: Record<number, DigestDetailResponse>;
   activeDigest: DigestDetailResponse | null;
   settings: DigestSettingsResponse | null;
@@ -43,6 +47,10 @@ export interface DigestsState {
 
 const initialState: DigestsState = {
   items: [],
+  favoriteItems: [],
+  favoritesLoading: false,
+  favoritesError: null,
+  favoritesLoaded: false,
   detailsById: {},
   activeDigest: null,
   settings: null,
@@ -211,6 +219,39 @@ const digestsSlice = createSlice({
     setDigests(state, action: PayloadAction<DigestListItem[]>) {
       state.items = action.payload;
     },
+    setFavoriteDigests(state, action: PayloadAction<DigestListItem[]>) {
+      state.favoriteItems = action.payload;
+      state.favoritesLoaded = true;
+    },
+    restoreFavoriteDigestLocal(state, action: PayloadAction<DigestListItem>) {
+      const incoming = action.payload;
+      const exists = state.favoriteItems.some((item) => item.id === incoming.id);
+      if (exists) {
+        state.favoriteItems = state.favoriteItems.map((item) =>
+          item.id === incoming.id ? incoming : item,
+        );
+      } else {
+        state.favoriteItems.unshift(incoming);
+      }
+      state.items = state.items.map((item) =>
+        item.id === incoming.id
+          ? {
+              ...item,
+              is_favorite: incoming.is_favorite,
+              folder_id: incoming.folder_id,
+            }
+          : item,
+      );
+      const detail = state.detailsById[incoming.id];
+      if (detail) {
+        detail.is_favorite = incoming.is_favorite;
+        detail.folder_id = incoming.folder_id;
+      }
+      if (state.activeDigest?.id === incoming.id) {
+        state.activeDigest.is_favorite = incoming.is_favorite;
+        state.activeDigest.folder_id = incoming.folder_id;
+      }
+    },
     setActiveDigest(
       state,
       action: PayloadAction<DigestDetailResponse | null>,
@@ -225,6 +266,9 @@ const digestsSlice = createSlice({
     },
     removeDigestLocal(state, action: PayloadAction<number>) {
       state.items = state.items.filter((item) => item.id !== action.payload);
+      state.favoriteItems = state.favoriteItems.filter(
+        (item) => item.id !== action.payload,
+      );
       delete state.detailsById[action.payload];
       if (state.activeDigest?.id === action.payload) {
         state.activeDigest = null;
@@ -249,6 +293,33 @@ const digestsSlice = createSlice({
             }
           : item,
       );
+      if (isFavorite) {
+        const existingFav = state.favoriteItems.find((item) => item.id === id);
+        if (existingFav) {
+          state.favoriteItems = state.favoriteItems.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  is_favorite: true,
+                  folder_id: folderId !== undefined ? folderId : item.folder_id,
+                }
+              : item,
+          );
+        } else {
+          const fromList = state.items.find((item) => item.id === id);
+          if (fromList) {
+            state.favoriteItems.unshift({
+              ...fromList,
+              is_favorite: true,
+              folder_id: folderId !== undefined ? folderId : fromList.folder_id,
+            });
+          }
+        }
+      } else {
+        state.favoriteItems = state.favoriteItems.filter(
+          (item) => item.id !== id,
+        );
+      }
       const detail = state.detailsById[id];
       if (detail) {
         detail.is_favorite = isFavorite;
@@ -273,18 +344,37 @@ const digestsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      .addCase(loadDigestsThunk.pending, (state) => {
-        state.loading = true;
-        state.error = null;
+      .addCase(loadDigestsThunk.pending, (state, action) => {
+        if (action.meta.arg?.onlyFavorites) {
+          state.favoritesLoading = true;
+          state.favoritesError = null;
+        } else {
+          state.loading = true;
+          state.error = null;
+        }
       })
       .addCase(loadDigestsThunk.fulfilled, (state, action) => {
-        state.loading = false;
-        state.items = action.payload;
+        if (action.meta.arg?.onlyFavorites) {
+          state.favoritesLoading = false;
+          state.favoriteItems = action.payload;
+          state.favoritesLoaded = true;
+        } else {
+          state.loading = false;
+          state.items = action.payload;
+        }
       })
       .addCase(loadDigestsThunk.rejected, (state, action) => {
-        state.loading = false;
-        if (!action.meta.aborted) {
-          state.error = action.payload ?? 'Не удалось загрузить дайджесты';
+        if (action.meta.arg?.onlyFavorites) {
+          state.favoritesLoading = false;
+          if (!action.meta.aborted) {
+            state.favoritesError =
+              action.payload ?? 'Не удалось загрузить дайджесты';
+          }
+        } else {
+          state.loading = false;
+          if (!action.meta.aborted) {
+            state.error = action.payload ?? 'Не удалось загрузить дайджесты';
+          }
         }
       })
       .addCase(loadDigestDetailThunk.pending, (state) => {
@@ -341,6 +431,9 @@ const digestsSlice = createSlice({
       })
       .addCase(deleteDigestThunk.fulfilled, (state, action) => {
         state.items = state.items.filter((item) => item.id !== action.payload);
+        state.favoriteItems = state.favoriteItems.filter(
+          (item) => item.id !== action.payload,
+        );
         delete state.detailsById[action.payload];
         if (state.activeDigest?.id === action.payload) {
           state.activeDigest = null;
@@ -357,6 +450,27 @@ const digestsSlice = createSlice({
         state.items = state.items.map((item) =>
           item.id === id ? { ...item, is_favorite, folder_id } : item,
         );
+        if (is_favorite) {
+          const existingFav = state.favoriteItems.find((item) => item.id === id);
+          if (existingFav) {
+            state.favoriteItems = state.favoriteItems.map((item) =>
+              item.id === id ? { ...item, is_favorite, folder_id } : item,
+            );
+          } else {
+            const fromList = state.items.find((item) => item.id === id);
+            if (fromList) {
+              state.favoriteItems.unshift({
+                ...fromList,
+                is_favorite,
+                folder_id,
+              });
+            }
+          }
+        } else {
+          state.favoriteItems = state.favoriteItems.filter(
+            (item) => item.id !== id,
+          );
+        }
         const detail = state.detailsById[id];
         if (detail) {
           detail.is_favorite = is_favorite;
@@ -372,6 +486,9 @@ const digestsSlice = createSlice({
         state.items = state.items.map((item) =>
           item.folder_id === folderId ? { ...item, folder_id: null } : item,
         );
+        state.favoriteItems = state.favoriteItems.map((item) =>
+          item.folder_id === folderId ? { ...item, folder_id: null } : item,
+        );
         for (const detail of Object.values(state.detailsById)) {
           if (detail.folder_id === folderId) {
             detail.folder_id = null;
@@ -384,6 +501,9 @@ const digestsSlice = createSlice({
       .addCase(removeFolderLocal, (state, action) => {
         const folderId = action.payload;
         state.items = state.items.map((item) =>
+          item.folder_id === folderId ? { ...item, folder_id: null } : item,
+        );
+        state.favoriteItems = state.favoriteItems.map((item) =>
           item.folder_id === folderId ? { ...item, folder_id: null } : item,
         );
         for (const detail of Object.values(state.detailsById)) {
@@ -404,6 +524,8 @@ const digestsSlice = createSlice({
 
 export const {
   setDigests,
+  setFavoriteDigests,
+  restoreFavoriteDigestLocal,
   setActiveDigest,
   setDigestSettings,
   removeDigestLocal,
