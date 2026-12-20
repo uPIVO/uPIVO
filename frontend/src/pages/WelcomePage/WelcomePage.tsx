@@ -1,4 +1,4 @@
-import { Sparkle } from 'lucide-react';
+import { Layers, Sparkle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { Badge } from '@/components/ui/badge';
@@ -43,9 +43,10 @@ export function WelcomePage() {
               <div className="flex flex-nowrap items-center gap-2">
                 <Badge
                   variant="secondary"
-                  className="h-6 shrink-0 whitespace-nowrap rounded-full border border-accent-secondary-border bg-accent-secondary-soft px-2.5 py-0.5 text-caption-medium text-accent-secondary"
+                  className="h-6 shrink-0 gap-1 whitespace-nowrap rounded-full border border-accent-secondary-border bg-accent-secondary-soft px-2.5 py-0.5 text-caption-medium text-accent-secondary"
                 >
-                  4 источника
+                  <Layers className="size-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+                  <span>4 источника</span>
                 </Badge>
                 <Badge
                   variant="secondary"

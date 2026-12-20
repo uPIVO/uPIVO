@@ -168,15 +168,12 @@ export function ReaderPage() {
 
   const displayTitle = detail.title?.trim() || 'Без названия';
   const bodyText = detail.body_text?.trim() ?? '';
+  const fullDate = formatFullDate(detail.published_at);
   const readingMeta = formatReadingTimeMeta(
     estimateReadingTimeMinutes(bodyText || detail.summary),
-    detail.published_at,
+    fullDate ? null : detail.published_at,
   );
-  const metaParts = [
-    detail.author,
-    formatFullDate(detail.published_at),
-    readingMeta,
-  ].filter(Boolean);
+  const metaParts = [detail.author, fullDate, readingMeta].filter(Boolean);
   const safeExternalUrl = getSafeExternalUrl(detail.original_url);
   const safeImages = (detail.images ?? [])
     .slice(0, MAX_IMAGES)

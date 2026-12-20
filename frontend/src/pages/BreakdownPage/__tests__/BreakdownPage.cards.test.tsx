@@ -57,7 +57,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders deep_summary as connected paragraphs with <strong> and <code>, without "Ключевые выводы ИИ" or <ul><li>', async () => {
+  it('renders deep_summary as connected paragraphs with <strong> and <code>, with "Ключевые выводы ИИ" heading and without <ul><li>', async () => {
     const detail: FeedItemDetail = {
       id: 301,
       title: 'Внутреннее устройство FastAPI 0.115',
@@ -147,7 +147,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(deepSection.querySelectorAll('p')).toHaveLength(2);
     expect(deepSection.querySelector('ul')).toBeNull();
     expect(deepSection.querySelector('li')).toBeNull();
-    expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
+    expect(screen.getByText('Ключевые выводы ИИ')).toBeInTheDocument();
 
     expect(screen.getByText('FastAPI 0.115').tagName).toBe('STRONG');
     expect(screen.getByText('TypeAdapter').tagName).toBe('CODE');
@@ -196,7 +196,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(articles[2]).toHaveStyle({ marginLeft: '56px' });
   });
 
-  it('renders cluster fallback summary without "Ключевые выводы ИИ" or <ul><li>, empty image/opinion states, related_items, footer Источники, and XSS protection', async () => {
+  it('renders cluster fallback summary with "Ключевые выводы ИИ" heading and without <ul><li>, empty image/opinion states, related_items, footer Источники, and XSS protection', async () => {
     const clusterDetail: FeedItemDetail = {
       id: 401,
       title: 'Кластер: uv + duckdb',
@@ -266,7 +266,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     expect(summarySection.querySelectorAll('p')).toHaveLength(2);
     expect(summarySection.querySelector('ul')).toBeNull();
     expect(summarySection.querySelector('li')).toBeNull();
-    expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
+    expect(screen.getByText('Ключевые выводы ИИ')).toBeInTheDocument();
 
     // Empty images list renders no media placeholder
     expect(screen.queryByText('Материал: Habr')).not.toBeInTheDocument();
@@ -308,7 +308,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     }
   });
 
-  it('renders single post fallback summary via SafeMarkdownText without "Ключевые выводы ИИ" when deep_summary is null', async () => {
+  it('renders single post fallback summary via SafeMarkdownText with "Ключевые выводы ИИ" when deep_summary is null', async () => {
     const singleWithSummary: FeedItemDetail = {
       id: 405,
       title: 'Одиночный пост со сводкой и без deep_summary',
@@ -338,7 +338,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
     await renderBreakdown(singleWithSummary);
     const summarySection = await screen.findByLabelText('Сводка');
     expect(summarySection.querySelectorAll('p')).toHaveLength(2);
-    expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
+    expect(screen.getByText('Ключевые выводы ИИ')).toBeInTheDocument();
     expect(screen.getByText('Vite 6').tagName).toBe('STRONG');
     expect(screen.getByText('Environment API').tagName).toBe('CODE');
     // Only 1 comment (< 3): Мнение сообщества must remain hidden

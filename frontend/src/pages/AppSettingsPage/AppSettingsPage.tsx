@@ -102,7 +102,7 @@ export function AppSettingsPage() {
               strokeWidth={1.8}
               aria-hidden="true"
             />
-            <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">
+            <span className="min-w-0 flex-1 whitespace-normal leading-tight text-body-medium text-text-primary">
               Расписание дайджеста
             </span>
             <span className="shrink-0 text-ui text-text-muted tabular-nums">

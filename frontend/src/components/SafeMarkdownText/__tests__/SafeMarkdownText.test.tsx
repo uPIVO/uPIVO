@@ -59,4 +59,19 @@ describe('SafeMarkdownText', () => {
     expect(screen.getByText('кодом').tagName).toBe('CODE');
     expect(strong.closest('p')).toBeNull();
   });
+
+  it('renders consecutive bullet list lines as <ul><li> preserving inline code', () => {
+    render(
+      <SafeMarkdownText
+        text={'- Первый пункт с `foo`\n* Второй **пункт**\n• Третий пункт'}
+      />,
+    );
+
+    const list = screen.getByRole('list');
+    expect(list).toHaveClass('list-disc');
+    const items = screen.getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    expect(screen.getByText('foo').tagName).toBe('CODE');
+    expect(screen.getByText('пункт').tagName).toBe('STRONG');
+  });
 });

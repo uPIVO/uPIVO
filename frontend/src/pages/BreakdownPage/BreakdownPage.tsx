@@ -573,6 +573,11 @@ export function BreakdownPage() {
           {deepSummary ? (
             <section aria-label="Глубокий разбор">
               <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+                {!/ключевые выводы ии/i.test(deepSummary) && (
+                  <h2 className="m-0 text-body-semibold text-text-primary">
+                    Ключевые выводы ИИ
+                  </h2>
+                )}
                 <div style={{ fontSize: 'var(--reading-font-size)' }}>
                   <SafeMarkdownText
                     text={deepSummary}
@@ -585,6 +590,11 @@ export function BreakdownPage() {
             summaryText && (
               <section aria-label="Сводка">
                 <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+                  {!/ключевые выводы ии/i.test(summaryText) && (
+                    <h2 className="m-0 text-body-semibold text-text-primary">
+                      Ключевые выводы ИИ
+                    </h2>
+                  )}
                   <div style={{ fontSize: 'var(--reading-font-size)' }}>
                     <SafeMarkdownText
                       text={summaryText}
@@ -735,14 +745,14 @@ export function BreakdownPage() {
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
-        <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <SourceBadge
               sourceName={detail.source.name}
               sourceType={detail.source.type}
             />
             {detail.author && (
-              <span className="truncate text-caption text-text-secondary">
+              <span className="max-w-full break-words text-caption text-text-secondary">
                 {detail.author}
               </span>
             )}
@@ -755,9 +765,7 @@ export function BreakdownPage() {
               </Badge>
             )}
           </div>
-          <span className="shrink-0 text-caption text-text-muted">
-            {readingMeta}
-          </span>
+          <span className="text-caption text-text-muted">{readingMeta}</span>
         </div>
 
         <h1 className="m-0 break-words text-h2 text-text-primary">
@@ -804,6 +812,11 @@ export function BreakdownPage() {
         {deepSummary ? (
           <section aria-label="Глубокий разбор">
             <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+              {!/ключевые выводы ии/i.test(deepSummary) && (
+                <h2 className="m-0 text-body-semibold text-text-primary">
+                  Ключевые выводы ИИ
+                </h2>
+              )}
               <div style={{ fontSize: 'var(--reading-font-size)' }}>
                 <SafeMarkdownText
                   text={deepSummary}
@@ -815,6 +828,11 @@ export function BreakdownPage() {
         ) : (
           <section aria-label="Сводка">
             <Card className="gap-2 rounded-card border-border-default bg-surface-subtle p-4 shadow-none">
+              {summaryText && !/ключевые выводы ии/i.test(summaryText) && (
+                <h2 className="m-0 text-body-semibold text-text-primary">
+                  Ключевые выводы ИИ
+                </h2>
+              )}
               {summaryText ? (
                 <div style={{ fontSize: 'var(--reading-font-size)' }}>
                   <SafeMarkdownText

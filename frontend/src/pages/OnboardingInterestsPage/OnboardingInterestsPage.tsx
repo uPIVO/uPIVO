@@ -160,8 +160,7 @@ export function OnboardingInterestsPage() {
         </div>
 
         <p className="m-0 text-body text-text-secondary">
-          Укажите темы, за которыми следите. Список плоский — одна фраза на
-          строку, без весов и приоритетов.
+          Выберите темы — поднимем важное в ленте и дайджесте.
         </p>
 
         <form className="flex flex-col gap-2.5" onSubmit={handleAdd} noValidate>
@@ -240,7 +239,7 @@ export function OnboardingInterestsPage() {
           <Button
             type="button"
             variant="ghost"
-            className="h-11 min-h-11 w-full rounded-button px-6 text-body-semibold text-accent-secondary hover:bg-accent-secondary-soft hover:text-accent-secondary"
+            className="h-11 min-h-11 w-full rounded-button bg-transparent px-6 text-body-semibold text-accent-secondary shadow-none hover:bg-surface-subtle hover:text-accent-secondary"
             onClick={finishOnboarding}
           >
             Пропустить

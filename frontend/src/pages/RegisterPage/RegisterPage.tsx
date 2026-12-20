@@ -218,6 +218,7 @@ export function RegisterPage() {
                 checked={acceptedTerms}
                 error={Boolean(fieldErrors.acceptedTerms)}
                 disabled={isLoading}
+                className="items-center"
                 onCheckedChange={(checked) => {
                   setAcceptedTerms(checked);
                   if (fieldErrors.acceptedTerms) {
@@ -261,6 +262,7 @@ export function RegisterPage() {
                 checked={acceptedPrivacy}
                 error={Boolean(fieldErrors.acceptedPrivacy)}
                 disabled={isLoading}
+                className="items-center"
                 onCheckedChange={(checked) => {
                   setAcceptedPrivacy(checked);
                   if (fieldErrors.acceptedPrivacy) {
@@ -329,15 +331,15 @@ export function RegisterPage() {
                   : 'Продолжить'}
             </Button>
 
-            <div className="flex justify-center">
-              <Button
-                variant="ghost"
-                asChild
-                className="h-11 min-h-11 rounded-button px-4 text-body-semibold text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
+            <p className="m-0 flex min-h-11 items-center justify-center text-center text-body text-text-secondary">
+              Уже есть аккаунт?{' '}
+              <Link
+                to="/login"
+                className="ml-1 font-semibold text-action-primary hover:text-action-primary-pressed hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
               >
-                <Link to="/login">Уже есть аккаунт? Войти</Link>
-              </Button>
-            </div>
+                Войти
+              </Link>
+            </p>
           </div>
         </form>
       </main>

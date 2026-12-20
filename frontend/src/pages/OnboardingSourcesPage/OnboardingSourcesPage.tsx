@@ -236,7 +236,7 @@ export function OnboardingSourcesPage() {
             type="url"
             inputMode="url"
             leftElement={<Link2 className="size-4" strokeWidth={1.8} aria-hidden="true" />}
-            placeholder="https://t.me/channel или habr.com/ru/flows/develop/"
+            placeholder="t.me/channel или habr.com/..."
             value={urlInput}
             error={error}
             disabled={submitting}
