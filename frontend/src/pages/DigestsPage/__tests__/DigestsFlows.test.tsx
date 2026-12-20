@@ -273,4 +273,71 @@ describe('Digests flows', () => {
     expect(screen.getByText('По расписанию, скоро')).toBeInTheDocument();
     invalid.unmount();
   });
+
+  it('carries over selected period from DigestsPage to CreateDigestPage', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.url === '/api/users/7/sources') {
+        return Promise.resolve(axiosResponse([]));
+      }
+      if (config.url?.startsWith('/api/digests/settings')) {
+        return Promise.resolve(
+          axiosResponse({
+            user_id: 7,
+            period_hours: 24,
+            max_items: 15,
+            default_type: 'general',
+            schedule_time: '20:00',
+            source_ids: null,
+            updated_at: null,
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const weekStore = createAuthedStore();
+    const weekView = render(
+      <Provider store={weekStore}>
+        <MemoryRouter initialEntries={['/digests']}>
+          <Routes>
+            <Route path="/digests" element={<DigestsPage />} />
+            <Route path="/digests/create" element={<CreateDigestPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'За неделю' }));
+    await user.click(
+      screen.getByRole('button', { name: 'Собрать дайджест сейчас' }),
+    );
+
+    expect(
+      await screen.findByRole('tab', { name: 'За неделю' }),
+    ).toHaveAttribute('aria-selected', 'true');
+    weekView.unmount();
+
+    const todayStore = createAuthedStore();
+    const todayView = render(
+      <Provider store={todayStore}>
+        <MemoryRouter initialEntries={['/digests']}>
+          <Routes>
+            <Route path="/digests" element={<DigestsPage />} />
+            <Route path="/digests/create" element={<CreateDigestPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Собрать дайджест сейчас' }),
+    );
+
+    expect(await screen.findByRole('tab', { name: 'Сегодня' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    todayView.unmount();
+  });
 });

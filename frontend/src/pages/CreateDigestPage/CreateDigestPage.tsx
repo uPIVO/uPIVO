@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Sparkles } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { FormField } from '@/components/FormField/FormField';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SegmentedControl } from '@/components/SegmentedControl/SegmentedControl';
@@ -30,19 +30,39 @@ const PERIOD_OPTIONS = [
   { value: '168', label: 'За неделю' },
 ] as const;
 
+function readRoutePeriod(state: unknown): PeriodKey | null {
+  if (
+    typeof state !== 'object' ||
+    state === null ||
+    !('period_hours' in state)
+  ) {
+    return null;
+  }
+  const value = state.period_hours;
+  if (value === 168) {
+    return '168';
+  }
+  if (value === 24) {
+    return '24';
+  }
+  return null;
+}
+
 export function CreateDigestPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const dispatch = useAppDispatch();
 
   const isGuest = useAppSelector(selectIsGuestMode);
   const sources = useAppSelector(selectSourcesItems);
   const storedSettings = useAppSelector(selectDigestSettings);
+  const routePeriod = readRoutePeriod(location.state);
 
   const [digestType, setDigestType] = useState<DigestType>('general');
   const [topic, setTopic] = useState('');
   const [topicError, setTopicError] = useState<string | null>(null);
   const [periodHours, setPeriodHours] = useState<PeriodKey>(
-    storedSettings?.period_hours === 168 ? '168' : '24',
+    routePeriod ?? (storedSettings?.period_hours === 168 ? '168' : '24'),
   );
   const [selectedSourceIds, setSelectedSourceIds] = useState<number[]>([]);
   const [selectionInitialized, setSelectionInitialized] = useState(false);

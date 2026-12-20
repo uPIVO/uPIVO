@@ -378,7 +378,11 @@ export function DigestsPage() {
         <Button
           type="button"
           className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-5 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
-          onClick={() => navigate('/digests/create')}
+          onClick={() =>
+            navigate('/digests/create', {
+              state: { period_hours: period === 'week' ? 168 : 24 },
+            })
+          }
         >
           Собрать дайджест сейчас
         </Button>
@@ -426,7 +430,9 @@ export function DigestsPage() {
                 if (period === 'today' && digests.length > 0) {
                   setPeriod('week');
                 } else {
-                  navigate('/digests/create');
+                  navigate('/digests/create', {
+                    state: { period_hours: period === 'week' ? 168 : 24 },
+                  });
                 }
               }}
             />

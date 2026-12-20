@@ -102,11 +102,11 @@ export function TopBar({
             title={safeUrl}
             aria-label={`Скопировать ссылку: ${safeUrl}`}
           >
-            <span className="block w-full truncate">{title}</span>
+            <span className="block w-full truncate text-center">{title}</span>
           </button>
         ) : (
           <span className="flex h-[34px] min-w-0 flex-1 items-center rounded-sm bg-surface-subtle px-2.5 text-left text-caption-medium text-text-secondary">
-            <span className="block w-full truncate">{title}</span>
+            <span className="block w-full truncate text-center">{title}</span>
           </span>
         )}
         {safeUrl ? (

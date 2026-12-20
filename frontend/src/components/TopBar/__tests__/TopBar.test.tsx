@@ -52,4 +52,29 @@ describe('TopBar reader URL pill', () => {
     expect(writeTextMock).not.toHaveBeenCalled();
     expect(screen.queryByText('Ссылка скопирована')).not.toBeInTheDocument();
   });
+
+  it('centers and truncates the reader URL pill text in both branches', () => {
+    const store = createAppStore();
+    const { rerender } = render(
+      <Provider store={store}>
+        <TopBar
+          variant="reader"
+          title="habr.com/ru/articles/12345"
+          externalUrl="https://habr.com/ru/articles/12345"
+        />
+      </Provider>,
+    );
+
+    const clickableLabel = screen.getByText('habr.com/ru/articles/12345');
+    expect(clickableLabel).toHaveClass('text-center', 'truncate');
+
+    rerender(
+      <Provider store={store}>
+        <TopBar variant="reader" title="habr.com" />
+      </Provider>,
+    );
+
+    const staticLabel = screen.getByText('habr.com');
+    expect(staticLabel).toHaveClass('text-center', 'truncate');
+  });
 });
