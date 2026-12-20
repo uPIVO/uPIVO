@@ -50,10 +50,9 @@ export function TopBar({
 
   if (variant === 'reader') {
     const safeUrl = getSafeExternalUrl(externalUrl);
-    const copyTarget = externalUrl ?? title ?? '';
 
     const handleCopyUrl = async () => {
-      if (!copyTarget) {
+      if (!safeUrl) {
         return;
       }
       try {
@@ -61,7 +60,7 @@ export function TopBar({
           navigator.clipboard &&
           typeof navigator.clipboard.writeText === 'function'
         ) {
-          await navigator.clipboard.writeText(copyTarget);
+          await navigator.clipboard.writeText(safeUrl);
           dispatch(
             showToast({ message: 'Ссылка скопирована', tone: 'success' }),
           );
@@ -95,17 +94,21 @@ export function TopBar({
         >
           <ChevronLeft className="size-5" strokeWidth={1.8} />
         </Button>
-        <button
-          type="button"
-          onClick={() => void handleCopyUrl()}
-          className="flex h-[34px] min-w-0 flex-1 items-center rounded-sm bg-surface-subtle px-2.5 text-left text-caption-medium text-text-secondary transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
-          title={copyTarget || title}
-          aria-label={
-            copyTarget ? `Скопировать ссылку: ${copyTarget}` : 'Скопировать ссылку'
-          }
-        >
-          <span className="block w-full truncate">{title}</span>
-        </button>
+        {safeUrl ? (
+          <button
+            type="button"
+            onClick={() => void handleCopyUrl()}
+            className="flex h-[34px] min-w-0 flex-1 items-center rounded-sm bg-surface-subtle px-2.5 text-left text-caption-medium text-text-secondary transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+            title={safeUrl}
+            aria-label={`Скопировать ссылку: ${safeUrl}`}
+          >
+            <span className="block w-full truncate">{title}</span>
+          </button>
+        ) : (
+          <span className="flex h-[34px] min-w-0 flex-1 items-center rounded-sm bg-surface-subtle px-2.5 text-left text-caption-medium text-text-secondary">
+            <span className="block w-full truncate">{title}</span>
+          </span>
+        )}
         {safeUrl ? (
           <Button
             variant="outline"

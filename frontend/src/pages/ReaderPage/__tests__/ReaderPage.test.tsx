@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigationType } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '../../../api/client';
 import { Toast } from '../../../components/Toast/Toast';
@@ -366,5 +366,36 @@ describe('ReaderPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Назад' }));
     expect(await screen.findByText('FEED_SCREEN')).toBeInTheDocument();
+  });
+
+  it('navigates Back to /item/:id with replace on direct URL load (default location key)', async () => {
+    const user = userEvent.setup();
+    const store = createAppStore();
+    store.dispatch({ type: 'auth/enterGuestMode' });
+
+    function FallbackView() {
+      const navType = useNavigationType();
+      return <div>BREAKDOWN_FALLBACK:{navType}</div>;
+    }
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/item/9001/source_reader']}>
+          <Routes>
+            <Route path="/item/:id" element={<FallbackView />} />
+            <Route path="/item/:id/source_reader" element={<ReaderPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText('t.me/ainewz/9001'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Назад' }));
+    expect(
+      await screen.findByText('BREAKDOWN_FALLBACK:REPLACE'),
+    ).toBeInTheDocument();
   });
 });

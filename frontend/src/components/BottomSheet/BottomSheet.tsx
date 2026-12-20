@@ -12,6 +12,7 @@ export interface BottomSheetProps {
   footer?: ReactNode;
   hideCloseButton?: boolean;
   hideFooterBorder?: boolean;
+  dismissible?: boolean;
   className?: string;
 }
 
@@ -24,6 +25,7 @@ export function BottomSheet({
   footer,
   hideCloseButton = false,
   hideFooterBorder = false,
+  dismissible = true,
   className,
 }: BottomSheetProps) {
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -49,7 +51,9 @@ export function BottomSheet({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose();
+        if (dismissible) {
+          onClose();
+        }
       }
     };
 
@@ -60,7 +64,7 @@ export function BottomSheet({
       document.body.style.overflow = prevOverflow;
       previousFocusRef.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open, onClose, dismissible]);
 
   if (!open) {
     return null;
@@ -69,7 +73,7 @@ export function BottomSheet({
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-overlay-scrim"
-      onClick={onClose}
+      onClick={dismissible ? onClose : undefined}
       role="presentation"
     >
       <div
@@ -103,6 +107,7 @@ export function BottomSheet({
                 type="button"
                 variant="ghost"
                 size="icon"
+                disabled={!dismissible}
                 className="size-11 shrink-0 rounded-input text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
                 onClick={onClose}
                 aria-label="Закрыть"

@@ -35,7 +35,10 @@ export function Toast() {
       return;
     }
     const handlePointerDown = (event: PointerEvent) => {
-      if (!cardRef.current?.contains(event.target as Node)) {
+      if (
+        event.target instanceof Node &&
+        !cardRef.current?.contains(event.target)
+      ) {
         dispatch(clearToast());
       }
     };

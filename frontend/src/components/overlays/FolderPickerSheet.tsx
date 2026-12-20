@@ -53,6 +53,7 @@ export function FolderPickerSheet({
       onClose={onClose}
       title={title}
       subtitle={subtitle}
+      dismissible={!saving}
       footer={
         <div className="flex flex-col gap-2">
           <Button

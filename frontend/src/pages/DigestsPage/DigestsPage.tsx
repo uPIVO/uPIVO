@@ -54,6 +54,32 @@ const PERIOD_OPTIONS = [
   { value: 'week', label: 'За неделю' },
 ] as const;
 
+const SCHEDULE_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function getScheduleLabels(scheduleTime: string): {
+  title: string;
+  meta: string;
+} {
+  const match = SCHEDULE_TIME_RE.exec(scheduleTime.trim());
+  if (!match) {
+    return {
+      title: `Выпуск настроен на ${scheduleTime}`,
+      meta: `По расписанию, ${scheduleTime}`,
+    };
+  }
+  const hour = Number(match[1]);
+  const editionName =
+    hour < 12
+      ? 'Утренний выпуск'
+      : hour <= 16
+        ? 'Дневной выпуск'
+        : 'Вечерний выпуск';
+  return {
+    title: `${editionName} настроен на ${scheduleTime}`,
+    meta: `Сегодня, ${scheduleTime}`,
+  };
+}
+
 function pluralizePublications(count: number): string {
   const abs = Math.abs(count);
   const mod10 = abs % 10;
@@ -111,6 +137,7 @@ export function DigestsPage() {
   }, [dispatch, isGuest]);
 
   const scheduleTime = settings?.schedule_time ?? '20:00';
+  const scheduleLabels = getScheduleLabels(scheduleTime);
 
   const folderOptions = useMemo<FolderPickerOption[]>(() => {
     if (isGuest) {
@@ -336,11 +363,11 @@ export function DigestsPage() {
               <span>По расписанию</span>
             </span>
             <span className="text-caption text-text-secondary">
-              Сегодня, {scheduleTime}
+              {scheduleLabels.meta}
             </span>
           </div>
           <h2 className="m-0 text-h2 text-text-primary">
-            Вечерний выпуск настроен на {scheduleTime}
+            {scheduleLabels.title}
           </h2>
           <p className="m-0 text-body text-text-secondary">
             Можно собрать внеочередной дайджест прямо сейчас по всем активным

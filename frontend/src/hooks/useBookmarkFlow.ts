@@ -47,9 +47,13 @@ export function useBookmarkFlow(isGuest: boolean) {
   );
   const [guestFolders, setGuestFolders] = useState<FolderPickerOption[]>([]);
   const foldersRequestRef = useRef<{ abort: () => void } | null>(null);
+  const sessionIdRef = useRef(0);
+  const savingFolderRef = useRef(false);
 
   useEffect(() => {
     return () => {
+      sessionIdRef.current += 1;
+      savingFolderRef.current = false;
       foldersRequestRef.current?.abort();
       foldersRequestRef.current = null;
     };
@@ -176,6 +180,10 @@ export function useBookmarkFlow(isGuest: boolean) {
       }
 
       // Adding bookmark: open folder picker without persisting until user confirms
+      sessionIdRef.current += 1;
+      savingFolderRef.current = false;
+      setSavingFolder(false);
+
       if (isGuest) {
         const currentFolderId = getGuestBookmarkFolderId(targetType, targetId);
         refreshGuestFolders();
@@ -226,17 +234,11 @@ export function useBookmarkFlow(isGuest: boolean) {
           ? 'Без папки'
           : (folders.find((f) => f.id === folderId)?.name ?? 'выбранную папку');
 
-      const targetKey = makeTargetKey(
-        pendingTarget.targetType,
-        pendingTarget.targetId,
-      );
+      const target = pendingTarget;
+      const targetKey = makeTargetKey(target.targetType, target.targetId);
 
       if (isGuest) {
-        upsertGuestBookmark(
-          pendingTarget.targetType,
-          pendingTarget.targetId,
-          folderId,
-        );
+        upsertGuestBookmark(target.targetType, target.targetId, folderId);
         dispatch(setBookmarkedKey({ key: targetKey, value: true }));
         setPickerOpen(false);
         setPendingTarget(null);
@@ -252,9 +254,15 @@ export function useBookmarkFlow(isGuest: boolean) {
         return;
       }
 
+      if (savingFolderRef.current) {
+        return;
+      }
+
+      const requestSessionId = sessionIdRef.current;
+      savingFolderRef.current = true;
       setSavingFolder(true);
       try {
-        const favoriteId = pendingTarget.favoriteId;
+        const favoriteId = target.favoriteId;
 
         if (favoriteId !== null) {
           const action = await dispatch(
@@ -266,8 +274,8 @@ export function useBookmarkFlow(isGuest: boolean) {
         } else {
           const createAction = await dispatch(
             createFavoriteThunk({
-              target_type: pendingTarget.targetType,
-              target_id: pendingTarget.targetId,
+              target_type: target.targetType,
+              target_id: target.targetId,
               folder_id: folderId,
             }),
           );
@@ -275,6 +283,18 @@ export function useBookmarkFlow(isGuest: boolean) {
             throw new Error(createAction.payload ?? 'create_failed');
           }
           const created = createAction.payload;
+          // Bookmark now exists on the server even if moving into the folder fails.
+          dispatch(setBookmarkedKey({ key: targetKey, value: true }));
+          if (sessionIdRef.current !== requestSessionId) {
+            return;
+          }
+          setPendingTarget((prev) =>
+            prev &&
+            prev.targetType === target.targetType &&
+            prev.targetId === target.targetId
+              ? { ...prev, favoriteId: created.id }
+              : prev,
+          );
           if (created.folder_id !== folderId) {
             const moveAction = await dispatch(
               moveFavoriteToFolderThunk({ favoriteId: created.id, folderId }),
@@ -285,6 +305,9 @@ export function useBookmarkFlow(isGuest: boolean) {
           }
         }
 
+        if (sessionIdRef.current !== requestSessionId) {
+          return;
+        }
         dispatch(setBookmarkedKey({ key: targetKey, value: true }));
         setPickerOpen(false);
         setPendingTarget(null);
@@ -298,6 +321,9 @@ export function useBookmarkFlow(isGuest: boolean) {
           }),
         );
       } catch {
+        if (sessionIdRef.current !== requestSessionId) {
+          return;
+        }
         dispatch(
           showToast({
             message: 'Не удалось сохранить в папку',
@@ -305,13 +331,20 @@ export function useBookmarkFlow(isGuest: boolean) {
           }),
         );
       } finally {
-        setSavingFolder(false);
+        if (sessionIdRef.current === requestSessionId) {
+          savingFolderRef.current = false;
+          setSavingFolder(false);
+        }
       }
     },
     [pendingTarget, folders, isGuest, dispatch],
   );
 
   const closePicker = useCallback(() => {
+    if (savingFolderRef.current) {
+      return;
+    }
+    sessionIdRef.current += 1;
     setPickerOpen(false);
     setPendingTarget(null);
   }, []);

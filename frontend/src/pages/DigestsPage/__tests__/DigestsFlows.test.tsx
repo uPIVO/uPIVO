@@ -214,4 +214,63 @@ describe('Digests flows', () => {
       }),
     );
   });
+
+  it('derives schedule edition label from schedule_time (morning, daytime, invalid)', async () => {
+    const renderWithSchedule = (scheduleTime: string) => {
+      vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+        if (config.url?.startsWith('/api/digests/settings')) {
+          return Promise.resolve(
+            axiosResponse({
+              user_id: 7,
+              period_hours: 24,
+              max_items: 15,
+              default_type: 'general',
+              schedule_time: scheduleTime,
+              source_ids: null,
+              updated_at: null,
+            }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAuthedStore();
+      return render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/digests']}>
+            <Routes>
+              <Route path="/digests" element={<DigestsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </Provider>,
+      );
+    };
+
+    const morning = renderWithSchedule('08:30');
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Утренний выпуск настроен на 08:30',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Сегодня, 08:30')).toBeInTheDocument();
+    morning.unmount();
+
+    const daytime = renderWithSchedule('14:00');
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Дневной выпуск настроен на 14:00',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Сегодня, 14:00')).toBeInTheDocument();
+    daytime.unmount();
+
+    const invalid = renderWithSchedule('скоро');
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Выпуск настроен на скоро',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('По расписанию, скоро')).toBeInTheDocument();
+    invalid.unmount();
+  });
 });

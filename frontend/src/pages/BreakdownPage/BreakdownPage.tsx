@@ -548,9 +548,9 @@ export function BreakdownPage() {
               {topicTag && (
                 <Badge
                   variant="secondary"
-                  className="rounded-sm border border-border-default bg-surface-subtle px-2 py-0.5 text-caption-medium text-text-secondary"
+                  className="max-w-full rounded-sm border border-border-default bg-surface-subtle px-2 py-0.5 text-caption-medium text-text-secondary"
                 >
-                  {topicTag}
+                  <span className="truncate">{topicTag}</span>
                 </Badge>
               )}
             </div>
@@ -749,9 +749,9 @@ export function BreakdownPage() {
             {topicTag && (
               <Badge
                 variant="secondary"
-                className="rounded-sm border border-border-default bg-surface-subtle px-2 py-0.5 text-caption-medium text-text-secondary"
+                className="max-w-full rounded-sm border border-border-default bg-surface-subtle px-2 py-0.5 text-caption-medium text-text-secondary"
               >
-                {topicTag}
+                <span className="truncate">{topicTag}</span>
               </Badge>
             )}
           </div>

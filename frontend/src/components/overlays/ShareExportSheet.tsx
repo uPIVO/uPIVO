@@ -4,7 +4,8 @@ import { BottomSheet } from '@/components/BottomSheet/BottomSheet';
 export interface ShareExportSheetProps {
   open: boolean;
   onClose: () => void;
-  title: string;
+  /** Необязателен; сохранён для совместимости вызовов (не выводится в subtitle). */
+  title?: string;
   shareUrl: string;
   markdownContent: string;
   markdownFilename: string;
