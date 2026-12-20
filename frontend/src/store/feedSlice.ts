@@ -1,4 +1,8 @@
-import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import {
+  createAsyncThunk,
+  createSlice,
+  type PayloadAction,
+} from '@reduxjs/toolkit';
 import { ApiError, isAbortError } from '../api/client';
 import {
   addFavorite,
@@ -12,13 +16,23 @@ import {
   putFeedback,
 } from '../api/feedbackApi';
 import {
+  loadOfflineFeedCache,
+  saveOfflineFeedCache,
+} from '../guest/guestStorage';
+import {
   getTargetRef,
   type FeedItemDetail,
   type FeedItemListItem,
   type FeedbackType,
+  type SourceType,
   type TargetType,
 } from '../types/api';
-import { logout, logoutThunk, sessionExpired } from './authSlice';
+import {
+  deleteAccountThunk,
+  logout,
+  logoutThunk,
+  sessionExpired,
+} from './authSlice';
 import { showToast } from './uiSlice';
 import type { RootState } from './index';
 
@@ -32,6 +46,11 @@ export interface FeedState {
   error: string | null;
   activeFeedRequestId: string | null;
   scrollY: number;
+  query: string;
+  sourceTypes: SourceType[];
+  sourceIds: number[];
+  hiddenIds: Record<string, boolean>;
+  offlineCached: boolean;
   detailsById: Record<number, FeedItemDetail>;
   detailStatus: Record<number, 'idle' | 'loading' | 'succeeded' | 'failed'>;
   detailError: Record<number, string | null>;
@@ -40,6 +59,8 @@ export interface FeedState {
   favoritesHydrated: boolean;
   reactionsByKey: Record<string, FeedbackType | undefined>;
   pendingPreviousReactions: Record<string, FeedbackType | undefined>;
+  pendingReactionRequestIds: Record<string, string | undefined>;
+  pendingReactionPreviousById: Record<string, FeedbackType | undefined>;
 }
 
 const initialState: FeedState = {
@@ -52,6 +73,11 @@ const initialState: FeedState = {
   error: null,
   activeFeedRequestId: null,
   scrollY: 0,
+  query: '',
+  sourceTypes: [],
+  sourceIds: [],
+  hiddenIds: {},
+  offlineCached: false,
   detailsById: {},
   detailStatus: {},
   detailError: {},
@@ -60,6 +86,8 @@ const initialState: FeedState = {
   favoritesHydrated: false,
   reactionsByKey: {},
   pendingPreviousReactions: {},
+  pendingReactionRequestIds: {},
+  pendingReactionPreviousById: {},
 };
 
 function makeKey(targetType: TargetType, targetId: number): string {
@@ -87,6 +115,7 @@ export const loadFeedPage = createAsyncThunk<
     reset: boolean;
     bookmarkedKeys?: Record<string, boolean>;
     reactionsByKey: Record<string, FeedbackType>;
+    offlineCached?: boolean;
   },
   { reset?: boolean } | undefined,
   { state: RootState; rejectValue: string }
@@ -94,18 +123,26 @@ export const loadFeedPage = createAsyncThunk<
   'feed/loadPage',
   async (arg, { getState, rejectWithValue, signal, requestId }) => {
     activeSignals.set(requestId, signal);
+    const reset = arg?.reset ?? false;
     try {
-      const reset = arg?.reset ?? false;
       const state = getState();
       const userId = state.auth.session?.userId;
       if (!userId) {
         return rejectWithValue('Требуется авторизация');
       }
 
-      const limit = state.feed.limit;
+      const { limit, query, sourceTypes, sourceIds } = state.feed;
       const offset = reset ? 0 : state.feed.offset;
 
-      const response = await fetchFeed({ userId, limit, offset, signal });
+      const response = await fetchFeed({
+        userId,
+        q: query || undefined,
+        sourceTypes: sourceTypes.length > 0 ? sourceTypes : undefined,
+        sourceIds: sourceIds.length > 0 ? sourceIds : undefined,
+        limit,
+        offset,
+        signal,
+      });
 
       const feedItemIds: number[] = [];
       const clusterIds: number[] = [];
@@ -122,10 +159,12 @@ export const loadFeedPage = createAsyncThunk<
 
       const [favoritesRes, itemFeedbacks, clusterFeedbacks] = await Promise.all([
         shouldHydrateFavorites
-          ? fetchFavorites(100, 0, signal).catch((err: unknown) => {
-              if (isAbortError(err)) throw err;
-              return null;
-            })
+          ? fetchFavorites({ limit: 100, offset: 0, signal }).catch(
+              (err: unknown) => {
+                if (isAbortError(err)) throw err;
+                return null;
+              },
+            )
           : Promise.resolve(null),
         fetchFeedbackBatch(userId, 'feed_item', feedItemIds, signal).catch(
           (err: unknown) => {
@@ -154,6 +193,10 @@ export const loadFeedPage = createAsyncThunk<
         reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
       }
 
+      if (reset && !query && sourceTypes.length === 0 && sourceIds.length === 0) {
+        saveOfflineFeedCache(response.items);
+      }
+
       return {
         items: response.items,
         total: response.total,
@@ -161,10 +204,24 @@ export const loadFeedPage = createAsyncThunk<
         reset,
         bookmarkedKeys,
         reactionsByKey,
+        offlineCached: false,
       };
     } catch (err: unknown) {
       if (isAbortError(err)) {
         throw err;
+      }
+      if (err instanceof ApiError && err.status === 0 && reset) {
+        const cached = loadOfflineFeedCache();
+        if (cached && cached.items.length > 0) {
+          return {
+            items: cached.items,
+            total: cached.items.length,
+            offset: cached.items.length,
+            reset: true,
+            reactionsByKey: {},
+            offlineCached: true,
+          };
+        }
       }
       if (err instanceof ApiError) {
         return rejectWithValue(err.detail);
@@ -217,10 +274,12 @@ export const loadItemDetail = createAsyncThunk<
 
       const [favoritesRes, feedbacks] = await Promise.all([
         shouldHydrateFavorites
-          ? fetchFavorites(100, 0, signal).catch((err: unknown) => {
-              if (isAbortError(err)) throw err;
-              return null;
-            })
+          ? fetchFavorites({ limit: 100, offset: 0, signal }).catch(
+              (err: unknown) => {
+                if (isAbortError(err)) throw err;
+                return null;
+              },
+            )
           : Promise.resolve(null),
         fetchFeedbackBatch(userId, ref.targetType, [ref.targetId], signal).catch(
           (err: unknown) => {
@@ -275,29 +334,77 @@ export const loadItemDetail = createAsyncThunk<
 
 export const toggleBookmark = createAsyncThunk<
   { key: string; nextValue: boolean },
-  { targetType: TargetType; targetId: number },
+  { targetType: TargetType; targetId: number; folderId?: number | null },
   { state: RootState; rejectValue: { key: string; previousValue: boolean } }
 >(
   'feed/toggleBookmark',
-  async ({ targetType, targetId }, { getState, dispatch, rejectWithValue }) => {
+  async (
+    { targetType, targetId, folderId },
+    { getState, dispatch, rejectWithValue },
+  ) => {
     const key = makeKey(targetType, targetId);
-    // Note: pending reducer has already flipped the optimistic value
     const nextValue = Boolean(getState().feed.bookmarkedKeys[key]);
     const previousValue = !nextValue;
 
     try {
       if (nextValue) {
-        await addFavorite({ target_type: targetType, target_id: targetId });
+        await addFavorite({
+          target_type: targetType,
+          target_id: targetId,
+          folder_id: folderId,
+        });
       } else {
         await removeFavoriteByTarget(targetType, targetId);
       }
       return { key, nextValue };
     } catch {
-      dispatch(showToast('Не удалось обновить избранное'));
+      dispatch(showToast({ message: 'Не удалось обновить избранное', tone: 'error' }));
       return rejectWithValue({ key, previousValue });
     }
   },
 );
+
+export const loadReactionsForTargets = createAsyncThunk<
+  Record<string, FeedbackType>,
+  Array<{ targetType: TargetType; targetId: number }>,
+  { state: RootState }
+>('feed/loadReactionsForTargets', async (targets, { getState, signal }) => {
+  const userId = getState().auth.session?.userId;
+  if (!userId || targets.length === 0) {
+    return {};
+  }
+  const feedItemIds = Array.from(
+    new Set(
+      targets.filter((t) => t.targetType === 'feed_item').map((t) => t.targetId),
+    ),
+  );
+  const clusterIds = Array.from(
+    new Set(
+      targets.filter((t) => t.targetType === 'cluster').map((t) => t.targetId),
+    ),
+  );
+
+  const [itemFeedbacks, clusterFeedbacks] = await Promise.all([
+    fetchFeedbackBatch(userId, 'feed_item', feedItemIds, signal).catch(
+      (err: unknown) => {
+        if (isAbortError(err)) throw err;
+        return [];
+      },
+    ),
+    fetchFeedbackBatch(userId, 'cluster', clusterIds, signal).catch(
+      (err: unknown) => {
+        if (isAbortError(err)) throw err;
+        return [];
+      },
+    ),
+  ]);
+
+  const reactionsByKey: Record<string, FeedbackType> = {};
+  for (const fb of [...itemFeedbacks, ...clusterFeedbacks]) {
+    reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
+  }
+  return reactionsByKey;
+});
 
 export const toggleReaction = createAsyncThunk<
   { key: string; nextReaction: FeedbackType | undefined },
@@ -310,14 +417,13 @@ export const toggleReaction = createAsyncThunk<
   'feed/toggleReaction',
   async (
     { targetType, targetId },
-    { getState, dispatch, rejectWithValue },
+    { getState, dispatch, rejectWithValue, requestId },
   ) => {
     const state = getState();
     const userId = state.auth.session?.userId;
     const key = makeKey(targetType, targetId);
-    // pending reducer already applied the optimistic state; previous is tracked in state
     const nextReaction = state.feed.reactionsByKey[key];
-    const previousReaction = state.feed.pendingPreviousReactions[key];
+    const previousReaction = state.feed.pendingReactionPreviousById[requestId];
 
     if (!userId) {
       return rejectWithValue({ key, previousReaction });
@@ -331,7 +437,7 @@ export const toggleReaction = createAsyncThunk<
       }
       return { key, nextReaction };
     } catch {
-      dispatch(showToast('Не удалось сохранить реакцию'));
+      dispatch(showToast({ message: 'Не удалось сохранить реакцию', tone: 'error' }));
       return rejectWithValue({ key, previousReaction });
     }
   },
@@ -343,6 +449,69 @@ const feedSlice = createSlice({
   reducers: {
     setScrollY(state, action: PayloadAction<number>) {
       state.scrollY = action.payload;
+    },
+    setFeedQuery(state, action: PayloadAction<string>) {
+      state.query = action.payload;
+    },
+    setFeedFilters(
+      state,
+      action: PayloadAction<{
+        sourceTypes?: SourceType[];
+        sourceIds?: number[];
+      }>,
+    ) {
+      if (action.payload.sourceTypes !== undefined) {
+        state.sourceTypes = action.payload.sourceTypes;
+      }
+      if (action.payload.sourceIds !== undefined) {
+        state.sourceIds = action.payload.sourceIds;
+      }
+    },
+    resetFeedFilters(state) {
+      state.query = '';
+      state.sourceTypes = [];
+      state.sourceIds = [];
+    },
+    hideItem(state, action: PayloadAction<string>) {
+      state.hiddenIds[action.payload] = true;
+    },
+    restoreHiddenItem(state, action: PayloadAction<string>) {
+      delete state.hiddenIds[action.payload];
+    },
+    setBookmarkedKey(
+      state,
+      action: PayloadAction<{ key: string; value: boolean }>,
+    ) {
+      state.bookmarkedKeys[action.payload.key] = action.payload.value;
+    },
+    setReactionKey(
+      state,
+      action: PayloadAction<{ key: string; reaction: FeedbackType | undefined }>,
+    ) {
+      state.reactionsByKey[action.payload.key] = action.payload.reaction;
+    },
+    hydrateGuestFeed(
+      state,
+      action: PayloadAction<{
+        items: FeedItemListItem[];
+        detailsById: Record<number, FeedItemDetail>;
+        bookmarkedKeys: Record<string, boolean>;
+        reactionsByKey: Record<string, FeedbackType>;
+        hiddenIds: Record<string, boolean>;
+      }>,
+    ) {
+      state.items = action.payload.items;
+      state.total = action.payload.items.length;
+      state.offset = action.payload.items.length;
+      state.hasMore = false;
+      state.status = 'succeeded';
+      state.error = null;
+      state.offlineCached = false;
+      state.detailsById = action.payload.detailsById;
+      state.bookmarkedKeys = action.payload.bookmarkedKeys;
+      state.favoritesHydrated = true;
+      state.reactionsByKey = action.payload.reactionsByKey;
+      state.hiddenIds = action.payload.hiddenIds;
     },
   },
   extraReducers: (builder) => {
@@ -360,8 +529,15 @@ const feedSlice = createSlice({
         }
         state.activeFeedRequestId = null;
 
-        const { items, total, offset, reset, bookmarkedKeys, reactionsByKey } =
-          action.payload;
+        const {
+          items,
+          total,
+          offset,
+          reset,
+          bookmarkedKeys,
+          reactionsByKey,
+          offlineCached,
+        } = action.payload;
         if (reset) {
           state.items = items;
         } else {
@@ -371,7 +547,9 @@ const feedSlice = createSlice({
         }
         state.total = total;
         state.offset = offset;
-        state.hasMore = state.items.length < total && items.length > 0;
+        state.offlineCached = Boolean(offlineCached);
+        state.hasMore =
+          !offlineCached && state.items.length < total && items.length > 0;
         state.status = 'succeeded';
         state.error = null;
 
@@ -449,28 +627,57 @@ const feedSlice = createSlice({
             action.payload.previousValue;
         }
       })
+      .addCase(loadReactionsForTargets.fulfilled, (state, action) => {
+        for (const [key, reaction] of Object.entries(action.payload)) {
+          state.reactionsByKey[key] = reaction;
+        }
+      })
       .addCase(toggleReaction.pending, (state, action) => {
         const { targetType, targetId, reaction } = action.meta.arg;
         const key = makeKey(targetType, targetId);
         const current = state.reactionsByKey[key];
         state.pendingPreviousReactions[key] = current;
+        state.pendingReactionPreviousById[action.meta.requestId] = current;
+        state.pendingReactionRequestIds[key] = action.meta.requestId;
         state.reactionsByKey[key] = current === reaction ? undefined : reaction;
       })
       .addCase(toggleReaction.fulfilled, (state, action) => {
-        delete state.pendingPreviousReactions[action.payload.key];
+        const { key } = action.payload;
+        if (state.pendingReactionRequestIds[key] === action.meta.requestId) {
+          delete state.pendingReactionRequestIds[key];
+          delete state.pendingPreviousReactions[key];
+        }
+        delete state.pendingReactionPreviousById[action.meta.requestId];
       })
       .addCase(toggleReaction.rejected, (state, action) => {
-        if (action.payload) {
-          state.reactionsByKey[action.payload.key] =
-            action.payload.previousReaction;
-          delete state.pendingPreviousReactions[action.payload.key];
+        const { targetType, targetId } = action.meta.arg;
+        const key = makeKey(targetType, targetId);
+        if (
+          action.payload &&
+          state.pendingReactionRequestIds[key] === action.meta.requestId
+        ) {
+          state.reactionsByKey[key] = action.payload.previousReaction;
+          delete state.pendingReactionRequestIds[key];
+          delete state.pendingPreviousReactions[key];
         }
+        delete state.pendingReactionPreviousById[action.meta.requestId];
       })
       .addCase(sessionExpired, () => initialState)
       .addCase(logout, () => initialState)
+      .addCase(deleteAccountThunk.fulfilled, () => initialState)
       .addCase(logoutThunk.fulfilled, () => initialState);
   },
 });
 
-export const { setScrollY } = feedSlice.actions;
+export const {
+  setScrollY,
+  setFeedQuery,
+  setFeedFilters,
+  resetFeedFilters,
+  hideItem,
+  restoreHiddenItem,
+  setBookmarkedKey,
+  setReactionKey,
+  hydrateGuestFeed,
+} = feedSlice.actions;
 export default feedSlice.reducer;

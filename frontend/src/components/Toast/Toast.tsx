@@ -1,7 +1,18 @@
 import { useEffect } from 'react';
+import { AlertCircle, CheckCircle2, Info } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import { selectToast } from '@/store/selectors';
-import { clearToast } from '@/store/uiSlice';
+import { clearToast, runUndoCallback, type ToastTone } from '@/store/uiSlice';
+
+const TONE_CLASSES: Record<ToastTone, string> = {
+  default: 'bg-surface-inverse text-text-on-action border-surface-inverse',
+  success: 'bg-surface-success text-status-success border-border-success',
+  error: 'bg-surface-danger text-status-danger border-border-danger',
+  info: 'bg-accent-secondary-soft text-accent-secondary border-accent-secondary-border',
+  undo: 'bg-surface-inverse text-text-on-action border-surface-inverse',
+};
 
 export function Toast() {
   const toast = useAppSelector(selectToast);
@@ -11,9 +22,10 @@ export function Toast() {
     if (!toast) {
       return;
     }
+    const timeoutMs = toast.undoKey ? 4500 : 2800;
     const timer = window.setTimeout(() => {
       dispatch(clearToast());
-    }, 2500);
+    }, timeoutMs);
     return () => window.clearTimeout(timer);
   }, [toast, dispatch]);
 
@@ -21,14 +33,48 @@ export function Toast() {
     return null;
   }
 
+  const handleUndo = () => {
+    if (toast.undoKey) {
+      runUndoCallback(toast.undoKey);
+    }
+    dispatch(clearToast());
+  };
+
   return (
     <div
-      className="pointer-events-none fixed bottom-20 left-1/2 z-[100] flex w-[calc(100%-32px)] max-w-[358px] -translate-x-1/2 justify-center"
+      className="pointer-events-none fixed bottom-22 left-1/2 z-[100] flex w-[calc(100%-32px)] max-w-[358px] -translate-x-1/2 justify-center"
       role="status"
       aria-live="polite"
     >
-      <div className="max-w-full break-words rounded-button bg-primary px-4 py-3 text-center text-sm leading-[1.4] font-medium text-primary-foreground shadow-toast">
-        {toast.message}
+      <div
+        className={cn(
+          'pointer-events-auto flex w-full items-center justify-between gap-3 rounded-button border px-4 py-3 text-body-medium shadow-overlay',
+          TONE_CLASSES[toast.tone],
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {toast.tone === 'success' && (
+            <CheckCircle2 className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+          )}
+          {toast.tone === 'error' && (
+            <AlertCircle className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+          )}
+          {toast.tone === 'info' && (
+            <Info className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+          )}
+          <span className="break-words">{toast.message}</span>
+        </div>
+
+        {toast.undoKey && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-9 min-h-9 shrink-0 rounded-sm px-2.5 text-ui-medium font-semibold text-accent-favorite hover:bg-white/10 hover:text-accent-favorite"
+            onClick={handleUndo}
+          >
+            {toast.undoLabel ?? 'Отменить'}
+          </Button>
+        )}
       </div>
     </div>
   );

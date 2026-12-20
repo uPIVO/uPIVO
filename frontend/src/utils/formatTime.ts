@@ -70,3 +70,50 @@ export function formatFullDate(isoDate: string | null | undefined): string {
   const minutes = String(date.getMinutes()).padStart(2, '0');
   return `${day} ${month}, ${hours}:${minutes}`;
 }
+
+export function estimateReadingTimeMinutes(
+  text: string | null | undefined,
+): number {
+  const trimmed = text?.trim() ?? '';
+  if (!trimmed) {
+    return 1;
+  }
+  const words = trimmed.split(/\s+/).filter(Boolean).length;
+  return Math.max(1, Math.round(words / 180));
+}
+
+export function formatReadingTimeMeta(
+  minutes: number,
+  isoDate: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  const safeMinutes = Math.max(1, Math.round(minutes));
+  const base = `${safeMinutes} мин чтения`;
+  if (!isoDate) {
+    return base;
+  }
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) {
+    return base;
+  }
+
+  const isSameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isSameDay) {
+    return `${base}, сегодня`;
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+  if (isYesterday) {
+    return `${base}, вчера`;
+  }
+
+  return `${base}, ${formatFullDate(isoDate)}`;
+}

@@ -2,6 +2,9 @@ import type {
   DigestCreateRequest,
   DigestDetailResponse,
   DigestListItem,
+  DigestSettingsResponse,
+  DigestSettingsUpdateRequest,
+  DigestToggleFavoriteRequest,
   DigestToggleFavoriteResponse,
   DigestType,
 } from '../types/api';
@@ -52,9 +55,55 @@ export function generateDigest(
   });
 }
 
+export function deleteDigest(
+  digestId: number,
+  userId: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const query = new URLSearchParams({
+    user_id: String(userId),
+  });
+  return apiRequest<void>(`/api/digests/${digestId}?${query.toString()}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+export function fetchDigestSettings(
+  userId: number,
+  signal?: AbortSignal,
+): Promise<DigestSettingsResponse> {
+  const query = new URLSearchParams({
+    user_id: String(userId),
+  });
+  return apiRequest<DigestSettingsResponse>(
+    `/api/digests/settings?${query.toString()}`,
+    { signal },
+  );
+}
+
+export function updateDigestSettings(
+  userId: number,
+  payload: DigestSettingsUpdateRequest,
+  signal?: AbortSignal,
+): Promise<DigestSettingsResponse> {
+  const query = new URLSearchParams({
+    user_id: String(userId),
+  });
+  return apiRequest<DigestSettingsResponse>(
+    `/api/digests/settings?${query.toString()}`,
+    {
+      method: 'PUT',
+      body: payload,
+      signal,
+    },
+  );
+}
+
 export function toggleDigestFavorite(
   digestId: number,
   userId: number,
+  body?: DigestToggleFavoriteRequest,
   signal?: AbortSignal,
 ): Promise<DigestToggleFavoriteResponse> {
   const query = new URLSearchParams({
@@ -64,6 +113,7 @@ export function toggleDigestFavorite(
     `/api/digests/${digestId}/favorite?${query.toString()}`,
     {
       method: 'PATCH',
+      body,
       signal,
     },
   );

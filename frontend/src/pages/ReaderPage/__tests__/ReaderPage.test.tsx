@@ -272,4 +272,28 @@ describe('ReaderPage', () => {
     });
     expect(store.getState().feed.detailError[36]).toBeNull();
   });
+
+  it('renders comments section when comments exist and works in guest mode with zero API calls', async () => {
+    const requestMock = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+    store.dispatch({ type: 'auth/enterGuestMode' });
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/item/9001/source_reader']}>
+          <Routes>
+            <Route path="/item/:id/source_reader" element={<ReaderPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText('t.me/ainewz/9001'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Комментарии (4)')).toBeInTheDocument();
+    expect(screen.getByText('mikhail_dev')).toBeInTheDocument();
+    expect(screen.getByText('+28')).toBeInTheDocument();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
 });

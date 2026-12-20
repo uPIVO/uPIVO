@@ -22,18 +22,18 @@ export function ReactionBar({ leftSlot, reaction, onReact }: ReactionBarProps) {
 
   return (
     <div className="flex min-h-11 items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-zinc-600">
+      <div className="flex min-w-0 items-center gap-2 text-caption text-text-muted">
         {leftSlot}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         <Button
           type="button"
           variant="outline"
           size="icon"
           className={cn(
-            'size-11 rounded-lg border-border bg-card text-zinc-600 shadow-none hover:bg-secondary hover:text-foreground',
+            'size-11 rounded-input border-border-default bg-surface-elevated text-text-secondary shadow-none hover:bg-surface-subtle hover:text-text-primary',
             isInterested &&
-              'bg-positive-bg text-positive hover:bg-positive-bg hover:text-positive',
+              'border-border-success bg-surface-success text-status-success hover:bg-surface-success hover:text-status-success',
           )}
           onClick={handleReaction('interested')}
           aria-pressed={isInterested}
@@ -46,9 +46,9 @@ export function ReactionBar({ leftSlot, reaction, onReact }: ReactionBarProps) {
           variant="outline"
           size="icon"
           className={cn(
-            'size-11 rounded-lg border-border bg-card text-zinc-600 shadow-none hover:bg-secondary hover:text-foreground',
+            'size-11 rounded-input border-border-default bg-surface-elevated text-text-secondary shadow-none hover:bg-surface-subtle hover:text-text-primary',
             isNotInterested &&
-              'bg-destructive-bg text-destructive hover:bg-destructive-bg hover:text-destructive',
+              'border-border-danger bg-surface-danger text-status-danger hover:bg-surface-danger hover:text-status-danger',
           )}
           onClick={handleReaction('not_interested')}
           aria-pressed={isNotInterested}

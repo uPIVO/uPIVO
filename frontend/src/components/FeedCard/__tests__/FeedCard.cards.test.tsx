@@ -113,7 +113,7 @@ describe('FeedCard (Card 1 format & anti-neuroslop)', () => {
       />,
     );
 
-    expect(screen.getByText('Кластер · 5 источников')).toBeInTheDocument();
+    expect(screen.getByText('Объединено · 5 источников')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Интересно' }));
     expect(onReact).toHaveBeenCalledWith('interested');

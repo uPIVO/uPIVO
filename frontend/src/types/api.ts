@@ -6,9 +6,33 @@ export type SourceType =
   | 'youtube'
   | 'reddit';
 
+export const SUPPORTED_PLATFORMS = [
+  'telegram',
+  'habr',
+  'reddit',
+  'youtube',
+] as const;
+
+export type SupportedPlatform = (typeof SUPPORTED_PLATFORMS)[number];
+
+export type SourceStatus = 'active' | 'syncing' | 'error' | 'disabled';
+
 export type FeedbackType = 'interested' | 'not_interested';
 
 export type TargetType = 'feed_item' | 'cluster';
+
+export type FavoriteTargetType = TargetType | 'digest';
+
+export interface RegisterRequest {
+  email: string;
+  password: string;
+}
+
+export interface RegisteredUserResponse {
+  id: number;
+  email: string;
+  created_at: string;
+}
 
 export interface LoginRequest {
   email: string;
@@ -27,10 +51,92 @@ export interface CurrentUserResponse {
   email: string;
 }
 
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
 export interface SourceBrief {
   id: number;
   name: string;
   type: SourceType;
+}
+
+export interface SourcePreviewRequest {
+  url: string;
+}
+
+export interface SourcePreviewResponse {
+  platform: SupportedPlatform;
+  canonical_url: string;
+  external_id: string | null;
+  name: string;
+  existing_source_id: number | null;
+}
+
+export interface SourceAttachRequest {
+  type: SupportedPlatform;
+  url: string;
+  name?: string | null;
+}
+
+export interface SourceUpdateRequest {
+  enabled?: boolean;
+  url?: string;
+  name?: string;
+}
+
+export interface SourceLinkResponse {
+  id: number;
+  user_id: number;
+  source_id: number;
+  enabled: boolean;
+  type: SourceType;
+  name: string;
+  canonical_url: string;
+  external_id: string | null;
+  created_at: string;
+  status?: SourceStatus;
+  last_synced_at?: string | null;
+  error_reason?: string | null;
+}
+
+export interface InterestCreateRequest {
+  text: string;
+}
+
+export interface InterestUpdateRequest {
+  text: string;
+}
+
+export interface InterestResponse {
+  id: number;
+  user_id: number;
+  text: string;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export interface FolderCreateRequest {
+  name: string;
+  description?: string | null;
+  parent_id?: number | null;
+}
+
+export interface FolderUpdateRequest {
+  name?: string;
+  description?: string | null;
+}
+
+export interface FolderResponse {
+  id: number;
+  user_id: number;
+  name: string;
+  description: string | null;
+  parent_id: number | null;
+  feed_item_ids: number[];
+  created_at: string;
+  updated_at: string | null;
 }
 
 export interface FeedItemImage {
@@ -108,7 +214,10 @@ export interface FeedItemDetail {
 export interface FavoriteCreateRequest {
   target_type: TargetType;
   target_id: number;
-  note?: string | null;
+  folder_id?: number | null;
+}
+
+export interface FavoriteUpdateRequest {
   folder_id?: number | null;
 }
 
@@ -172,6 +281,7 @@ export interface DigestListItem {
   period_end: string;
   items_count: number;
   is_favorite: boolean;
+  folder_id?: number | null;
   created_at: string;
 }
 
@@ -190,6 +300,7 @@ export interface DigestDetailResponse {
   period_end: string;
   items_count: number;
   is_favorite: boolean;
+  folder_id?: number | null;
   created_at: string;
   items: FeedItemListItem[];
 }
@@ -200,11 +311,36 @@ export interface DigestCreateRequest {
   topic?: string | null;
   period_hours?: number | null;
   max_items?: number | null;
+  source_ids?: number[] | null;
+}
+
+export interface DigestSettingsResponse {
+  user_id: number;
+  period_hours: number;
+  max_items: number;
+  default_type: DigestType;
+  schedule_time: string;
+  source_ids: number[] | null;
+  updated_at: string | null;
+}
+
+export interface DigestSettingsUpdateRequest {
+  period_hours?: number;
+  max_items?: number;
+  default_type?: DigestType;
+  schedule_time?: string;
+  source_ids?: number[] | null;
+}
+
+export interface DigestToggleFavoriteRequest {
+  is_favorite?: boolean;
+  folder_id?: number | null;
 }
 
 export interface DigestToggleFavoriteResponse {
   id: number;
   is_favorite: boolean;
+  folder_id?: number | null;
   message: string;
 }
 

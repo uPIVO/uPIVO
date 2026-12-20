@@ -5,7 +5,11 @@ import {
   type TypedUseSelectorHook,
 } from 'react-redux';
 import authReducer from './authSlice';
+import digestsReducer from './digestsSlice';
+import favoritesReducer from './favoritesSlice';
 import feedReducer from './feedSlice';
+import interestsReducer from './interestsSlice';
+import sourcesReducer from './sourcesSlice';
 import uiReducer from './uiSlice';
 
 export function createAppStore() {
@@ -13,6 +17,10 @@ export function createAppStore() {
     reducer: {
       auth: authReducer,
       feed: feedReducer,
+      digests: digestsReducer,
+      favorites: favoritesReducer,
+      sources: sourcesReducer,
+      interests: interestsReducer,
       ui: uiReducer,
     },
   });

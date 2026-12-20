@@ -156,4 +156,68 @@ describe('LoginPage', () => {
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
   });
+
+  it('omits deferred OAuth and password recovery elements and discards guest draft on login', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      'upivo_guest_v1',
+      JSON.stringify({
+        onboarded: true,
+        sources: [
+          {
+            id: -1,
+            type: 'telegram',
+            url: 'https://t.me/demo_channel',
+            name: '@demo_channel',
+            enabled: true,
+            status: 'active',
+            createdAt: '2026-12-20T00:00:00Z',
+          },
+        ],
+        interests: [{ id: -1, text: 'Базы данных' }],
+        reactions: {},
+        hiddenKeys: [],
+        folders: [],
+        bookmarks: [],
+        digestSettings: {
+          defaultType: 'general',
+          periodHours: 24,
+          maxItems: 10,
+          scheduleTime: '20:00',
+          sourceIds: null,
+        },
+        deletedDigestIds: [],
+      }),
+    );
+
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({
+        token: 'jwt',
+        token_type: 'bearer',
+        user_id: 7,
+        email: 'test@example.com',
+      }),
+    );
+
+    renderLoginPage();
+
+    expect(screen.queryByRole('button', { name: /Яндекс/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /VK/i })).toBeNull();
+    expect(screen.queryByText(/Забыли пароль/i)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Создать аккаунт' })).toHaveAttribute(
+      'href',
+      '/register',
+    );
+
+    await user.type(
+      screen.getByLabelText('Электронная почта'),
+      'test@example.com',
+    );
+    await user.type(screen.getByLabelText('Пароль'), 'secret123');
+    await user.click(screen.getByRole('button', { name: 'Войти' }));
+
+    await vi.waitFor(() => {
+      expect(localStorage.getItem('upivo_guest_v1')).toBeNull();
+    });
+  });
 });

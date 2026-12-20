@@ -13,6 +13,15 @@ const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   website: 'Сайт',
 };
 
+const SOURCE_DOT_CLASSES: Record<SourceType, string> = {
+  telegram: 'bg-source-telegram',
+  habr: 'bg-source-habr',
+  reddit: 'bg-source-reddit',
+  youtube: 'bg-source-youtube',
+  rss: 'bg-text-muted',
+  website: 'bg-text-muted',
+};
+
 export interface SourceBadgeProps {
   isCluster?: boolean;
   itemsCount?: number;
@@ -20,18 +29,20 @@ export interface SourceBadgeProps {
   sourceName?: string;
   sourceType?: SourceType;
   author?: string | null;
+  className?: string;
 }
 
 const badgeBaseClass =
-  'h-6 max-w-full gap-1 rounded-sm border border-border bg-secondary px-2 py-1 text-xs leading-4 font-medium text-zinc-600';
+  'h-6 max-w-full gap-1.5 rounded-sm border border-border-default bg-surface-elevated px-2 py-0.5 text-caption-medium text-text-secondary';
 
 export function SourceBadge({
   isCluster = false,
   itemsCount = 1,
-  clusterPrefix = 'Кластер',
+  clusterPrefix = 'Объединено',
   sourceName,
   sourceType,
   author,
+  className,
 }: SourceBadgeProps) {
   if (isCluster) {
     return (
@@ -39,10 +50,11 @@ export function SourceBadge({
         variant="secondary"
         className={cn(
           badgeBaseClass,
-          'bg-cluster-bg font-normal text-cluster-text',
+          'border-accent-secondary-border bg-accent-secondary-soft text-accent-secondary',
+          className,
         )}
       >
-        <Layers className="size-3 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+        <Layers className="size-3 shrink-0" strokeWidth={1.9} aria-hidden="true" />
         <span className="truncate">
           {clusterPrefix} · {pluralizeSources(itemsCount)}
         </span>
@@ -68,7 +80,16 @@ export function SourceBadge({
   }
 
   return (
-    <Badge variant="secondary" className={badgeBaseClass}>
+    <Badge variant="secondary" className={cn(badgeBaseClass, className)}>
+      {sourceType && (
+        <span
+          className={cn(
+            'size-2 shrink-0 rounded-full',
+            SOURCE_DOT_CLASSES[sourceType],
+          )}
+          aria-hidden="true"
+        />
+      )}
       <span className="truncate">{text}</span>
     </Badge>
   );

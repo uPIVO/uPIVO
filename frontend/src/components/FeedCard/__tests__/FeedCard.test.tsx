@@ -35,7 +35,7 @@ describe('FeedCard', () => {
       />,
     );
 
-    expect(screen.getByText('Кластер · 3 источника')).toBeInTheDocument();
+    expect(screen.getByText('Объединено · 3 источника')).toBeInTheDocument();
 
     const bookmarkBtn = screen.getByRole('button', {
       name: 'Сохранить в избранное',
@@ -51,5 +51,51 @@ describe('FeedCard', () => {
 
     await user.click(screen.getByText('Вышел новый релиз React'));
     expect(onOpen).toHaveBeenCalledWith(42);
+  });
+
+  it('enforces Без названия fallback, 250-char summary cap, 99+ cluster cap, and inline hidden Undo state', async () => {
+    const user = userEvent.setup();
+    const onUndoHide = vi.fn();
+    const longSummary = 'Очень подробное описание новости '.repeat(12);
+
+    const { rerender } = render(
+      <FeedCard
+        item={{
+          ...clusterItem,
+          title: '   ',
+          summary: longSummary,
+          items_count: 140,
+        }}
+        bookmarked={false}
+        onOpen={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onReact={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: 'Без названия' })).toBeInTheDocument();
+    expect(screen.getByText('Объединено · 99+ источников')).toBeInTheDocument();
+    const summaryParagraph = screen.getByText(/Очень подробное/);
+    expect((summaryParagraph.textContent ?? '').length).toBeLessThanOrEqual(251);
+    expect(summaryParagraph.textContent?.endsWith('…')).toBe(true);
+
+    rerender(
+      <FeedCard
+        item={clusterItem}
+        bookmarked={false}
+        hidden
+        onOpen={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onReact={vi.fn()}
+        onUndoHide={onUndoHide}
+      />,
+    );
+
+    expect(screen.getByText('Скрыто из вашей ленты')).toBeInTheDocument();
+    expect(
+      screen.getByText('Учтём это и будем реже показывать похожие темы'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(onUndoHide).toHaveBeenCalledTimes(1);
   });
 });
