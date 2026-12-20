@@ -27,6 +27,7 @@ import {
   logoutThunk,
   sessionExpired,
 } from './authSlice';
+import { deleteFolderThunk, removeFolderLocal } from './favoritesSlice';
 import type { RootState } from './index';
 
 export interface DigestsState {
@@ -364,6 +365,34 @@ const digestsSlice = createSlice({
         if (state.activeDigest?.id === id) {
           state.activeDigest.is_favorite = is_favorite;
           state.activeDigest.folder_id = folder_id;
+        }
+      })
+      .addCase(deleteFolderThunk.fulfilled, (state, action) => {
+        const folderId = action.payload;
+        state.items = state.items.map((item) =>
+          item.folder_id === folderId ? { ...item, folder_id: null } : item,
+        );
+        for (const detail of Object.values(state.detailsById)) {
+          if (detail.folder_id === folderId) {
+            detail.folder_id = null;
+          }
+        }
+        if (state.activeDigest?.folder_id === folderId) {
+          state.activeDigest.folder_id = null;
+        }
+      })
+      .addCase(removeFolderLocal, (state, action) => {
+        const folderId = action.payload;
+        state.items = state.items.map((item) =>
+          item.folder_id === folderId ? { ...item, folder_id: null } : item,
+        );
+        for (const detail of Object.values(state.detailsById)) {
+          if (detail.folder_id === folderId) {
+            detail.folder_id = null;
+          }
+        }
+        if (state.activeDigest?.folder_id === folderId) {
+          state.activeDigest.folder_id = null;
         }
       })
       .addCase(sessionExpired, () => initialState)

@@ -128,6 +128,17 @@ export const selectFavoriteDigests = createSelector(
   (items) => items.filter((item) => item.is_favorite),
 );
 
+export const selectFavoriteDigestsByFolder = createSelector(
+  [
+    selectFavoriteDigests,
+    (_state: RootState, folderId: number | null) => folderId,
+  ],
+  (items, folderId) =>
+    folderId === null
+      ? items.filter((item) => item.folder_id == null)
+      : items.filter((item) => item.folder_id === folderId),
+);
+
 /* --- Favorites & Folders --- */
 export const selectFavoritesItems = (state: RootState) => state.favorites.items;
 export const selectFavoritesFolders = (state: RootState) =>

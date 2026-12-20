@@ -9,17 +9,27 @@ import { isGuestOnboarded } from './guest/guestStorage';
 import { AboutPage } from './pages/AboutPage/AboutPage';
 import { AppSettingsPage } from './pages/AppSettingsPage/AppSettingsPage';
 import { BreakdownPage } from './pages/BreakdownPage/BreakdownPage';
+import { BrokenSourcePage } from './pages/BrokenSourcePage/BrokenSourcePage';
 import { ChangePasswordPage } from './pages/ChangePasswordPage/ChangePasswordPage';
+import { CreateDigestPage } from './pages/CreateDigestPage/CreateDigestPage';
+import { DigestDetailPage } from './pages/DigestDetailPage/DigestDetailPage';
+import { DigestGeneratingPage } from './pages/DigestGeneratingPage/DigestGeneratingPage';
+import { DigestSettingsPage } from './pages/DigestSettingsPage/DigestSettingsPage';
+import { DigestsPage } from './pages/DigestsPage/DigestsPage';
 import { DocumentsPage } from './pages/DocumentsPage/DocumentsPage';
+import { EditInterestsPage } from './pages/EditInterestsPage/EditInterestsPage';
+import { FavoritesPage } from './pages/FavoritesPage/FavoritesPage';
 import { FeedPage } from './pages/FeedPage/FeedPage';
+import { FolderDetailPage } from './pages/FolderDetailPage/FolderDetailPage';
+import { InterestsPage } from './pages/InterestsPage/InterestsPage';
 import { LoginPage } from './pages/LoginPage/LoginPage';
 import { OnboardingInterestsPage } from './pages/OnboardingInterestsPage/OnboardingInterestsPage';
 import { OnboardingSourcesPage } from './pages/OnboardingSourcesPage/OnboardingSourcesPage';
-import { PlaceholderPage } from './pages/PlaceholderPage/PlaceholderPage';
 import { ProfilePage } from './pages/ProfilePage/ProfilePage';
 import { ReaderPage } from './pages/ReaderPage/ReaderPage';
 import { RegisterPage } from './pages/RegisterPage/RegisterPage';
 import { SessionExpiredPage } from './pages/SessionExpiredPage/SessionExpiredPage';
+import { SourcesPage } from './pages/SourcesPage/SourcesPage';
 import { WelcomePage } from './pages/WelcomePage/WelcomePage';
 import { useAppDispatch, useAppSelector } from './store';
 import { checkSessionThunk } from './store/authSlice';
@@ -238,11 +248,7 @@ export function App() {
           path="/digests"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Дайджесты"
-                showBack={false}
-                showTabBar
-              />
+              <DigestsPage />
             </RequireSessionOrGuest>
           }
         />
@@ -250,10 +256,7 @@ export function App() {
           path="/digests/settings"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Настройки дайджеста"
-                backTo="/digests"
-              />
+              <DigestSettingsPage />
             </RequireSessionOrGuest>
           }
         />
@@ -261,10 +264,7 @@ export function App() {
           path="/digests/create"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Новый дайджест"
-                backTo="/digests"
-              />
+              <CreateDigestPage />
             </RequireSessionOrGuest>
           }
         />
@@ -272,10 +272,7 @@ export function App() {
           path="/digests/generating"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Собираем дайджест"
-                backTo="/digests"
-              />
+              <DigestGeneratingPage />
             </RequireSessionOrGuest>
           }
         />
@@ -283,7 +280,7 @@ export function App() {
           path="/digests/:id"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage title="Дайджест" backTo="/digests" />
+              <DigestDetailPage />
             </RequireSessionOrGuest>
           }
         />
@@ -292,11 +289,7 @@ export function App() {
           path="/favorites"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Избранное"
-                showBack={false}
-                showTabBar
-              />
+              <FavoritesPage />
             </RequireSessionOrGuest>
           }
         />
@@ -304,7 +297,7 @@ export function App() {
           path="/favorites/folders/:folderId"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage title="Папка" backTo="/favorites" />
+              <FolderDetailPage />
             </RequireSessionOrGuest>
           }
         />
@@ -313,7 +306,7 @@ export function App() {
           path="/sources"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage title="Мои источники" backTo="/profile" />
+              <SourcesPage />
             </RequireSessionOrGuest>
           }
         />
@@ -321,10 +314,7 @@ export function App() {
           path="/sources/:sourceId/broken"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Проблема с источником"
-                backTo="/sources"
-              />
+              <BrokenSourcePage />
             </RequireSessionOrGuest>
           }
         />
@@ -333,7 +323,7 @@ export function App() {
           path="/interests"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage title="Мои интересы" backTo="/profile" />
+              <InterestsPage />
             </RequireSessionOrGuest>
           }
         />
@@ -341,10 +331,7 @@ export function App() {
           path="/interests/edit"
           element={
             <RequireSessionOrGuest>
-              <PlaceholderPage
-                title="Редактирование интересов"
-                backTo="/interests"
-              />
+              <EditInterestsPage />
             </RequireSessionOrGuest>
           }
         />

@@ -12,6 +12,7 @@ export interface ConfirmDialogProps {
   loading?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  onDismiss?: () => void;
 }
 
 export function ConfirmDialog({
@@ -24,9 +25,11 @@ export function ConfirmDialog({
   loading = false,
   onConfirm,
   onCancel,
+  onDismiss,
 }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const handleDismiss = onDismiss ?? onCancel;
 
   useEffect(() => {
     if (!open) {
@@ -48,7 +51,7 @@ export function ConfirmDialog({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !loading) {
         event.stopPropagation();
-        onCancel();
+        handleDismiss();
       }
     };
 
@@ -59,7 +62,7 @@ export function ConfirmDialog({
       document.body.style.overflow = prevOverflow;
       previousFocusRef.current?.focus();
     };
-  }, [open, loading, onCancel]);
+  }, [open, loading, handleDismiss]);
 
   if (!open) {
     return null;
@@ -69,7 +72,7 @@ export function ConfirmDialog({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-overlay-scrim p-4"
       onClick={() => {
-        if (!loading) onCancel();
+        if (!loading) handleDismiss();
       }}
       role="presentation"
     >
