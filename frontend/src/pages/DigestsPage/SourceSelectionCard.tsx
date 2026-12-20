@@ -52,7 +52,7 @@ export function SourceSelectionCard({
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          className="flex min-h-9 min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
         >
           <span
             className="inline-flex size-9 shrink-0 items-center justify-center rounded-input border border-border-default bg-surface-elevated text-text-secondary"

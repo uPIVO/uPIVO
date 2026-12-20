@@ -140,7 +140,7 @@ export function FilterSheet({
                 aria-pressed={active}
                 onClick={() => togglePlatform(platform)}
                 className={cn(
-                  'inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3.5 py-2 text-body-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus',
+                  'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3.5 py-2 text-body-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus',
                   active
                     ? 'border-action-primary-border bg-action-primary-soft text-action-primary font-semibold'
                     : 'border-border-default bg-surface-elevated text-text-primary hover:border-border-strong',
