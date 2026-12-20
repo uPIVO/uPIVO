@@ -63,11 +63,14 @@ class FeedService:
     def get_user_feed(
         self,
         user_id: int,
-        source_type: SourceType | None = None,
+        source_type: SourceType | list[SourceType] | None = None,
         topic: str | None = None,
         limit: int = 20,
         offset: int = 0,
         summary_fallback_length: int = 250,
+        *,
+        q: str | None = None,
+        source_ids: list[int] | None = None,
     ) -> PaginatedFeedResponse:
         """
         Formulate a user-specific news feed:
@@ -97,7 +100,25 @@ class FeedService:
         )
 
         if source_type:
-            base_query = base_query.where(Source.type == source_type)
+            if isinstance(source_type, list):
+                base_query = base_query.where(Source.type.in_(source_type))
+            else:
+                base_query = base_query.where(Source.type == source_type)
+
+        if source_ids:
+            base_query = base_query.where(Source.id.in_(source_ids))
+
+        if q and q.strip():
+            search_pattern = f"%{q.strip()}%"
+            search_filter = or_(
+                FeedItem.title.ilike(search_pattern),
+                FeedItem.summary.ilike(search_pattern),
+                FeedItem.body_text.ilike(search_pattern),
+                ContentCluster.title.ilike(search_pattern),
+                ContentCluster.summary.ilike(search_pattern),
+                Source.name.ilike(search_pattern),
+            )
+            base_query = base_query.where(search_filter)
 
         if topic and topic.strip():
             clean_topic = topic.strip()

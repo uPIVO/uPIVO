@@ -98,10 +98,25 @@ def get_user_favorites(
     db: Annotated[Session, Depends(get_db)],
     limit: Annotated[int, Query(ge=1, le=100, description="Количество записей на страницу")] = 20,
     offset: Annotated[int, Query(ge=0, description="Смещение")] = 0,
+    folder_id: Annotated[int | None, Query(ge=1, description="Фильтр по ID папки")] = None,
+    without_folder: Annotated[
+        bool, Query(description="Только материалы без папки («Без папки»)")
+    ] = False,
 ) -> PaginatedFavoritesResponse:
+    if folder_id is not None and without_folder:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Нельзя одновременно указать folder_id и without_folder=true",
+        )
     service = FavoritesService(db)
     try:
-        return service.get_user_favorites(user_id=user_id, limit=limit, offset=offset)
+        return service.get_user_favorites(
+            user_id=user_id,
+            limit=limit,
+            offset=offset,
+            folder_id=folder_id,
+            without_folder=without_folder,
+        )
     except UnknownUserError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown user") from exc
 

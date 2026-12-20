@@ -13,7 +13,7 @@ from app.api.habr import router as habr_router
 from app.api.health import router as health_router
 from app.api.interests import router as interests_router
 from app.api.media import router as media_router
-from app.api.users import sources_router, topics_router
+from app.api.users import source_preview_router, sources_router, topics_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import get_engine
@@ -49,6 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(media_router)
     application.include_router(auth_router, prefix="/api")
     application.include_router(habr_router, prefix="/api")
+    application.include_router(source_preview_router, prefix="/api")
     application.include_router(sources_router, prefix="/api")
     application.include_router(topics_router, prefix="/api")
     application.include_router(interests_router, prefix="/api")

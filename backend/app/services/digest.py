@@ -7,20 +7,23 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from app.core.config import get_settings
+from app.db.introspect import has_column, has_table
 from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.digest import Digest, DigestItem
 from app.models.digest_setting import UserDigestSetting
 from app.models.enums import DigestType, ProcessingStatus
 from app.models.feed_item import FeedItem
+from app.models.folder import Folder
 from app.models.source import Source
 from app.models.user_item_score import UserItemScore
 from app.models.user_source import UserSource
 from app.schemas.digest import (
     DigestCreateRequest,
     DigestDetailResponse,
+    DigestFavoriteUpdateRequest,
     DigestListItem,
     DigestSettingsResponse,
     DigestSettingsUpdateRequest,
@@ -190,9 +193,51 @@ def _build_story_blocks(
     return main_story, other_stories
 
 
+class DigestFolderNotFoundError(LookupError):
+    """Папка не найдена или не принадлежит пользователю."""
+
+
 class DigestService:
     def __init__(self, db: Session):
         self.db = db
+
+    def _has_digest_folder_column(self) -> bool:
+        return has_column(self.db, "digests", "folder_id")
+
+    def _has_extended_settings_columns(self) -> bool:
+        return (
+            has_column(self.db, "user_digest_settings", "default_type")
+            and has_column(self.db, "user_digest_settings", "schedule_time")
+            and has_column(self.db, "user_digest_settings", "source_ids")
+        )
+
+    def _load_settings_row(self, user_id: int) -> UserDigestSetting | None:
+        stmt = select(UserDigestSetting).where(UserDigestSetting.user_id == user_id)
+        if self._has_extended_settings_columns():
+            stmt = stmt.options(
+                undefer(UserDigestSetting.default_type),
+                undefer(UserDigestSetting.schedule_time),
+                undefer(UserDigestSetting.source_ids),
+            )
+        return self.db.scalar(stmt)
+
+    def _load_digest_row(self, digest_id: int) -> Digest | None:
+        stmt = select(Digest).where(Digest.id == digest_id)
+        if self._has_digest_folder_column():
+            stmt = stmt.options(undefer(Digest.folder_id))
+        return self.db.scalar(stmt)
+
+    def _resolve_folder_id(self, user_id: int, folder_id: int | None) -> int | None:
+        if folder_id is None:
+            return None
+        if not self._has_digest_folder_column() or not has_table(self.db, "folders"):
+            raise DigestFolderNotFoundError(f"Folder {folder_id} not found for user {user_id}")
+        folder = self.db.scalar(
+            select(Folder).where(Folder.id == folder_id, Folder.user_id == user_id)
+        )
+        if folder is None:
+            raise DigestFolderNotFoundError(f"Folder {folder_id} not found for user {user_id}")
+        return folder.id
 
     def generate_digest(self, request: DigestCreateRequest) -> DigestDetailResponse:
         """
@@ -218,6 +263,13 @@ class DigestService:
         effective_max_items = (
             request.max_items if request.max_items is not None else settings.max_items
         )
+        has_ext_settings = self._has_extended_settings_columns()
+        if "source_ids" in request.model_fields_set:
+            effective_source_ids = request.source_ids
+        elif has_ext_settings:
+            effective_source_ids = settings.source_ids
+        else:
+            effective_source_ids = None
 
         now = datetime.now(UTC).replace(tzinfo=None)
         period_start = now - timedelta(hours=effective_period_hours)
@@ -253,6 +305,10 @@ class DigestService:
                 ),
             )
         )
+
+        # Фильтрация по выбранным источникам пользователя (пустой список/None — все активные)
+        if effective_source_ids:
+            base_query = base_query.where(Source.id.in_(effective_source_ids))
 
         # Тематическая фильтрация
         if request.type == DigestType.TOPIC and request.topic and request.topic.strip():
@@ -532,6 +588,7 @@ class DigestService:
         reading_time_minutes = estimate_reading_time_minutes(digest.summary_text)
 
         # Формируем ответ
+        has_folder_col = self._has_digest_folder_column()
         return DigestDetailResponse(
             id=digest.id,
             user_id=digest.user_id,
@@ -547,6 +604,7 @@ class DigestService:
             period_end=digest.period_end,
             items_count=digest.items_count,
             is_favorite=digest.is_favorite,
+            folder_id=digest.folder_id if has_folder_col else None,
             created_at=digest.created_at,
             items=selected_card_items,
         )
@@ -559,7 +617,10 @@ class DigestService:
     ) -> list[DigestListItem]:
         """Получить список карточек/плашек дайджестов пользователя."""
         require_user(self.db, user_id)
+        has_folder_col = self._has_digest_folder_column()
         query = select(Digest).where(Digest.user_id == user_id)
+        if has_folder_col:
+            query = query.options(undefer(Digest.folder_id))
 
         if digest_type:
             query = query.where(Digest.type == digest_type)
@@ -590,6 +651,7 @@ class DigestService:
                     period_end=d.period_end,
                     items_count=d.items_count,
                     is_favorite=d.is_favorite,
+                    folder_id=d.folder_id if has_folder_col else None,
                     created_at=d.created_at,
                 )
             )
@@ -598,7 +660,8 @@ class DigestService:
     def get_digest_detail(self, user_id: int, digest_id: int) -> DigestDetailResponse | None:
         """Получить только собственный дайджест пользователя."""
         require_user(self.db, user_id)
-        digest = self.db.get(Digest, digest_id)
+        has_folder_col = self._has_digest_folder_column()
+        digest = self._load_digest_row(digest_id)
         if digest is None or digest.user_id != user_id:
             return None
 
@@ -622,19 +685,57 @@ class DigestService:
             period_end=digest.period_end,
             items_count=digest.items_count,
             is_favorite=digest.is_favorite,
+            folder_id=digest.folder_id if has_folder_col else None,
             created_at=digest.created_at,
             items=items,
         )
 
-    def toggle_favorite(self, user_id: int, digest_id: int) -> bool | None:
-        """Переключить флаг избранного у дайджеста. Избранные не удаляются через 3 дня."""
+    def delete_digest(self, user_id: int, digest_id: int) -> bool:
+        """Удалить собственный дайджест пользователя."""
         require_user(self.db, user_id)
         digest = self.db.get(Digest, digest_id)
         if digest is None or digest.user_id != user_id:
-            return None
-        digest.is_favorite = not digest.is_favorite
+            return False
+        if has_table(self.db, "digest_items"):
+            self.db.execute(delete(DigestItem).where(DigestItem.digest_id == digest_id))
+        self.db.delete(digest)
         self.db.commit()
-        return digest.is_favorite
+        return True
+
+    def toggle_favorite(
+        self,
+        user_id: int,
+        digest_id: int,
+        payload: DigestFavoriteUpdateRequest | None = None,
+    ) -> tuple[bool, int | None] | None:
+        """Обновить избранное и/или папку дайджеста. Пустое тело переключает флаг."""
+        require_user(self.db, user_id)
+        has_folder_col = self._has_digest_folder_column()
+        digest = self._load_digest_row(digest_id)
+        if digest is None or digest.user_id != user_id:
+            return None
+
+        fields_set = payload.model_fields_set if payload is not None else set()
+        if not fields_set:
+            digest.is_favorite = not digest.is_favorite
+            if not digest.is_favorite and has_folder_col:
+                digest.folder_id = None
+        else:
+            assert payload is not None
+            if "folder_id" in fields_set:
+                resolved_folder = self._resolve_folder_id(user_id, payload.folder_id)
+                if has_folder_col:
+                    digest.folder_id = resolved_folder
+                if "is_favorite" not in fields_set and payload.folder_id is not None:
+                    digest.is_favorite = True
+            if "is_favorite" in fields_set and payload.is_favorite is not None:
+                digest.is_favorite = payload.is_favorite
+                if not payload.is_favorite and "folder_id" not in fields_set and has_folder_col:
+                    digest.folder_id = None
+
+        self.db.commit()
+        folder_id = digest.folder_id if has_folder_col else None
+        return digest.is_favorite, folder_id
 
     def cleanup_expired_digests(self, days: int = 3) -> int:
         """Удаляет дайджесты старше указанного количества дней (кроме сохранённых в избранное)."""
@@ -733,7 +834,7 @@ class DigestService:
     def get_or_create_settings(self, user_id: int) -> UserDigestSetting:
         """Получить настройки или безопасно создать их при первом обращении."""
         require_user(self.db, user_id)
-        settings = self.db.get(UserDigestSetting, user_id)
+        settings = self._load_settings_row(user_id)
         if not settings:
             settings = UserDigestSetting(user_id=user_id, period_hours=24, max_items=15)
             try:
@@ -743,29 +844,40 @@ class DigestService:
                     self.db.add(settings)
                     self.db.flush()
             except IntegrityError:
-                settings = self.db.get(UserDigestSetting, user_id)
+                settings = self._load_settings_row(user_id)
                 if settings is None:
                     raise
             else:
                 self.db.commit()
-                self.db.refresh(settings)
+                reloaded = self._load_settings_row(user_id)
+                if reloaded is not None:
+                    settings = reloaded
         return settings
 
-    def get_settings(self, user_id: int) -> DigestSettingsResponse:
-        """Получить настройки дайджестов пользователя в виде схемы ответа."""
-        settings = self.get_or_create_settings(user_id)
+    def _settings_response(self, settings: UserDigestSetting) -> DigestSettingsResponse:
+        has_ext = self._has_extended_settings_columns()
+        raw_default_type = settings.default_type if has_ext else DigestType.GENERAL.value
         return DigestSettingsResponse(
             user_id=settings.user_id,
             period_hours=settings.period_hours,
             max_items=settings.max_items,
+            default_type=DigestType(raw_default_type or DigestType.GENERAL.value),
+            schedule_time=(settings.schedule_time if has_ext else None) or "20:00",
+            source_ids=settings.source_ids if has_ext else None,
             updated_at=settings.updated_at,
         )
+
+    def get_settings(self, user_id: int) -> DigestSettingsResponse:
+        """Получить настройки дайджестов пользователя в виде схемы ответа."""
+        settings = self.get_or_create_settings(user_id)
+        return self._settings_response(settings)
 
     def update_settings(
         self, user_id: int, request: DigestSettingsUpdateRequest
     ) -> DigestSettingsResponse:
         """Обновить настройки генерации дайджестов пользователя."""
         settings = self.get_or_create_settings(user_id)
+        has_ext = self._has_extended_settings_columns()
         changed = False
 
         if request.period_hours is not None:
@@ -774,17 +886,24 @@ class DigestService:
         if request.max_items is not None:
             settings.max_items = request.max_items
             changed = True
+        if has_ext:
+            if request.default_type is not None:
+                settings.default_type = request.default_type.value
+                changed = True
+            if request.schedule_time is not None:
+                settings.schedule_time = request.schedule_time
+                changed = True
+            if "source_ids" in request.model_fields_set:
+                settings.source_ids = request.source_ids
+                changed = True
 
         if changed:
             settings.updated_at = datetime.now(UTC).replace(tzinfo=None)
             self.db.add(settings)
             self.db.commit()
-            self.db.refresh(settings)
+            reloaded = self._load_settings_row(user_id)
+            if reloaded is not None:
+                settings = reloaded
 
-        return DigestSettingsResponse(
-            user_id=settings.user_id,
-            period_hours=settings.period_hours,
-            max_items=settings.max_items,
-            updated_at=settings.updated_at,
-        )
+        return self._settings_response(settings)
 

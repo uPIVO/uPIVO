@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.introspect import has_column, has_table
+from app.models.digest import Digest
+from app.models.favorite import Favorite
 from app.models.feed_item import FeedItem
 from app.models.feed_item_folder import FeedItemFolder
 from app.models.folder import Folder
@@ -116,6 +119,42 @@ def detach_feed_item(session: Session, user_id: int, topic_id: int, feed_item_id
     if link is None:
         raise TopicItemNotLinkedError(feed_item_id)
     session.delete(link)
+    _commit(session)
+
+
+def delete_topic(session: Session, user_id: int, topic_id: int) -> None:
+    """Удалить папку пользователя, оставив избранные посты и дайджесты в «Без папки»."""
+    # Проверяем схему до первой записи: на SQLite со StaticPool inspect(engine)
+    # может откатить незафиксированные изменения на общем соединении.
+    has_favorites_folder = has_table(session, "favorites") and has_column(
+        session, "favorites", "folder_id"
+    )
+    has_digests_folder = has_table(session, "digests") and has_column(
+        session, "digests", "folder_id"
+    )
+    require_user(session, user_id)
+    folder = _owned_topic(session, user_id, topic_id)
+    # Отвязываем дочерние папки и связи с публикациями (сами материалы не удаляются).
+    session.execute(
+        update(Folder)
+        .where(Folder.user_id == user_id, Folder.parent_id == folder.id)
+        .values(parent_id=None)
+    )
+    session.execute(delete(FeedItemFolder).where(FeedItemFolder.folder_id == folder.id))
+    # Явно сбрасываем folder_id в NULL (на случай SQLite без PRAGMA foreign_keys=ON).
+    if has_favorites_folder:
+        session.execute(
+            update(Favorite)
+            .where(Favorite.user_id == user_id, Favorite.folder_id == folder.id)
+            .values(folder_id=None)
+        )
+    if has_digests_folder:
+        session.execute(
+            update(Digest)
+            .where(Digest.user_id == user_id, Digest.folder_id == folder.id)
+            .values(folder_id=None)
+        )
+    session.delete(folder)
     _commit(session)
 
 
