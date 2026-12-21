@@ -5,6 +5,7 @@ import {
   type FeedbackType,
 } from '../types/api';
 import type { RootState } from './index';
+import { buildInitialRunDismissKey } from './onboardingSlice';
 
 export interface FeedCardViewItem {
   item: FeedItemListItem;
@@ -205,3 +206,37 @@ export const selectInterestsItems = (state: RootState) => state.interests.items;
 export const selectInterestsLoading = (state: RootState) =>
   state.interests.loading;
 export const selectInterestsError = (state: RootState) => state.interests.error;
+
+/* --- Onboarding (Initial Run) --- */
+export const selectInitialRun = (state: RootState) => state.onboarding.run;
+export const selectOnboardingFetchStatus = (state: RootState) =>
+  state.onboarding.fetchStatus;
+export const selectOnboardingCompleting = (state: RootState) =>
+  state.onboarding.completing;
+export const selectOnboardingRetrying = (state: RootState) =>
+  state.onboarding.retrying;
+export const selectOnboardingError = (state: RootState) =>
+  state.onboarding.error;
+export const selectInitialRunDismissedKey = (state: RootState) =>
+  state.onboarding.dismissedKey;
+
+export const selectIsInitialRunActive = createSelector(
+  [selectInitialRun],
+  (run): boolean => Boolean(run?.is_active),
+);
+
+export const selectInitialRunDismissKey = createSelector(
+  [selectAuthSession, selectInitialRun],
+  (session, run): string | null => {
+    if (!session || !run) {
+      return null;
+    }
+    return buildInitialRunDismissKey(session.userId, run);
+  },
+);
+
+export const selectIsInitialRunBannerDismissed = createSelector(
+  [selectInitialRunDismissKey, selectInitialRunDismissedKey],
+  (currentKey, dismissedKey): boolean =>
+    currentKey !== null && currentKey === dismissedKey,
+);

@@ -1,0 +1,304 @@
+import axios from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { httpClient } from '@/api/client';
+import { axiosHttpError, axiosResponse } from '@/test/httpMock';
+import type { InitialRunStatusResponse } from '@/types/api';
+import {
+  deleteAccountThunk,
+  enterGuestMode,
+  loginThunk,
+  logout,
+  logoutThunk,
+  sessionExpired,
+} from '../authSlice';
+import { createAppStore } from '../index';
+import {
+  INITIAL_RUN_DISMISSED_STORAGE_KEY,
+  buildInitialRunDismissKey,
+  completeOnboardingThunk,
+  dismissInitialRunBanner,
+  fetchInitialRunStatusThunk,
+  retryInitialRunThunk,
+} from '../onboardingSlice';
+import {
+  selectInitialRun,
+  selectInitialRunDismissKey,
+  selectInitialRunDismissedKey,
+  selectIsInitialRunActive,
+  selectIsInitialRunBannerDismissed,
+  selectOnboardingCompleting,
+  selectOnboardingError,
+  selectOnboardingFetchStatus,
+  selectOnboardingRetrying,
+} from '../selectors';
+
+function makeRun(
+  overrides: Partial<InitialRunStatusResponse> = {},
+): InitialRunStatusResponse {
+  return {
+    status: 'queued',
+    is_active: true,
+    generation: 1,
+    sources_total: 2,
+    sources_processed: 0,
+    sources_failed: 0,
+    items_collected: 0,
+    items_analyzed: 0,
+    items_reused: 0,
+    reason_code: null,
+    message: 'Ставим первичную синхронизацию в очередь.',
+    can_retry: false,
+    manual_retries_used: 0,
+    manual_retries_remaining: 2,
+    queued_at: '2026-12-21T17:00:00Z',
+    started_at: null,
+    completed_at: null,
+    updated_at: '2026-12-21T17:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('onboardingSlice', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('completes onboarding and deduplicates concurrent in-flight calls', async () => {
+    let resolveRequest!: (value: unknown) => void;
+    const requestSpy = vi.spyOn(httpClient, 'request').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRequest = resolve;
+        }) as ReturnType<typeof httpClient.request>,
+    );
+
+    const store = createAppStore();
+    const first = store.dispatch(completeOnboardingThunk());
+    expect(selectOnboardingCompleting(store.getState())).toBe(true);
+
+    const second = store.dispatch(completeOnboardingThunk());
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+
+    resolveRequest(axiosResponse(makeRun({ status: 'queued', is_active: true })));
+    await Promise.all([first, second]);
+
+    expect(selectOnboardingCompleting(store.getState())).toBe(false);
+    expect(selectInitialRun(store.getState())?.status).toBe('queued');
+    expect(selectIsInitialRunActive(store.getState())).toBe(true);
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('succeeded');
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/api/onboarding/complete',
+        method: 'POST',
+      }),
+    );
+  });
+
+  it('fetches initial run status and deduplicates in-flight fetch', async () => {
+    let resolveRequest!: (value: unknown) => void;
+    const requestSpy = vi.spyOn(httpClient, 'request').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRequest = resolve;
+        }) as ReturnType<typeof httpClient.request>,
+    );
+
+    const store = createAppStore();
+    const first = store.dispatch(fetchInitialRunStatusThunk());
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('loading');
+
+    const second = store.dispatch(fetchInitialRunStatusThunk());
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+
+    resolveRequest(
+      axiosResponse(makeRun({ status: 'running', is_active: true })),
+    );
+    await Promise.all([first, second]);
+
+    expect(selectInitialRun(store.getState())?.status).toBe('running');
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('succeeded');
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/api/onboarding/initial-run',
+        method: 'GET',
+      }),
+    );
+  });
+
+  it('treats AbortError on fetchInitialRunStatusThunk as silent idle reset', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockRejectedValueOnce(new axios.CanceledError('canceled'))
+      .mockResolvedValueOnce(
+        axiosResponse(makeRun({ status: 'completed', is_active: false })),
+      );
+
+    const store = createAppStore();
+    const abortedPromise = store.dispatch(fetchInitialRunStatusThunk());
+    abortedPromise.abort();
+    await abortedPromise;
+
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('idle');
+    expect(selectOnboardingError(store.getState())).toBeNull();
+    expect(selectInitialRun(store.getState())).toBeNull();
+
+    // Повторный запрос после abort не должен блокироваться condition.
+    await store.dispatch(fetchInitialRunStatusThunk());
+    expect(requestSpy).toHaveBeenCalledTimes(2);
+    expect(selectInitialRun(store.getState())?.status).toBe('completed');
+    expect(selectIsInitialRunActive(store.getState())).toBe(false);
+  });
+
+  it('handles retryInitialRunThunk success and 409 error detail', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          { detail: 'Исчерпан лимит повторных попыток первичной синхронизации' },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse(
+          makeRun({
+            status: 'queued',
+            is_active: true,
+            generation: 2,
+            manual_retries_used: 1,
+            manual_retries_remaining: 1,
+          }),
+        ),
+      );
+
+    const store = createAppStore();
+    await store.dispatch(retryInitialRunThunk());
+    expect(selectOnboardingRetrying(store.getState())).toBe(false);
+    expect(selectOnboardingError(store.getState())).toBe(
+      'Исчерпан лимит повторных попыток первичной синхронизации',
+    );
+
+    await store.dispatch(retryInitialRunThunk());
+    expect(selectOnboardingError(store.getState())).toBeNull();
+    expect(selectInitialRun(store.getState())?.generation).toBe(2);
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/api/onboarding/initial-run/retry',
+        method: 'POST',
+      }),
+    );
+  });
+
+  it('persists dismissal key in localStorage and invalidates on new generation', async () => {
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 't',
+          token_type: 'bearer',
+          user_id: 42,
+          email: 'u@e.ru',
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse(
+          makeRun({
+            status: 'failed',
+            is_active: false,
+            generation: 1,
+            can_retry: true,
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse(
+          makeRun({
+            status: 'failed',
+            is_active: false,
+            generation: 2,
+            can_retry: true,
+            manual_retries_used: 1,
+            manual_retries_remaining: 1,
+          }),
+        ),
+      );
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'u@e.ru', password: 'pw' }));
+    await store.dispatch(fetchInitialRunStatusThunk());
+
+    const keyV1 = buildInitialRunDismissKey(42, {
+      generation: 1,
+      status: 'failed',
+    });
+    expect(selectInitialRunDismissKey(store.getState())).toBe(keyV1);
+    expect(selectIsInitialRunBannerDismissed(store.getState())).toBe(false);
+
+    store.dispatch(dismissInitialRunBanner(keyV1));
+    expect(localStorage.getItem(INITIAL_RUN_DISMISSED_STORAGE_KEY)).toBe(keyV1);
+    expect(selectIsInitialRunBannerDismissed(store.getState())).toBe(true);
+
+    // Новая generation (после retry) не должна подавляться старым dismissedKey.
+    await store.dispatch(fetchInitialRunStatusThunk());
+    expect(selectInitialRunDismissKey(store.getState())).toBe('42:2:failed');
+    expect(selectIsInitialRunBannerDismissed(store.getState())).toBe(false);
+  });
+
+  it('resets in-memory state on auth transitions and clears localStorage on account delete', async () => {
+    const requestSpy = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+    const dismissKey = '42:1:completed';
+    store.dispatch(dismissInitialRunBanner(dismissKey));
+
+    // logout (sync action)
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse(makeRun({ status: 'completed', is_active: false })),
+    );
+    await store.dispatch(fetchInitialRunStatusThunk());
+    expect(selectInitialRun(store.getState())).not.toBeNull();
+    store.dispatch(logout());
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('idle');
+    expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
+
+    // logoutThunk.fulfilled
+    requestSpy
+      .mockResolvedValueOnce(
+        axiosResponse(makeRun({ status: 'completed', is_active: false })),
+      )
+      .mockResolvedValueOnce(axiosResponse(undefined, 204));
+    await store.dispatch(fetchInitialRunStatusThunk());
+    await store.dispatch(logoutThunk());
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
+
+    // sessionExpired
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse(makeRun({ status: 'completed', is_active: false })),
+    );
+    await store.dispatch(fetchInitialRunStatusThunk());
+    store.dispatch(sessionExpired());
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
+
+    // enterGuestMode
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse(makeRun({ status: 'completed', is_active: false })),
+    );
+    await store.dispatch(fetchInitialRunStatusThunk());
+    store.dispatch(enterGuestMode());
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
+
+    // deleteAccountThunk.fulfilled должен очистить localStorage и dismissedKey.
+    requestSpy
+      .mockResolvedValueOnce(
+        axiosResponse(makeRun({ status: 'completed', is_active: false })),
+      )
+      .mockResolvedValueOnce(axiosResponse(undefined, 204));
+    await store.dispatch(fetchInitialRunStatusThunk());
+    await store.dispatch(deleteAccountThunk());
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectInitialRunDismissedKey(store.getState())).toBeNull();
+    expect(localStorage.getItem(INITIAL_RUN_DISMISSED_STORAGE_KEY)).toBeNull();
+  });
+});
