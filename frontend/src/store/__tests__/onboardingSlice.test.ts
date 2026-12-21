@@ -9,6 +9,7 @@ import {
   loginThunk,
   logout,
   logoutThunk,
+  registerThunk,
   sessionExpired,
 } from '../authSlice';
 import { createAppStore } from '../index';
@@ -287,6 +288,55 @@ describe('onboardingSlice', () => {
     await store.dispatch(fetchInitialRunStatusThunk());
     store.dispatch(enterGuestMode());
     expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
+
+    // loginThunk.fulfilled
+    requestSpy
+      .mockResolvedValueOnce(
+        axiosResponse(makeRun({ status: 'completed', is_active: false })),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 't-new',
+          token_type: 'bearer',
+          user_id: 99,
+          email: 'other@e.ru',
+        }),
+      );
+    await store.dispatch(fetchInitialRunStatusThunk());
+    await store.dispatch(loginThunk({ email: 'other@e.ru', password: 'pw' }));
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('idle');
+    expect(selectOnboardingError(store.getState())).toBeNull();
+    expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
+
+    // registerThunk.fulfilled
+    requestSpy
+      .mockResolvedValueOnce(
+        axiosResponse(makeRun({ status: 'completed', is_active: false })),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 100,
+          email: 'reg@e.ru',
+          created_at: '2026-12-21T17:00:00Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 't-reg',
+          token_type: 'bearer',
+          user_id: 100,
+          email: 'reg@e.ru',
+        }),
+      );
+    await store.dispatch(fetchInitialRunStatusThunk());
+    await store.dispatch(
+      registerThunk({ email: 'reg@e.ru', password: 'password123' }),
+    );
+    expect(selectInitialRun(store.getState())).toBeNull();
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('idle');
+    expect(selectOnboardingError(store.getState())).toBeNull();
     expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
 
     // deleteAccountThunk.fulfilled должен очистить localStorage и dismissedKey.

@@ -13,8 +13,10 @@ import type { InitialRunStatusResponse } from '../types/api';
 import {
   deleteAccountThunk,
   enterGuestMode,
+  loginThunk,
   logout,
   logoutThunk,
+  registerThunk,
   sessionExpired,
 } from './authSlice';
 
@@ -271,6 +273,12 @@ const onboardingSlice = createSlice({
         resetInMemoryState(state);
       })
       .addCase(enterGuestMode, (state) => {
+        resetInMemoryState(state);
+      })
+      .addCase(loginThunk.fulfilled, (state) => {
+        resetInMemoryState(state);
+      })
+      .addCase(registerThunk.fulfilled, (state) => {
         resetInMemoryState(state);
       })
       .addCase(deleteAccountThunk.fulfilled, (state) => {
