@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { isGuestOnboarded } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
 import { clearAuthError, registerThunk } from '@/store/authSlice';
+import { completeOnboardingThunk } from '@/store/onboardingSlice';
 import {
   selectAuthError,
   selectAuthErrorField,
@@ -93,6 +94,7 @@ export function RegisterPage() {
     if (registerThunk.fulfilled.match(result)) {
       if (result.payload.migratedFromGuest) {
         const migration = result.payload.migrationResult;
+        const migratedSources = migration?.migratedSources ?? 0;
         const failedSources = migration?.failedSources ?? 0;
         const failedInterests = migration?.failedInterests ?? 0;
         if (failedSources > 0 || failedInterests > 0) {
@@ -116,6 +118,13 @@ export function RegisterPage() {
               tone: 'success',
             }),
           );
+        }
+        if (migratedSources >= 1) {
+          try {
+            await dispatch(completeOnboardingThunk());
+          } catch {
+            // Ошибка запуска первичной синхронизации не блокирует переход в ленту.
+          }
         }
         navigate('/feed', { replace: true });
       } else {

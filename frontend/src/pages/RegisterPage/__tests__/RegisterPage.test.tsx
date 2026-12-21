@@ -94,6 +94,9 @@ describe('RegisterPage', () => {
 
     expect(await screen.findByText('ONBOARDING_SOURCES')).toBeInTheDocument();
     expect(requestSpy).toHaveBeenCalledTimes(3);
+    expect(requestSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ url: '/api/onboarding/complete' }),
+    );
   });
 
   it('skips step subtitle, migrates guest data, and lands straight on /feed from completed guest mode', async () => {
@@ -136,6 +139,33 @@ describe('RegisterPage', () => {
       if (config.url === '/api/users/5/interests') {
         return Promise.resolve(axiosResponse({ id: 20, text: 'PostgreSQL' }));
       }
+      if (config.url === '/api/onboarding/complete') {
+        return Promise.resolve(
+          axiosResponse(
+            {
+              status: 'queued',
+              is_active: true,
+              generation: 1,
+              sources_total: 1,
+              sources_processed: 0,
+              sources_failed: 0,
+              items_collected: 0,
+              items_analyzed: 0,
+              items_reused: 0,
+              reason_code: null,
+              message: 'Ставим первичную синхронизацию в очередь.',
+              can_retry: false,
+              manual_retries_used: 0,
+              manual_retries_remaining: 2,
+              queued_at: '2026-12-21T17:00:00Z',
+              started_at: null,
+              completed_at: null,
+              updated_at: '2026-12-21T17:00:00Z',
+            },
+            202,
+          ),
+        );
+      }
       return Promise.resolve(axiosResponse({}));
     });
 
@@ -163,6 +193,16 @@ describe('RegisterPage', () => {
     expect(requestSpy).toHaveBeenCalledWith(
       expect.objectContaining({ url: '/api/users/5/interests', method: 'POST' }),
     );
+    const completeCalls = requestSpy.mock.calls.filter(
+      ([config]) => config.url === '/api/onboarding/complete',
+    );
+    expect(completeCalls).toHaveLength(1);
+    expect(completeCalls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        url: '/api/onboarding/complete',
+        method: 'POST',
+      }),
+    );
   });
 
   it('shows honest warning toast when guest migration partially fails', async () => {
@@ -183,30 +223,32 @@ describe('RegisterPage', () => {
     guest.interests = [{ id: -1, text: 'PostgreSQL' }];
     saveGuestState(guest);
 
-    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
-      if (config.url === '/api/auth/register') {
-        return Promise.resolve(
-          axiosResponse({ id: 5, email: 'guest@example.com', created_at: '2026-12-20T00:00:00Z' }),
-        );
-      }
-      if (config.url === '/api/auth/login') {
-        return Promise.resolve(
-          axiosResponse({
-            token: 'tok',
-            token_type: 'bearer',
-            user_id: 5,
-            email: 'guest@example.com',
-          }),
-        );
-      }
-      if (config.url === '/api/users/5/sources') {
-        return Promise.reject(axiosHttpError({ detail: 'Server Error' }, 500));
-      }
-      if (config.url === '/api/users/5/interests') {
-        return Promise.resolve(axiosResponse({ id: 20, text: 'PostgreSQL' }));
-      }
-      return Promise.resolve(axiosResponse({}));
-    });
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.url === '/api/auth/register') {
+          return Promise.resolve(
+            axiosResponse({ id: 5, email: 'guest@example.com', created_at: '2026-12-20T00:00:00Z' }),
+          );
+        }
+        if (config.url === '/api/auth/login') {
+          return Promise.resolve(
+            axiosResponse({
+              token: 'tok',
+              token_type: 'bearer',
+              user_id: 5,
+              email: 'guest@example.com',
+            }),
+          );
+        }
+        if (config.url === '/api/users/5/sources') {
+          return Promise.reject(axiosHttpError({ detail: 'Server Error' }, 500));
+        }
+        if (config.url === '/api/users/5/interests') {
+          return Promise.resolve(axiosResponse({ id: 20, text: 'PostgreSQL' }));
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
 
     const store = createAppStore();
     store.dispatch(enterGuestMode());
@@ -225,5 +267,8 @@ describe('RegisterPage', () => {
     );
     expect(store.getState().ui.toast?.message).toContain('источники: 1');
     expect(localStorage.getItem('upivo_guest_v1')).not.toBeNull();
+    expect(requestSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ url: '/api/onboarding/complete' }),
+    );
   });
 });

@@ -43,6 +43,14 @@ describe('Guest onboarding flow', () => {
 
     await user.click(screen.getByRole('button', { name: 'Начать настройку' }));
     expect(screen.getByText('Шаг 1 из 2')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Пока ничего не добавлено. Добавьте хотя бы один источник, чтобы продолжить настройку ленты.',
+      ),
+    ).toBeInTheDocument();
+    const continueButton = screen.getByRole('button', { name: 'Продолжить' });
+    expect(continueButton).toBeDisabled();
+    expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     const urlInput = screen.getByLabelText('Ссылка на источник');
     await user.type(urlInput, 'https://vc.ru/tech');
@@ -50,13 +58,15 @@ describe('Guest onboarding flow', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Поддерживаются ссылки Telegram, Habr, Reddit и YouTube',
     );
+    expect(continueButton).toBeDisabled();
 
     await user.clear(urlInput);
     await user.type(urlInput, 'https://t.me/pg_news');
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
     expect(screen.getByText('Telegram · @pg_news')).toBeInTheDocument();
+    expect(continueButton).toBeEnabled();
 
-    await user.click(screen.getByRole('button', { name: 'Продолжить' }));
+    await user.click(continueButton);
     expect(screen.getByText('Шаг 2 из 2')).toBeInTheDocument();
 
     const interestInput = screen.getByLabelText('Новая тема');
