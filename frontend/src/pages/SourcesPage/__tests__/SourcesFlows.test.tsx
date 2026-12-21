@@ -6,13 +6,20 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '@/api/client';
 import { Toast } from '@/components/Toast/Toast';
+import {
+  addGuestSourceLink,
+  getGuestSourceLinks,
+} from '@/guest/guestSandboxHelpers';
 import { BrokenSourcePage } from '@/pages/BrokenSourcePage/BrokenSourcePage';
 import { SourcesPage } from '@/pages/SourcesPage/SourcesPage';
 import { createAppStore } from '@/store';
-import { loginThunk } from '@/store/authSlice';
+import { enterGuestMode, loginThunk } from '@/store/authSlice';
 import { setSources } from '@/store/sourcesSlice';
 import { axiosResponse } from '@/test/httpMock';
-import type { SourceLinkResponse } from '@/types/api';
+import {
+  SOURCE_CONFLICT_CODES,
+  type SourceLinkResponse,
+} from '@/types/api';
 
 function createAuthedStore() {
   const store = createAppStore();
@@ -224,5 +231,317 @@ describe('Sources and BrokenSource flows', () => {
     expect(
       screen.getByRole('button', { name: 'Проверить снова' }),
     ).toBeEnabled();
+  });
+
+  it('accepts @username and r/name shorthands and locks detected platform as read-only badge', async () => {
+    const user = userEvent.setup();
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'GET' && config.url === '/api/users/3/sources') {
+          return Promise.resolve(axiosResponse([]));
+        }
+        if (config.method === 'POST' && config.url === '/api/sources/preview') {
+          const data = config.data as { url: string };
+          if (data.url === '@durov') {
+            return Promise.resolve(
+              axiosResponse({
+                platform: 'telegram',
+                canonical_url: 'https://t.me/durov',
+                external_id: 'durov',
+                name: '@durov',
+                existing_source_id: null,
+              }),
+            );
+          }
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'reddit',
+              canonical_url: 'https://www.reddit.com/r/rust/',
+              external_id: 'rust',
+              name: 'r/rust',
+              existing_source_id: null,
+            }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+    const store = createAuthedStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    const urlInput = screen.getByLabelText('Ссылка на канал или блог');
+    expect(urlInput).toHaveAttribute('type', 'text');
+    expect(urlInput).toHaveAttribute('inputmode', 'url');
+
+    await user.type(urlInput, '@durov');
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('https://t.me/durov')).toBeInTheDocument();
+    expect(within(dialog).getByText('Telegram')).toBeInTheDocument();
+    // Interactive PlatformPicker must not be rendered on preview step
+    expect(
+      within(dialog).queryByRole('radiogroup', { name: 'Платформа источника' }),
+    ).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Habr' })).toBeNull();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Изменить ссылку' }));
+    const urlInput2 = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(urlInput2);
+    await user.type(urlInput2, 'r/rust');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+
+    expect(
+      await within(dialog).findByText('https://www.reddit.com/r/rust/'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('Reddit')).toBeInTheDocument();
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/api/sources/preview',
+        data: { url: 'r/rust' },
+      }),
+    );
+  });
+
+  it('handles 409 active and disabled duplicates with inline re-enable PATCH', async () => {
+    const user = userEvent.setup();
+    const disabledSource: SourceLinkResponse = {
+      ...ACTIVE_SOURCE,
+      id: 42,
+      source_id: 42,
+      enabled: false,
+      status: 'disabled',
+      name: 'Disabled Channel',
+      canonical_url: 'https://t.me/disabled_ch',
+    };
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'GET' && config.url === '/api/users/3/sources') {
+          return Promise.resolve(axiosResponse([ACTIVE_SOURCE, disabledSource]));
+        }
+        if (config.method === 'POST' && config.url === '/api/sources/preview') {
+          const data = config.data as { url: string };
+          if (data.url === '@ainewz') {
+            return Promise.resolve(
+              axiosResponse({
+                platform: 'telegram',
+                canonical_url: 'https://t.me/ainewz',
+                external_id: 'ainewz',
+                name: '@ainewz',
+                existing_source_id: 100,
+              }),
+            );
+          }
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'telegram',
+              canonical_url: 'https://t.me/disabled_ch',
+              external_id: 'disabled_ch',
+              name: '@disabled_ch',
+              existing_source_id: 42,
+            }),
+          );
+        }
+        if (config.method === 'POST' && config.url === '/api/users/3/sources') {
+          const data = config.data as { url: string };
+          const reqConfig = { headers: new AxiosHeaders() };
+          if (data.url === 'https://t.me/ainewz') {
+            return Promise.reject(
+              new AxiosError(
+                'Conflict',
+                AxiosError.ERR_BAD_REQUEST,
+                reqConfig,
+                undefined,
+                {
+                  data: {
+                    detail: 'Вы уже подписаны на этот источник',
+                    code: SOURCE_CONFLICT_CODES.ALREADY_SUBSCRIBED,
+                    existing_source_id: 100,
+                    existing_enabled: true,
+                  },
+                  status: 409,
+                  statusText: 'Conflict',
+                  headers: {},
+                  config: reqConfig,
+                },
+              ),
+            );
+          }
+          return Promise.reject(
+            new AxiosError(
+              'Conflict',
+              AxiosError.ERR_BAD_REQUEST,
+              reqConfig,
+              undefined,
+              {
+                data: {
+                  detail:
+                    'Этот источник уже добавлен, но отключён. Включите его повторно.',
+                  code: SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED,
+                  existing_source_id: 42,
+                  existing_enabled: false,
+                },
+                status: 409,
+                statusText: 'Conflict',
+                headers: {},
+                config: reqConfig,
+              },
+            ),
+          );
+        }
+        if (config.method === 'PATCH' && config.url === '/api/users/3/sources/42') {
+          return Promise.resolve(
+            axiosResponse({
+              ...disabledSource,
+              enabled: true,
+              status: 'active',
+            }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+    const store = createAuthedStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('AI Newz')).toBeInTheDocument();
+
+    // Active duplicate
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Ссылка на канал или блог'), '@ainewz');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    await within(dialog).findByText('https://t.me/ainewz');
+    await user.click(within(dialog).getByRole('button', { name: 'Добавить источник' }));
+
+    expect(
+      await within(dialog).findByText('Вы уже подписаны на этот источник'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: 'Включить снова' }),
+    ).toBeNull();
+
+    // Disabled duplicate -> re-enable
+    await user.click(within(dialog).getByRole('button', { name: 'Изменить ссылку' }));
+    const input = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(input);
+    await user.type(input, '@disabled_ch');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    await within(dialog).findByText('https://t.me/disabled_ch');
+    await user.click(within(dialog).getByRole('button', { name: 'Добавить источник' }));
+
+    expect(
+      await within(dialog).findByText(
+        'Этот источник уже добавлен, но отключён. Включите его повторно.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Включить снова' }));
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'PATCH',
+        url: '/api/users/3/sources/42',
+        data: { enabled: true },
+      }),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('uses live previewSource in guest mode and updates type on guest replace', async () => {
+    const user = userEvent.setup();
+    const guestSource = addGuestSourceLink(
+      'habr',
+      'https://habr.com/ru/rss/articles/',
+      'Old Habr',
+    );
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'POST' && config.url === '/api/sources/preview') {
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'youtube',
+              canonical_url: 'https://www.youtube.com/channel/UC1234567890123456789012',
+              external_id: 'UC1234567890123456789012',
+              name: 'Veritasium',
+              existing_source_id: null,
+            }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+    store.dispatch(setSources(getGuestSourceLinks()));
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={[`/sources/${guestSource.source_id}/broken`]}>
+          <Routes>
+            <Route
+              path="/sources/:sourceId/broken"
+              element={<BrokenSourcePage />}
+            />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Заменить ссылку' }));
+    const dialog = screen.getByRole('dialog');
+    const urlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://www.youtube.com/@veritasium');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+
+    expect(
+      await within(dialog).findByText(
+        'https://www.youtube.com/channel/UC1234567890123456789012',
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('YouTube')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Сохранить ссылку' }));
+
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/api/sources/preview',
+        data: { url: 'https://www.youtube.com/@veritasium' },
+      }),
+    );
+
+    const updated = getGuestSourceLinks();
+    expect(updated).toHaveLength(1);
+    expect(updated[0].type).toBe('youtube');
+    expect(updated[0].canonical_url).toBe(
+      'https://www.youtube.com/channel/UC1234567890123456789012',
+    );
   });
 });
