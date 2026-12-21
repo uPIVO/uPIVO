@@ -8,6 +8,7 @@ import type {
   SourceLinkResponse,
   SupportedPlatform,
 } from '@/types/api';
+import { canonicalSourceKey } from '@/utils/sourceUrl';
 import { DEMO_DIGEST_DETAILS, DEMO_DIGESTS_LIST, DEMO_FEED_ITEMS } from './demoData';
 import {
   loadGuestState,
@@ -319,15 +320,44 @@ export function getGuestSourceLinks(
   }));
 }
 
+export function findGuestSourceDuplicate(
+  type: SupportedPlatform,
+  url: string,
+  state: GuestSandboxState = loadGuestState(),
+): SourceLinkResponse | null {
+  const targetKey = canonicalSourceKey(type, url);
+  const existing = state.sources.find(
+    (s) => canonicalSourceKey(s.type, s.url) === targetKey,
+  );
+  if (!existing) {
+    return null;
+  }
+  return {
+    id: existing.id,
+    user_id: 0,
+    source_id: existing.id,
+    enabled: existing.enabled,
+    type: existing.type,
+    name: existing.name,
+    canonical_url: existing.url,
+    external_id: null,
+    created_at: existing.createdAt,
+    status: existing.enabled ? 'active' : 'disabled',
+    last_synced_at: existing.createdAt,
+    error_reason: null,
+  };
+}
+
 export function addGuestSourceLink(
   type: SupportedPlatform,
   url: string,
   name: string,
 ): SourceLinkResponse {
   let created: SourceLinkResponse | null = null;
+  const targetKey = canonicalSourceKey(type, url);
   updateGuestState((current) => {
     const existing = current.sources.find(
-      (s) => s.url.toLowerCase() === url.toLowerCase(),
+      (s) => canonicalSourceKey(s.type, s.url) === targetKey,
     );
     if (existing) {
       created = {
@@ -384,7 +414,12 @@ export function addGuestSourceLink(
 
 export function updateGuestSourceLink(
   sourceId: number,
-  patch: { enabled?: boolean; url?: string; name?: string },
+  patch: {
+    enabled?: boolean;
+    type?: SupportedPlatform;
+    url?: string;
+    name?: string;
+  },
 ): SourceLinkResponse | null {
   let updated: SourceLinkResponse | null = null;
   updateGuestState((current) => {
@@ -395,6 +430,7 @@ export function updateGuestSourceLink(
       const next = {
         ...src,
         enabled: patch.enabled ?? src.enabled,
+        type: patch.type ?? src.type,
         url: patch.url ?? src.url,
         name: patch.name?.trim() || src.name,
       };

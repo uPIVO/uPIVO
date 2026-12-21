@@ -1,16 +1,26 @@
 import axios from 'axios';
 
+export interface ApiErrorExtra {
+  code?: string;
+  existingSourceId?: number;
+  existingEnabled?: boolean;
+}
+
 export class ApiError extends Error {
   status: number;
   detail: string;
   rawDetail?: unknown;
   retryAfterSeconds?: number;
+  code?: string;
+  existingSourceId?: number;
+  existingEnabled?: boolean;
 
   constructor(
     status: number,
     detail: string,
     rawDetail?: unknown,
     retryAfterSeconds?: number,
+    extra?: ApiErrorExtra,
   ) {
     super(detail);
     this.name = 'ApiError';
@@ -18,6 +28,9 @@ export class ApiError extends Error {
     this.detail = detail;
     this.rawDetail = rawDetail;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.code = extra?.code;
+    this.existingSourceId = extra?.existingSourceId;
+    this.existingEnabled = extra?.existingEnabled;
   }
 }
 
@@ -77,7 +90,15 @@ function extractRetryAfterSeconds(
   }
   if (typeof headers === 'object' && headers !== null) {
     const record = headers as Record<string, unknown>;
-    const headerVal = record['retry-after'] ?? record['Retry-After'];
+    let headerVal: unknown = record['retry-after'] ?? record['Retry-After'];
+    if (
+      headerVal === undefined &&
+      typeof (record as { get?: unknown }).get === 'function'
+    ) {
+      headerVal = (record as { get: (name: string) => unknown }).get(
+        'retry-after',
+      );
+    }
     if (typeof headerVal === 'string') {
       const parsed = Number(headerVal.trim());
       if (Number.isFinite(parsed) && parsed > 0) {
@@ -118,6 +139,28 @@ function extractErrorDetail(
     }
   }
   return { detail: `Ошибка запроса (${status})` };
+}
+
+function extractStructuredErrorFields(data: unknown): ApiErrorExtra {
+  if (typeof data !== 'object' || data === null) {
+    return {};
+  }
+  const record = data as Record<string, unknown>;
+  const code =
+    typeof record.code === 'string' && record.code.trim()
+      ? record.code.trim()
+      : undefined;
+  const existingSourceId =
+    typeof record.existing_source_id === 'number' &&
+    Number.isInteger(record.existing_source_id) &&
+    record.existing_source_id > 0
+      ? record.existing_source_id
+      : undefined;
+  const existingEnabled =
+    typeof record.existing_enabled === 'boolean'
+      ? record.existing_enabled
+      : undefined;
+  return { code, existingSourceId, existingEnabled };
 }
 
 export async function apiRequest<T>(
@@ -163,7 +206,14 @@ export async function apiRequest<T>(
         status === 429
           ? extractRetryAfterSeconds(data, responseHeaders)
           : undefined;
-      throw new ApiError(status, detail, rawDetail, retryAfterSeconds);
+      const structuredFields = extractStructuredErrorFields(data);
+      throw new ApiError(
+        status,
+        detail,
+        rawDetail,
+        retryAfterSeconds,
+        structuredFields,
+      );
     }
 
     throw new ApiError(0, 'Нет связи с сервером. Проверьте подключение.');
