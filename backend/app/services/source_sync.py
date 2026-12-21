@@ -28,6 +28,7 @@ from app.services.comments import upsert_item_comments
 from app.services.habr import HabrService
 from app.services.media import ingest_item_images
 from app.services.reddit import sync_reddit
+from app.services.source_parsing import is_supported_habr_rss_url
 from app.services.telegram import sync_telegram_channel
 
 logger = logging.getLogger(__name__)
@@ -94,12 +95,14 @@ async def sync_source(
             )
 
         if source_type is SourceType.HABR:
-            if url != HabrClient.RSS_URL:
+            if not is_supported_habr_rss_url(url):
                 return SourceSyncResult(
                     source_id, source_type.value, "skipped", reason="unsupported Habr URL"
                 )
             with factory() as session:
-                stats = await HabrService(session).sync_publications(limit=limit)
+                stats = await HabrService(session).sync_publications(
+                    limit=limit, source_id=source_id, rss_url=url
+                )
             await _collect_media_and_comments_for_source(
                 factory,
                 source_id=source_id,

@@ -1,6 +1,5 @@
 import logging
 import re
-import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -10,13 +9,19 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.connectors.base import RawComment
+from app.core.safe_http import InvalidRssPayloadError, parse_safe_xml
 
 logger = logging.getLogger(__name__)
+
+_HABR_RSS_ARTICLE_ID_RE = re.compile(
+    r"/(?:companies/[^/]+/)?articles/(\d+)(?:/|\?|$)|/post/(\d+)(?:/|\?|$)"
+)
 
 
 class HabrClient:
     BASE_URL = "https://habr.com/kek/v2"
     RSS_URL = "https://habr.com/ru/rss/articles/"
+    RSS_MAX_LIMIT = 100
     SUPPORTED_IMAGE_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 
     def __init__(self, timeout: float = 15.0):
@@ -64,27 +69,63 @@ class HabrClient:
             return await self._fetch_from_rss()
         return {"articleIds": [], "articleRefs": {}}
 
-    async def _fetch_from_rss(self) -> dict[str, Any]:
-        """Резервный сбор через официальный RSS-канал."""
-        async with httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as client:
-            resp = await client.get(self.RSS_URL)
-            resp.raise_for_status()
-            rss_text = resp.text
+    async def fetch_rss_feed(
+        self,
+        rss_url: str,
+        *,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Загрузка публикаций напрямую из канонической RSS-ленты Habr."""
+        # Локальный импорт разрывает цикл app.services.__init__ -> source_sync -> habr.client.
+        from app.services.source_parsing import is_supported_habr_rss_url
 
-        root = ET.fromstring(rss_text)
+        if not is_supported_habr_rss_url(rss_url):
+            raise ValueError("Unsupported Habr RSS URL")
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be >= 1")
+
+        params: dict[str, str] = {
+            "with_hubs": "true",
+            "with_tags": "true",
+        }
+        if limit is not None:
+            params["limit"] = str(min(limit, self.RSS_MAX_LIMIT))
+
+        async with httpx.AsyncClient(
+            headers=self.headers,
+            timeout=self.timeout,
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(rss_url.strip(), params=params)
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "")
+            if "html" in content_type.lower():
+                raise InvalidRssPayloadError("Ответ Habr RSS вернул HTML вместо XML.")
+            rss_bytes = resp.content
+
+        return self._parse_rss_payload(rss_bytes)
+
+    @staticmethod
+    def _parse_rss_payload(rss_bytes: bytes) -> dict[str, Any]:
+        """Безопасный разбор RSS XML Habr в формат articleIds / articleRefs."""
+        root = parse_safe_xml(rss_bytes)
         channel = root.find("channel")
         if channel is None:
-            raise ValueError("Habr RSS has no channel element")
+            raise InvalidRssPayloadError("Habr RSS has no channel element")
 
-        article_ids = []
-        article_refs = {}
+        article_ids: list[str] = []
+        article_refs: dict[str, dict[str, Any]] = {}
+        seen: set[str] = set()
 
         for item in channel.findall("item"):
             link = item.findtext("link", "").strip()
-            id_match = re.search(r"/articles/(\d+)/", link) or re.search(r"/post/(\d+)/", link)
+            id_match = _HABR_RSS_ARTICLE_ID_RE.search(link)
             if not id_match:
                 continue
-            art_id = id_match.group(1)
+            art_id = id_match.group(1) or id_match.group(2)
+            if art_id in seen:
+                continue
+            seen.add(art_id)
 
             title = item.findtext("title", "Без названия").strip()
             description = item.findtext("description", "").strip()
@@ -121,6 +162,10 @@ class HabrClient:
             "articleIds": article_ids,
             "articleRefs": article_refs,
         }
+
+    async def _fetch_from_rss(self) -> dict[str, Any]:
+        """Резервный сбор через официальный RSS-канал."""
+        return await self.fetch_rss_feed(self.RSS_URL)
 
     async def get_full_article_html(self, article_id: str) -> str:
         """Загрузка сырого HTML полной статьи через API или со страницы публикации."""
