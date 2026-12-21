@@ -159,7 +159,24 @@ def test_scheduled_pipeline_to_ranked_feed_and_frozen_digest(monkeypatch, tmp_pa
         async def comments(self, article_id):
             return []
 
+        async def rss_feed(self, rss_url, *, limit=None):
+            return await page(self, limit=limit)
+
+        def fake_habr_verify_fetch(url, **_kwargs):
+            from app.core.safe_http import SafeFetchResult
+
+            return SafeFetchResult(
+                status_code=200,
+                final_url=url,
+                headers=httpx.Headers({"content-type": "application/rss+xml; charset=utf-8"}),
+                body=b"<rss version='2.0'><channel><title>Habr</title></channel></rss>",
+            )
+
+        from app.services import source_verification
+
+        monkeypatch.setattr(source_verification, "safe_fetch_bounded", fake_habr_verify_fetch)
         monkeypatch.setattr(HabrClient, "get_articles_page", page)
+        monkeypatch.setattr(HabrClient, "fetch_rss_feed", rss_feed)
         monkeypatch.setattr(HabrClient, "get_full_article_content", detail)
         monkeypatch.setattr(HabrClient, "get_article_comments", comments)
 

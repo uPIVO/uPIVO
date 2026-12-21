@@ -343,28 +343,42 @@ def test_settings_rejects_invalid_trusted_proxy_cidrs_immediately() -> None:
 def test_preview_guest_xff_spoofing_cannot_bypass_coarse_30_per_min_limit(
     preview_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from redis.exceptions import RedisError
+
     from app.core.rate_limit import reset_in_memory_rate_limits
-    from app.core.redis import set_redis_client_override
+    from app.core.redis import get_redis_client, set_redis_client_override
 
     client, _factory, _sql_log = preview_env
     monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "")
     get_settings.cache_clear()
     reset_in_memory_rate_limits()
     set_redis_client_override(None)
+    rl_key = "upivo:rl:src_preview:ip:testclient"
+    try:
+        get_redis_client().delete(rl_key)
+    except RedisError:
+        pass
 
-    for i in range(30):
-        resp = client.post(
+    try:
+        for i in range(30):
+            resp = client.post(
+                "/api/sources/preview",
+                headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+                json={"url": "https://t.me/some_channel"},
+            )
+            assert resp.status_code == 200, f"Запрос #{i + 1}: {resp.status_code} {resp.text}"
+
+        blocked = client.post(
             "/api/sources/preview",
-            headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+            headers={"X-Forwarded-For": "203.0.113.250"},
             json={"url": "https://t.me/some_channel"},
         )
-        assert resp.status_code == 200, f"Запрос #{i + 1}: {resp.status_code} {resp.text}"
-
-    blocked = client.post(
-        "/api/sources/preview",
-        headers={"X-Forwarded-For": "203.0.113.250"},
-        json={"url": "https://t.me/some_channel"},
-    )
-    assert blocked.status_code == 429
-    assert int(blocked.headers["Retry-After"]) >= 1
-    assert blocked.json()["retry_after_seconds"] == int(blocked.headers["Retry-After"])
+        assert blocked.status_code == 429
+        assert int(blocked.headers["Retry-After"]) >= 1
+        assert blocked.json()["retry_after_seconds"] == int(blocked.headers["Retry-After"])
+    finally:
+        reset_in_memory_rate_limits()
+        try:
+            get_redis_client().delete(rl_key)
+        except RedisError:
+            pass
