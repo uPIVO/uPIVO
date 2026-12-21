@@ -23,7 +23,32 @@ from app.connectors.telegram.models import (
 logger = logging.getLogger(__name__)
 _USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
 _MARKED_CHANNEL_ID = re.compile(r"^-100[0-9]+$")
+_POST_ID = re.compile(r"^[0-9]+$")
 _CHANNEL_ID_OFFSET = 1_000_000_000_000
+TELEGRAM_HOSTS = frozenset({"t.me", "www.t.me", "telegram.me", "www.telegram.me"})
+RESERVED_TELEGRAM_SEGMENTS = frozenset(
+    {
+        "addemoji",
+        "addlist",
+        "addstickers",
+        "addtheme",
+        "bg",
+        "boost",
+        "c",
+        "contact",
+        "giftcode",
+        "invoice",
+        "iv",
+        "joinchat",
+        "login",
+        "nft",
+        "proxy",
+        "s",
+        "setlanguage",
+        "share",
+        "socks",
+    }
+)
 _ACCESS_ERROR_NAMES = {
     "ChannelInvalidError",
     "ChannelPrivateError",
@@ -36,8 +61,8 @@ _ACCESS_ERROR_NAMES = {
 }
 
 
-def normalize_channel_source(source: str) -> str | int:
-    """Accept a Telegram username, channel URL, or marked channel ID."""
+def normalize_channel_source(source: str, *, allow_bare_username: bool = True) -> str | int:
+    """Accept a Telegram username, channel/post URL, or marked channel ID."""
     if not isinstance(source, str) or not source.strip():
         raise TelegramChannelAccessError(
             "Provide a Telegram username, channel URL, or signed channel ID."
@@ -52,46 +77,89 @@ def normalize_channel_source(source: str) -> str | int:
             "Use a full Telethon marked channel ID, for example -1001234567890."
         )
 
-    if value.startswith("+") or value.lower().startswith("joinchat/"):
+    if (
+        value.startswith("+")
+        or value.lower() == "joinchat"
+        or value.lower().startswith("joinchat/")
+    ):
         raise TelegramChannelAccessError(
             "Invite links are not accepted; use a channel this account already belongs to."
         )
 
-    if "/" in value or value.lower().startswith(("http://", "https://")):
+    if "/" in value or "://" in value:
+        if "\\" in value:
+            raise TelegramChannelAccessError(
+                "Use a Telegram username, a t.me channel URL, or a signed channel ID."
+            )
         candidate = value if "://" in value else f"https://{value}"
         parsed = urlsplit(candidate)
-        if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
-            "t.me",
-            "www.t.me",
-            "telegram.me",
-            "www.telegram.me",
-        }:
+        try:
+            port = parsed.port
+        except ValueError:
+            raise TelegramChannelAccessError(
+                "Use a Telegram username, a t.me channel URL, or a signed channel ID."
+            ) from None
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        allowed_port = port is None or (scheme == "https" and port == 443) or (
+            scheme == "http" and port == 80
+        )
+        if (
+            scheme not in {"http", "https"}
+            or host not in TELEGRAM_HOSTS
+            or parsed.username is not None
+            or parsed.password is not None
+            or "@" in parsed.netloc
+            or not allowed_port
+        ):
             raise TelegramChannelAccessError(
                 "Use a Telegram username, a t.me channel URL, or a signed channel ID."
             )
         parts = [part for part in parsed.path.split("/") if part]
-        if parts and parts[0].lower() == "joinchat":
+        if not parts:
+            raise TelegramChannelAccessError(
+                "Use a Telegram username, a t.me channel URL, or a signed channel ID."
+            )
+        if parts[0].lower() == "joinchat" or parts[0].startswith("+"):
             raise TelegramChannelAccessError(
                 "Invite links are not accepted; use a channel this account already belongs to."
             )
-        if parts and parts[0].startswith("+"):
-            raise TelegramChannelAccessError(
-                "Invite links are not accepted; use a channel this account already belongs to."
-            )
-        if len(parts) == 2 and parts[0].lower() == "s":
+        if parts[0].lower() == "s" and len(parts) in {2, 3}:
             parts = parts[1:]
-        elif len(parts) == 2 and parts[0].lower() == "c" and parts[1].isdigit():
-            channel_id = int(parts[1])
-            if channel_id > 0:
-                return -(_CHANNEL_ID_OFFSET + channel_id)
+        elif parts[0].lower() == "c":
+            if len(parts) in {2, 3} and _POST_ID.fullmatch(parts[1]):
+                if len(parts) == 3 and not _POST_ID.fullmatch(parts[2]):
+                    raise TelegramChannelAccessError(
+                        "Use a Telegram username, a t.me channel URL, or a signed channel ID."
+                    )
+                channel_id = int(parts[1])
+                if channel_id > 0:
+                    return -(_CHANNEL_ID_OFFSET + channel_id)
             raise TelegramChannelAccessError("The private channel URL has an invalid channel ID.")
+
+        if len(parts) == 2 and _POST_ID.fullmatch(parts[1]):
+            parts = parts[:1]
         if len(parts) != 1:
             raise TelegramChannelAccessError(
-                "Use a channel URL without a post path or an invite link."
+                "Use a channel URL without an invite link or invalid path."
             )
         value = parts[0]
+        if value.lower() in RESERVED_TELEGRAM_SEGMENTS:
+            raise TelegramChannelAccessError(
+                "Use a Telegram username, a t.me channel URL, or a signed channel ID."
+            )
+    else:
+        if not value.startswith("@") and not allow_bare_username:
+            raise TelegramChannelAccessError(
+                "Use a Telegram username starting with @, a t.me channel URL, "
+                "or a signed channel ID."
+            )
+        value = value.removeprefix("@").strip()
+        if value.lower() in RESERVED_TELEGRAM_SEGMENTS:
+            raise TelegramChannelAccessError(
+                "Use a Telegram username, a t.me channel URL, or a signed channel ID."
+            )
 
-    value = value.removeprefix("@").strip()
     if not _USERNAME.fullmatch(value):
         raise TelegramChannelAccessError(
             "Use a Telegram username, a t.me channel URL, or a signed channel ID."
