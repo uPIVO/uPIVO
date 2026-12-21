@@ -27,6 +27,10 @@ import {
   SOURCE_ERROR_MESSAGES,
 } from '@/utils/sourceUrl';
 
+export interface AddSourceSuccessMeta {
+  action: 'add' | 'replace' | 'reenable';
+}
+
 export interface AddSourceSheetProps {
   open: boolean;
   onClose: () => void;
@@ -35,7 +39,7 @@ export interface AddSourceSheetProps {
   sourceIdToReplace?: number;
   initialUrl?: string;
   initialName?: string;
-  onSuccess?: (source: SourceLinkResponse) => void;
+  onSuccess?: (source: SourceLinkResponse, meta?: AddSourceSuccessMeta) => void;
 }
 
 type SheetStep = 'input' | 'checking' | 'preview';
@@ -155,7 +159,7 @@ export function AddSourceSheet({
         enabled: true,
       });
       if (updated) {
-        onSuccess?.(updated);
+        onSuccess?.(updated, { action: 'reenable' });
       }
       onClose();
       return;
@@ -170,7 +174,7 @@ export function AddSourceSheet({
         }),
       );
       if (updateSourceThunk.fulfilled.match(result)) {
-        onSuccess?.(result.payload);
+        onSuccess?.(result.payload, { action: 'reenable' });
         onClose();
       } else if (!result.meta.aborted) {
         setFormError(result.payload?.message ?? 'Не удалось включить источник');
@@ -216,11 +220,11 @@ export function AddSourceSheet({
           name: trimmedName,
         });
         if (updated) {
-          onSuccess?.(updated);
+          onSuccess?.(updated, { action: 'replace' });
         }
       } else {
         const created = addGuestSourceLink(platform, canonicalUrl, trimmedName);
-        onSuccess?.(created);
+        onSuccess?.(created, { action: 'add' });
       }
       onClose();
       return;
@@ -236,7 +240,7 @@ export function AddSourceSheet({
           }),
         );
         if (updateSourceThunk.fulfilled.match(result)) {
-          onSuccess?.(result.payload);
+          onSuccess?.(result.payload, { action: 'replace' });
           onClose();
         } else if (!result.meta.aborted) {
           const payload = result.payload;
@@ -269,7 +273,7 @@ export function AddSourceSheet({
         }),
       );
       if (addSourceThunk.fulfilled.match(result)) {
-        onSuccess?.(result.payload);
+        onSuccess?.(result.payload, { action: 'add' });
         onClose();
       } else if (!result.meta.aborted) {
         const payload = result.payload;

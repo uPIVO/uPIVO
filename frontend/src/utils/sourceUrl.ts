@@ -48,7 +48,7 @@ const TG_USERNAME_RE = /^[A-Za-z][A-Za-z0-9_]{4,31}$/;
 const HABR_SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const REDDIT_NAME_RE = /^[A-Za-z0-9_]{1,21}$/;
 const YT_CHANNEL_ID_RE = /^UC[\w-]{22}$/;
-const YT_HANDLE_RE = /^[A-Za-z0-9_.-]{3,30}$/;
+const HABR_FEED_TAILS = new Set(['articles', 'top', 'all', 'best']);
 
 const TELEGRAM_HOSTS = new Set([
   't.me',
@@ -162,11 +162,18 @@ function normalizeInputUrl(raw: string): URL | null {
   }
 
   let hasExplicitHttp = false;
-  if (EXPLICIT_SCHEME_RE.test(trimmed)) {
-    if (!HTTP_SCHEME_RE.test(trimmed)) {
-      return null;
+  const schemeMatch = EXPLICIT_SCHEME_RE.exec(trimmed);
+  if (schemeMatch) {
+    if (HTTP_SCHEME_RE.test(trimmed)) {
+      hasExplicitHttp = true;
+    } else {
+      // Allow host:port/... without scheme (e.g. habr.com:443/ru/articles/),
+      // while still rejecting schemes like javascript:, file:, ftp:, data:.
+      const rest = trimmed.slice(schemeMatch[0].length);
+      if (!/^\d+(?:[/?#]|$)/.test(rest)) {
+        return null;
+      }
     }
-    hasExplicitHttp = true;
   }
 
   const withProtocol = hasExplicitHttp ? trimmed : `https://${trimmed}`;
@@ -293,34 +300,41 @@ function parseHabrSegments(rawSegments: string[]): ParseLocalSourceResult {
 
   const lower = segs.map((s) => s.toLowerCase());
   const seg0 = lower[0];
-  const seg1 = lower[1];
-  const seg2 = lower[2];
+  const hasRss = seg0 === 'rss';
+  const rest = hasRss ? segs.slice(1) : segs;
+  const restLower = hasRss ? lower.slice(1) : lower;
+  const r0 = restLower[0];
+  const r1 = restLower[1];
+  const r2 = restLower[2];
+  const r3 = restLower[3];
 
   if (
-    seg0 === 'news' ||
-    (seg0 === 'rss' && seg1 === 'news') ||
-    ((seg0 === 'companies' ||
-      seg0 === 'company' ||
-      seg0 === 'hubs' ||
-      seg0 === 'hub' ||
-      seg0 === 'flows' ||
-      seg0 === 'flow') &&
-      seg2 === 'news')
+    r0 === 'news' ||
+    (r0 === 'articles' && r1 === 'news') ||
+    ((r0 === 'companies' ||
+      r0 === 'company' ||
+      r0 === 'hubs' ||
+      r0 === 'hub' ||
+      r0 === 'flows') &&
+      r2 === 'news') ||
+    (r0 === 'users' &&
+      ((restLower.length === 3 && r2 === 'news') ||
+        (restLower.length === 4 && (r2 === 'news' || r3 === 'news'))))
   ) {
     return { ok: false, error: SOURCE_ERROR_MESSAGES.HABR_NEWS };
   }
 
   if (
-    (seg0 === 'articles' || seg0 === 'post') &&
-    segs[1] &&
-    DIGITS_RE.test(segs[1])
+    !hasRss &&
+    r0 === 'post' &&
+    rest[1] &&
+    DIGITS_RE.test(rest[1])
   ) {
     return { ok: false, error: SOURCE_ERROR_MESSAGES.HABR_ARTICLE };
   }
-
-  const hasRss = seg0 === 'rss';
-  const rest = hasRss ? segs.slice(1) : segs;
-  const restLower = hasRss ? lower.slice(1) : lower;
+  if (r0 === 'articles' && rest[1] && DIGITS_RE.test(rest[1])) {
+    return { ok: false, error: SOURCE_ERROR_MESSAGES.HABR_ARTICLE };
+  }
 
   // 1. General articles feed
   if (restLower.length === 0) {
@@ -342,8 +356,12 @@ function parseHabrSegments(rawSegments: string[]): ParseLocalSourceResult {
     (kind === 'articles' &&
       (restLower.length === 1 ||
         restLower[1] === 'top' ||
-        (hasRss && restLower[1] === 'all'))) ||
-    (kind === 'all' && (restLower.length === 1 || (!hasRss && restLower[1] === 'top'))) ||
+        restLower[1] === 'all')) ||
+    (kind === 'all' &&
+      (restLower.length === 1 ||
+        restLower[1] === 'top' ||
+        restLower[1] === 'all' ||
+        restLower[1] === 'best')) ||
     (!hasRss && kind === 'feed' && restLower.length === 1) ||
     (hasRss && kind === 'best' && restLower.length === 1)
   ) {
@@ -434,8 +452,8 @@ function parseHabrSegments(rawSegments: string[]): ParseLocalSourceResult {
         (tail.length === 1 || (tail.length === 2 && DIGITS_RE.test(tail[1])))) ||
       (tail[0] === 'articles' &&
         (tail.length === 1 ||
-          (tail.length === 2 && DIGITS_RE.test(tail[1])) ||
-          tail[1] === 'top'));
+          (tail.length >= 2 &&
+            (DIGITS_RE.test(tail[1]) || HABR_FEED_TAILS.has(tail[1])))));
     if (!validTail) {
       return { ok: false, error: SOURCE_ERROR_MESSAGES.HABR_UNSUPPORTED_PATH };
     }
@@ -581,8 +599,14 @@ function parseYouTubeUrl(
   }
 
   if (trimmedSegments.length === 1 && trimmedSegments[0].startsWith('@')) {
-    const handle = trimmedSegments[0].slice(1);
-    if (!YT_HANDLE_RE.test(handle)) {
+    const rawHandle = trimmedSegments[0].slice(1);
+    let handle: string;
+    try {
+      handle = decodeURIComponent(rawHandle);
+    } catch {
+      return { ok: false, error: SOURCE_ERROR_MESSAGES.YOUTUBE_INVALID };
+    }
+    if (!handle || /[\s/]/.test(handle)) {
       return { ok: false, error: SOURCE_ERROR_MESSAGES.YOUTUBE_INVALID };
     }
     return {

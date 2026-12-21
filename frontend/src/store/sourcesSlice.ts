@@ -226,9 +226,31 @@ const sourcesSlice = createSlice({
       })
       .addCase(updateSourceThunk.fulfilled, (state, action) => {
         state.error = null;
-        state.items = state.items.map((item) =>
-          item.source_id === action.payload.source_id ? action.payload : item,
-        );
+        const prevSourceId = action.meta.arg.sourceId;
+        const nextSource = action.payload;
+        let replaced = false;
+        const nextItems: SourceLinkResponse[] = [];
+        for (const item of state.items) {
+          const isMatch =
+            item.source_id === prevSourceId ||
+            item.source_id === nextSource.source_id ||
+            item.id === nextSource.id;
+          if (isMatch) {
+            if (!replaced) {
+              nextItems.push(nextSource);
+              replaced = true;
+            }
+          } else {
+            nextItems.push(item);
+          }
+        }
+        if (!replaced) {
+          nextItems.unshift(nextSource);
+        }
+        state.items = nextItems;
+        if (prevSourceId !== nextSource.source_id) {
+          delete state.checkCooldownUntil[prevSourceId];
+        }
       })
       .addCase(updateSourceThunk.rejected, (state, action) => {
         if (!action.meta.aborted) {

@@ -137,7 +137,6 @@ def test_youtube_preview_then_attach_uses_24h_redis_cache_and_zero_quota_on_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.core.redis import set_redis_client_override
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -192,7 +191,6 @@ def test_habr_rss_verification_caches_24h_and_strips_habr_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.core.redis import set_redis_client_override
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -238,7 +236,6 @@ def test_habr_rss_verification_caches_24h_and_strips_habr_prefix(
 
 def test_auth_user_uncached_rate_limit_15_per_min(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.redis import set_redis_client_override
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -272,7 +269,6 @@ def test_auth_user_uncached_rate_limit_15_per_min(monkeypatch: pytest.MonkeyPatc
 
 def test_guest_ip_uncached_rate_limit_8_per_min(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.redis import set_redis_client_override
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -323,7 +319,6 @@ def test_redis_down_falls_back_to_bounded_in_memory_limiter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.core.redis import set_redis_client_override
-
     from app.services import source_verification as sv
 
     broken_redis = _FakeRedis(fail_get=True, fail_set=True, fail_eval=True)
@@ -372,7 +367,6 @@ def test_redis_write_error_does_not_fail_successful_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.core.redis import set_redis_client_override
-
     from app.services import source_verification as sv
 
     set_redis_client_override(_FakeRedis(fail_set=True))
@@ -403,7 +397,6 @@ def test_verification_sanitizes_internal_errors_and_does_not_cache(
 ) -> None:
     from app.core.redis import set_redis_client_override
     from app.core.safe_http import SafeFetchResult, SSRFBlockedError, UpstreamFetchError
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -453,7 +446,6 @@ def test_habr_invalid_or_missing_rss_raises_422_and_is_not_cached(
 ) -> None:
     from app.core.redis import set_redis_client_override
     from app.core.safe_http import SafeFetchResult
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -481,7 +473,6 @@ def test_youtube_missing_channel_id_raises_422_and_is_not_cached(
 ) -> None:
     from app.core.redis import set_redis_client_override
     from app.core.safe_http import SafeFetchResult
-
     from app.services import source_verification as sv
 
     fake_redis = _FakeRedis()
@@ -502,3 +493,19 @@ def test_youtube_missing_channel_id_raises_422_and_is_not_cached(
 
     assert "YouTube-канал не найден" in str(exc_info.value)
     assert fake_redis.store == {}
+
+
+def test_youtube_early_stop_handles_split_markers_and_identity_headers() -> None:
+    from app.services import source_verification as sv
+
+    assert sv.YOUTUBE_HEADERS["Accept-Encoding"] == "identity"
+    assert sv.HABR_HEADERS["Accept-Encoding"] == "identity"
+
+    predicate = sv._YouTubeEarlyStop()
+    buf = bytearray(b"<html><head>" + b" " * 2000 + b'<meta property="og:title" ')
+    assert predicate(buf) is False
+    buf.extend(b'content="My Channel - YouTube">' + b" " * 2100)
+    assert predicate(buf) is False
+    buf.extend(f'<link rel="canonical" href="https://www.youtube.com/channel/{CHANNEL_ID}">'.encode())
+    buf.extend(b" " * 2100)
+    assert predicate(buf) is True

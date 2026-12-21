@@ -32,11 +32,25 @@ def _is_trusted(addr: IPAddress, trusted_proxy_cidrs: Sequence[IPNetwork]) -> bo
     return False
 
 
+def _get_header_values(headers: Any, name: str) -> list[str]:
+    if headers is None:
+        return []
+    getlist = getattr(headers, "getlist", None)
+    if callable(getlist):
+        raw_values = getlist(name)
+        return [value for value in raw_values if isinstance(value, str) and value.strip()]
+    single = headers.get(name)
+    if isinstance(single, str) and single.strip():
+        return [single]
+    return []
+
+
 def extract_client_ip(request: Any, trusted_proxy_cidrs: Sequence[IPNetwork]) -> str:
     """Возвращает IP клиента, доверяя заголовкам прокси только от доверенных CIDR.
 
     При непустом `trusted_proxy_cidrs` и совпадении peer IP с одним из CIDR
-    разбирает `X-Forwarded-For` справа налево и возвращает первый недоверенный хоп.
+    разбирает все заголовки `X-Forwarded-For` справа налево и возвращает первый
+    недоверенный хоп.
     """
     client = getattr(request, "client", None)
     peer_raw = getattr(client, "host", None)
@@ -52,9 +66,14 @@ def extract_client_ip(request: Any, trusted_proxy_cidrs: Sequence[IPNetwork]) ->
         return peer_str
 
     headers = getattr(request, "headers", None)
-    xff = headers.get("x-forwarded-for") if headers is not None else None
-    if isinstance(xff, str) and xff.strip():
-        parts = [part.strip() for part in xff.split(",") if part.strip()]
+    xff_values = _get_header_values(headers, "x-forwarded-for")
+    if xff_values:
+        parts = [
+            part.strip()
+            for header_value in xff_values
+            for part in header_value.split(",")
+            if part.strip()
+        ]
         last_valid: IPAddress | None = None
         for candidate in reversed(parts):
             addr = _parse_ip(candidate)

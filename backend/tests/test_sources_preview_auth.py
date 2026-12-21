@@ -309,6 +309,37 @@ def test_extract_client_ip_supports_trusted_ipv6_proxy() -> None:
     assert extract_client_ip(req, trusted) == "203.0.113.99"
 
 
+def test_extract_client_ip_uses_all_multiple_xff_headers_from_starlette() -> None:
+    from starlette.datastructures import Headers
+
+    from app.core.client_ip import extract_client_ip
+
+    trusted = (ip_network("10.0.0.0/8"), ip_network("172.16.0.0/12"))
+    # Атакующий передаёт первый XFF, доверенный прокси дописывает второй заголовок.
+    req = SimpleNamespace(
+        client=SimpleNamespace(host="10.0.0.1"),
+        headers=Headers(
+            raw=[
+                (b"x-forwarded-for", b"1.2.3.4"),
+                (b"x-forwarded-for", b"198.51.100.77, 172.16.0.2"),
+            ]
+        ),
+    )
+    assert extract_client_ip(req, trusted) == "198.51.100.77"
+
+
+def test_settings_rejects_invalid_trusted_proxy_cidrs_immediately() -> None:
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError, match="TRUSTED_PROXY_CIDRS"):
+        Settings(trusted_proxy_cidrs="10.0.0.0/8, not-a-cidr")
+
+    valid = Settings(trusted_proxy_cidrs="10.0.0.0/8, fd00::/8")
+    assert len(valid.resolved_trusted_proxy_cidrs) == 2
+
+
 def test_preview_guest_xff_spoofing_cannot_bypass_coarse_30_per_min_limit(
     preview_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

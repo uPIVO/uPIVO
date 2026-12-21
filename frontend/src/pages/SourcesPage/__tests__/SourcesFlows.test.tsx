@@ -544,4 +544,167 @@ describe('Sources and BrokenSource flows', () => {
       'https://www.youtube.com/channel/UC1234567890123456789012',
     );
   });
+
+  it('updates relinked source_id in store, shows Ссылка обновлена toast, and navigates to /sources', async () => {
+    const user = userEvent.setup();
+    const relinkedSource: SourceLinkResponse = {
+      ...BROKEN_SOURCE,
+      source_id: 202,
+      type: 'telegram',
+      name: 'Habr Broken',
+      canonical_url: 'https://t.me/new_channel',
+      external_id: null,
+      status: 'syncing',
+      error_reason: null,
+    };
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.method === 'POST' && config.url === '/api/sources/preview') {
+        return Promise.resolve(
+          axiosResponse({
+            platform: 'telegram',
+            canonical_url: 'https://t.me/new_channel',
+            external_id: 'new_channel',
+            name: '@new_channel',
+            existing_source_id: null,
+          }),
+        );
+      }
+      if (config.method === 'PATCH' && config.url === '/api/users/3/sources/101') {
+        return Promise.resolve(axiosResponse(relinkedSource));
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAuthedStore();
+    store.dispatch(setSources([BROKEN_SOURCE]));
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources/101/broken']}>
+          <Routes>
+            <Route path="/sources" element={<div>SOURCES_LIST_PAGE</div>} />
+            <Route
+              path="/sources/:sourceId/broken"
+              element={<BrokenSourcePage />}
+            />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Заменить ссылку' }));
+    const dialog = screen.getByRole('dialog');
+    const urlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://t.me/new_channel');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    expect(await within(dialog).findByText('https://t.me/new_channel')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Сохранить ссылку' }));
+
+    expect(await screen.findByText('SOURCES_LIST_PAGE')).toBeInTheDocument();
+    expect(screen.getByText('Ссылка обновлена')).toBeInTheDocument();
+    const items = store.getState().sources.items;
+    expect(items).toHaveLength(1);
+    expect(items[0].source_id).toBe(202);
+    expect(items[0].canonical_url).toBe('https://t.me/new_channel');
+  });
+
+  it('shows Источник включён toast when BrokenSourcePage replace re-enables a 409 disabled duplicate', async () => {
+    const user = userEvent.setup();
+    const disabledDuplicate: SourceLinkResponse = {
+      ...ACTIVE_SOURCE,
+      id: 33,
+      source_id: 303,
+      enabled: false,
+      status: 'disabled',
+      name: 'Disabled Target',
+      canonical_url: 'https://t.me/disabled_target',
+    };
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.method === 'POST' && config.url === '/api/sources/preview') {
+        return Promise.resolve(
+          axiosResponse({
+            platform: 'telegram',
+            canonical_url: 'https://t.me/disabled_target',
+            external_id: 'disabled_target',
+            name: '@disabled_target',
+            existing_source_id: 303,
+          }),
+        );
+      }
+      if (config.method === 'PATCH' && config.url === '/api/users/3/sources/101') {
+        const reqConfig = { headers: new AxiosHeaders() };
+        return Promise.reject(
+          new AxiosError(
+            'Conflict',
+            AxiosError.ERR_BAD_REQUEST,
+            reqConfig,
+            undefined,
+            {
+              data: {
+                detail:
+                  'Этот источник уже добавлен, но отключён. Включите его повторно.',
+                code: SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED,
+                existing_source_id: 303,
+                existing_enabled: false,
+              },
+              status: 409,
+              statusText: 'Conflict',
+              headers: {},
+              config: reqConfig,
+            },
+          ),
+        );
+      }
+      if (config.method === 'PATCH' && config.url === '/api/users/3/sources/303') {
+        return Promise.resolve(
+          axiosResponse({
+            ...disabledDuplicate,
+            enabled: true,
+            status: 'active',
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAuthedStore();
+    store.dispatch(setSources([BROKEN_SOURCE, disabledDuplicate]));
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources/101/broken']}>
+          <Routes>
+            <Route path="/sources" element={<div>SOURCES_LIST_PAGE</div>} />
+            <Route
+              path="/sources/:sourceId/broken"
+              element={<BrokenSourcePage />}
+            />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Заменить ссылку' }));
+    const dialog = screen.getByRole('dialog');
+    const urlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://t.me/disabled_target');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    await within(dialog).findByText('https://t.me/disabled_target');
+    await user.click(within(dialog).getByRole('button', { name: 'Сохранить ссылку' }));
+
+    await user.click(await within(dialog).findByRole('button', { name: 'Включить снова' }));
+
+    expect(await screen.findByText('Источник включён')).toBeInTheDocument();
+    expect(screen.queryByText('SOURCES_LIST_PAGE')).toBeNull();
+    const items = store.getState().sources.items;
+    expect(items).toHaveLength(2);
+    expect(items.find((i) => i.source_id === 303)?.enabled).toBe(true);
+  });
 });

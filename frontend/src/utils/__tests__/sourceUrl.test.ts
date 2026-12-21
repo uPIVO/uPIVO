@@ -62,6 +62,16 @@ describe('parseLocalSourceUrl', () => {
           needsServerResolution: false,
         },
       });
+      expect(parseLocalSourceUrl('habr.com:443/ru/articles/')).toEqual({
+        ok: true,
+        value: {
+          platform: 'habr',
+          canonicalUrl: 'https://habr.com/ru/rss/articles/',
+          externalId: 'habr:articles',
+          name: 'Habr',
+          needsServerResolution: false,
+        },
+      });
     });
 
     it('rejects unknown domains', () => {
@@ -150,6 +160,10 @@ describe('parseLocalSourceUrl', () => {
       ['https://m.habr.com/ru/feed/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
       ['https://habr.com/ru/rss/best/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
       ['https://habr.com/ru/rss/all/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
+      ['https://habr.com/ru/articles/all/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
+      ['https://habr.com/ru/all/all/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
+      ['https://habr.com/ru/all/best/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
+      ['https://habr.com/ru/rss/all/top/', 'https://habr.com/ru/rss/articles/', 'habr:articles', 'Habr'],
       // Hub
       ['https://habr.com/en/hubs/Python/top/daily/?fl=en', 'https://habr.com/ru/rss/hubs/python/articles/', 'habr:hub:python', 'Habr · Хаб python'],
       ['https://habr.com/ru/hub/typescript/', 'https://habr.com/ru/rss/hubs/typescript/articles/', 'habr:hub:typescript', 'Habr · Хаб typescript'],
@@ -163,6 +177,8 @@ describe('parseLocalSourceUrl', () => {
       ['https://habr.com/en/companies/yandex/profile/', 'https://habr.com/ru/rss/companies/yandex/articles/', 'habr:company:yandex', 'Habr · yandex'],
       ['https://habr.com/ru/company/yandex/blog/123456/', 'https://habr.com/ru/rss/companies/yandex/articles/', 'habr:company:yandex', 'Habr · yandex'],
       ['https://habr.com/ru/companies/yandex/articles/789012/', 'https://habr.com/ru/rss/companies/yandex/articles/', 'habr:company:yandex', 'Habr · yandex'],
+      ['https://habr.com/ru/companies/yandex/articles/all/', 'https://habr.com/ru/rss/companies/yandex/articles/', 'habr:company:yandex', 'Habr · yandex'],
+      ['https://habr.com/ru/companies/yandex/articles/best/', 'https://habr.com/ru/rss/companies/yandex/articles/', 'habr:company:yandex', 'Habr · yandex'],
       // Flow
       ['https://habr.com/en/flows/develop/articles/', 'https://habr.com/ru/rss/flows/develop/articles/', 'habr:flow:develop', 'Habr · Поток develop'],
       ['https://habr.com/ru/rss/flows/admin/', 'https://habr.com/ru/rss/flows/admin/articles/', 'habr:flow:admin', 'Habr · Поток admin'],
@@ -195,9 +211,14 @@ describe('parseLocalSourceUrl', () => {
       for (const input of [
         'https://habr.com/ru/news/',
         'https://habr.com/ru/rss/news/',
+        'https://habr.com/ru/rss/articles/news/',
         'https://habr.com/ru/companies/yandex/news/',
+        'https://habr.com/ru/rss/companies/yandex/news/',
         'https://habr.com/ru/hubs/python/news/',
+        'https://habr.com/ru/rss/hubs/python/news/',
+        'https://habr.com/ru/users/alice/news/',
         'https://habr.com/ru/flows/develop/news/',
+        'https://habr.com/ru/rss/flows/develop/news/',
       ]) {
         expect(parseLocalSourceUrl(input), input).toEqual({
           ok: false,
@@ -228,6 +249,8 @@ describe('parseLocalSourceUrl', () => {
   describe('Reddit', () => {
     it.each([
       ['r/Python', 'https://www.reddit.com/r/python/', 'python', 'r/python'],
+      ['r/python/top', 'https://www.reddit.com/r/python/', 'python', 'r/python'],
+      ['r/python?t=week', 'https://www.reddit.com/r/python/', 'python', 'r/python'],
       ['/r/typescript/', 'https://www.reddit.com/r/typescript/', 'typescript', 'r/typescript'],
       ['https://reddit.com/r/react', 'https://www.reddit.com/r/react/', 'react', 'r/react'],
       ['https://www.reddit.com/r/rust/top/?t=week', 'https://www.reddit.com/r/rust/', 'rust', 'r/rust'],
@@ -324,6 +347,16 @@ describe('parseLocalSourceUrl', () => {
           canonicalUrl: 'https://www.youtube.com/user/numberphile',
           externalId: 'user:numberphile',
           name: 'numberphile',
+          needsServerResolution: true,
+        },
+      });
+      expect(parseLocalSourceUrl('https://www.youtube.com/@кинопоиск')).toEqual({
+        ok: true,
+        value: {
+          platform: 'youtube',
+          canonicalUrl: 'https://www.youtube.com/@кинопоиск',
+          externalId: '@кинопоиск',
+          name: '@кинопоиск',
           needsServerResolution: true,
         },
       });

@@ -313,10 +313,11 @@ def safe_fetch_bounded(
     timeout_seconds: float | None = None,
     max_bytes: int | None = None,
     max_redirects: int | None = None,
-    early_stop: Callable[[bytes], bool] | None = None,
+    early_stop: Callable[[bytes | bytearray], bool] | None = None,
     transport: httpx.BaseTransport | None = None,
     proxy_url: str | None = None,
     chunk_size: int | None = None,
+    read_body_only_on_200: bool = False,
 ) -> SafeFetchResult:
     """Выполняет безопасный GET с ручными редиректами, лимитами размера и дедлайном."""
     settings = get_settings()
@@ -348,7 +349,10 @@ def safe_fetch_bounded(
         trust_env=False,
         timeout=effective_timeout,
     )
-    request_headers = dict(headers) if headers else None
+    request_headers = dict(headers) if headers else {}
+    if not any(key.lower() == "accept-encoding" for key in request_headers):
+        # Запрещаем автоматическую распаковку gzip/br для защиты от decompression bomb.
+        request_headers["Accept-Encoding"] = "identity"
 
     try:
         for redirect_count in range(effective_max_redirects + 1):
@@ -375,6 +379,14 @@ def safe_fetch_bounded(
                         current_url = validate_outbound_url(next_url, allowed_hosts)
                         continue
 
+                    if read_body_only_on_200 and response.status_code != 200:
+                        return SafeFetchResult(
+                            status_code=response.status_code,
+                            final_url=current_url,
+                            headers=response.headers,
+                            body=b"",
+                        )
+
                     content_length = _parse_content_length(response.headers.get("content-length"))
                     if content_length is not None and content_length > effective_max_bytes:
                         raise UpstreamFetchError("Ответ источника превышает допустимый размер.")
@@ -392,7 +404,7 @@ def safe_fetch_bounded(
                                 "Ответ источника превышает допустимый размер."
                             )
                         buffer.extend(chunk)
-                        if early_stop is not None and early_stop(bytes(buffer)):
+                        if early_stop is not None and early_stop(buffer):
                             break
 
                     return SafeFetchResult(
@@ -416,13 +428,23 @@ def _forbid_xml_construct(*_args: Any, **_kwargs: Any) -> Any:
     raise InvalidRssPayloadError("Запрещённые конструкции в XML-ответе источника.")
 
 
+_NS_SEPARATOR = "\x01"
+
+
+def _expand_ns_tag(name: str) -> str:
+    if _NS_SEPARATOR in name:
+        uri, local = name.split(_NS_SEPARATOR, 1)
+        return f"{{{uri}}}{local}"
+    return name
+
+
 def parse_safe_xml(payload: bytes) -> ET.Element:
     """Разбирает RSS/XML через Expat с полным запретом DTD/ENTITY и проверкой корня <rss>."""
     if not payload or not payload.strip():
         raise InvalidRssPayloadError("Пустой ответ вместо ленты RSS.")
 
     builder = ET.TreeBuilder()
-    parser = expat.ParserCreate()
+    parser = expat.ParserCreate(namespace_separator=_NS_SEPARATOR)
     parser.StartDoctypeDeclHandler = _forbid_xml_construct
     parser.EntityDeclHandler = _forbid_xml_construct
     parser.UnparsedEntityDeclHandler = _forbid_xml_construct
@@ -431,8 +453,11 @@ def parse_safe_xml(payload: bytes) -> ET.Element:
     parser.ElementDeclHandler = _forbid_xml_construct
     parser.AttlistDeclHandler = _forbid_xml_construct
 
-    parser.StartElementHandler = builder.start
-    parser.EndElementHandler = builder.end
+    parser.StartElementHandler = lambda name, attrs: builder.start(
+        _expand_ns_tag(name),
+        {_expand_ns_tag(k): v for k, v in attrs.items()},
+    )
+    parser.EndElementHandler = lambda name: builder.end(_expand_ns_tag(name))
     parser.CharacterDataHandler = builder.data
 
     try:

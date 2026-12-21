@@ -583,6 +583,45 @@ def test_safe_fetch_supports_early_stop_predicate() -> None:
     assert stream.chunks_yielded < 10
 
 
+def test_safe_fetch_sends_identity_accept_encoding_by_default() -> None:
+    safe_http = _safe_http()
+    seen_encoding: list[str | None] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_encoding.append(request.headers.get("accept-encoding"))
+        return httpx.Response(200, text="ok")
+
+    result = safe_http.safe_fetch_bounded(
+        "https://www.youtube.com/@veritasium",
+        allowed_hosts=YOUTUBE_HOSTS,
+        transport=httpx.MockTransport(_handler),
+    )
+    assert result.status_code == 200
+    assert seen_encoding == ["identity"]
+
+
+def test_safe_fetch_skips_body_on_non_200_when_read_body_only_on_200() -> None:
+    safe_http = _safe_http()
+    stream = _InfiniteChunkStream(chunk_size=64 * 1024, max_chunks=10)
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            headers={"Content-Length": str(10 * 1024 * 1024)},
+            stream=stream,
+        )
+
+    result = safe_http.safe_fetch_bounded(
+        "https://habr.com/ru/rss/articles/",
+        allowed_hosts=HABR_HOSTS,
+        read_body_only_on_200=True,
+        transport=httpx.MockTransport(_handler),
+    )
+    assert result.status_code == 404
+    assert result.body == b""
+    assert stream.chunks_yielded == 0
+
+
 # --- 6. Защита Expat XML (XXE / DTD / billion laughs) и 200 text/html ---
 
 

@@ -49,12 +49,14 @@ _USER_AGENT = (
 YOUTUBE_HEADERS = {
     "User-Agent": _USER_AGENT,
     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "Accept-Encoding": "identity",
     "Cookie": "SOCS=CAI",
 }
 HABR_HEADERS = {
     "User-Agent": _USER_AGENT,
     "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "Accept-Encoding": "identity",
 }
 
 _OG_TITLE_RE = re.compile(
@@ -206,11 +208,31 @@ def _clean_habr_title(raw_title: str | None) -> str:
     return text[:_MAX_NAME_LENGTH]
 
 
-def _youtube_early_stop(chunk_buffer: bytes) -> bool:
-    if len(chunk_buffer) < 256:
-        return False
-    text = chunk_buffer.decode("utf-8", errors="ignore")
-    return extract_channel_id(text) is not None and bool(_extract_youtube_title(text))
+class _YouTubeEarlyStop:
+    """Линейный O(N) сканер чанков YouTube HTML для остановки чтения после ID и title."""
+
+    _OVERLAP = 2048
+    _SCAN_STEP = 2048
+
+    def __init__(self) -> None:
+        self._last_len = 0
+        self._channel_id: str | None = None
+        self._has_title = False
+
+    def __call__(self, chunk_buffer: bytes | bytearray) -> bool:
+        buf_len = len(chunk_buffer)
+        if buf_len < 256:
+            return False
+        if self._last_len > 0 and buf_len - self._last_len < self._SCAN_STEP:
+            return False
+        start = max(0, self._last_len - self._OVERLAP)
+        window = bytes(chunk_buffer[start:buf_len]).decode("utf-8", errors="ignore")
+        self._last_len = buf_len
+        if self._channel_id is None:
+            self._channel_id = extract_channel_id(window)
+        if not self._has_title:
+            self._has_title = bool(_extract_youtube_title(window))
+        return self._channel_id is not None and self._has_title
 
 
 def _resolve_youtube(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIdentity:
@@ -239,7 +261,8 @@ def _resolve_youtube(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIde
             lookup_url,
             allowed_hosts=YOUTUBE_HOSTS,
             headers=YOUTUBE_HEADERS,
-            early_stop=_youtube_early_stop,
+            early_stop=_YouTubeEarlyStop(),
+            read_body_only_on_200=True,
         )
     except SafeHTTPError as exc:
         raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE) from exc
@@ -294,6 +317,7 @@ def _resolve_habr_rss(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceId
             rss_url,
             allowed_hosts=HABR_HOSTS,
             headers=HABR_HEADERS,
+            read_body_only_on_200=True,
         )
     except SafeHTTPError as exc:
         raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE) from exc

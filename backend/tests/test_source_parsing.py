@@ -323,6 +323,8 @@ def test_is_supported_habr_rss_url(url, expected):
     ("raw", "subreddit"),
     [
         ("r/Python", "python"),
+        ("r/python/top", "python"),
+        ("r/python?t=week", "python"),
         ("/r/learnpython/", "learnpython"),
         ("https://reddit.com/r/Python", "python"),
         ("https://www.reddit.com/r/Python/hot/", "python"),

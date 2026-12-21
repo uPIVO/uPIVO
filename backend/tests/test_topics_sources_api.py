@@ -608,3 +608,39 @@ def test_put_feed_item_in_topic(api):
     assert _count(factory, "feed_items") == 1
     assert removed.status_code == 204
     assert after.json()[0]["feed_item_ids"] == []
+
+
+@pytest.mark.parametrize(
+    ("bad_url", "expected_detail"),
+    [
+        ("", "Укажите ссылку на источник."),
+        (
+            "https://t.me/" + "a" * 4097,
+            "Некорректный формат ссылки. Укажите публичную ссылку "
+            "Telegram, Habr, Reddit или YouTube.",
+        ),
+    ],
+)
+def test_source_endpoints_return_russian_422_for_empty_and_overlong_url(
+    api, bad_url: str, expected_detail: str
+):
+    client, factory = api
+    user_id = _add_user(factory, "ru422@example.com")
+    headers = {"Authorization": f"Bearer {_token(user_id)}"}
+    attached = client.post(f"/api/users/{user_id}/sources", json={"type": "reddit", "url": "r/go"})
+    assert attached.status_code == 201
+    source_id = attached.json()["source_id"]
+
+    for resp in (
+        client.raw.post("/api/sources/preview", headers=headers, json={"url": bad_url}),
+        client.post(
+            f"/api/users/{user_id}/sources",
+            json={"type": "telegram", "url": bad_url},
+        ),
+        client.patch(
+            f"/api/users/{user_id}/sources/{source_id}",
+            json={"url": bad_url},
+        ),
+    ):
+        assert resp.status_code == 422
+        assert resp.json() == {"detail": expected_detail}

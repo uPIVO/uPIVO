@@ -29,6 +29,19 @@ def default_local_media_dir() -> Path:
     return base / "upivo" / "media"
 
 
+def _parse_trusted_proxy_cidrs(raw_value: str) -> tuple[IPv4Network | IPv6Network, ...]:
+    cidrs: list[IPv4Network | IPv6Network] = []
+    for raw in raw_value.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        try:
+            cidrs.append(ip_network(item, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"Некорректный CIDR в TRUSTED_PROXY_CIDRS: {item!r}") from exc
+    return tuple(cidrs)
+
+
 def _is_dir_writable(path: Path) -> bool:
     """Проверяет без создания файлов доступность каталога или ближайшего родителя (W_OK | X_OK)."""
     candidate = path
@@ -128,6 +141,12 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value
 
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def _validate_trusted_proxy_cidrs(cls, value: str) -> str:
+        _parse_trusted_proxy_cidrs(value)
+        return value
+
     @property
     def effective_auth_cookie_secure(self) -> bool:
         """Возвращает итоговый флаг Secure для auth cookie с учётом окружения."""
@@ -152,13 +171,7 @@ class Settings(BaseSettings):
     @property
     def resolved_trusted_proxy_cidrs(self) -> tuple[IPv4Network | IPv6Network, ...]:
         """Разбирает список доверенных CIDR прокси из TRUSTED_PROXY_CIDRS."""
-        cidrs: list[IPv4Network | IPv6Network] = []
-        for raw in self.trusted_proxy_cidrs.split(","):
-            item = raw.strip()
-            if not item:
-                continue
-            cidrs.append(ip_network(item, strict=False))
-        return tuple(cidrs)
+        return _parse_trusted_proxy_cidrs(self.trusted_proxy_cidrs)
 
     @property
     def resolved_media_storage_dir(self) -> str:

@@ -134,11 +134,11 @@ class ParsedSource:
 def _prevalidate_raw(raw_url: str) -> str:
     if not isinstance(raw_url, str):
         raise SourceParsingError(MSG_EMPTY)
+    if len(raw_url) > MAX_SOURCE_INPUT_LENGTH:
+        raise SourceParsingError(MSG_INVALID_FORMAT)
     value = raw_url.strip()
     if not value:
         raise SourceParsingError(MSG_EMPTY)
-    if len(value) > MAX_SOURCE_INPUT_LENGTH:
-        raise SourceParsingError(MSG_INVALID_FORMAT)
     if _CONTROL_CHARS_RE.search(value) or "\\" in value:
         raise SourceParsingError(MSG_INVALID_FORMAT)
     return value
@@ -439,16 +439,34 @@ def parse_habr_source(raw_url: str) -> ParsedSource:
     return _parse_habr_parts(parts, from_rss=False)
 
 
+def _extract_reddit_subreddit_from_parts(parts: list[str]) -> str:
+    if len(parts) < 2 or parts[0].lower() != "r":
+        raise SourceParsingError(MSG_REDDIT_INVALID)
+
+    if len(parts) == 2:
+        pass
+    elif len(parts) == 3 and parts[2].lower() in _REDDIT_SORT_TAILS:
+        pass
+    elif len(parts) >= 3 and parts[2].lower() == "wiki":
+        pass
+    elif len(parts) >= 4 and parts[2].lower() == "comments" and parts[3]:
+        pass
+    elif len(parts) == 4 and parts[2].lower() == "s" and parts[3]:
+        pass
+    else:
+        raise SourceParsingError(MSG_REDDIT_INVALID)
+    return parts[1]
+
+
 def parse_reddit_source(raw_url: str) -> ParsedSource:
     """Разбирает ссылку или шорткод Reddit (r/<name>) в канонический сабреддит."""
     value = _prevalidate_raw(raw_url)
 
     stripped_shorthand = value.lstrip("/")
     if "://" not in value and stripped_shorthand.lower().startswith("r/"):
-        parts = [part for part in stripped_shorthand.split("/") if part]
-        if len(parts) != 2:
-            raise SourceParsingError(MSG_REDDIT_INVALID)
-        candidate = parts[1]
+        path_only = urlsplit(stripped_shorthand).path
+        parts = [part for part in path_only.split("/") if part]
+        candidate = _extract_reddit_subreddit_from_parts(parts)
     else:
         parsed = _split_and_validate_http_url(value)
         host = (parsed.hostname or "").lower()
@@ -458,22 +476,7 @@ def parse_reddit_source(raw_url: str) -> ParsedSource:
             raise SourceParsingError(MSG_UNSUPPORTED_DOMAIN)
 
         parts = [part for part in parsed.path.split("/") if part]
-        if len(parts) < 2 or parts[0].lower() != "r":
-            raise SourceParsingError(MSG_REDDIT_INVALID)
-
-        if len(parts) == 2:
-            pass
-        elif len(parts) == 3 and parts[2].lower() in _REDDIT_SORT_TAILS:
-            pass
-        elif len(parts) >= 3 and parts[2].lower() == "wiki":
-            pass
-        elif len(parts) >= 4 and parts[2].lower() == "comments" and parts[3]:
-            pass
-        elif len(parts) == 4 and parts[2].lower() == "s" and parts[3]:
-            pass
-        else:
-            raise SourceParsingError(MSG_REDDIT_INVALID)
-        candidate = parts[1]
+        candidate = _extract_reddit_subreddit_from_parts(parts)
 
     try:
         subreddit = normalize_subreddit(f"r/{candidate}")

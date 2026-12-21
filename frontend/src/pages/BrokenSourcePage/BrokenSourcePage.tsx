@@ -325,19 +325,20 @@ export function BrokenSourcePage() {
         sourceIdToReplace={source.source_id}
         initialUrl={source.canonical_url}
         initialName={source.name}
-        onSuccess={(updated) => {
+        onSuccess={(updated, meta) => {
           if (isGuest) {
             dispatch(setSources(getGuestSourceLinks()));
           }
+          const isReenable = meta?.action === 'reenable';
           dispatch(
             showToast({
-              message:
-                updated.source_id !== source.source_id
-                  ? 'Источник включён'
-                  : 'Ссылка обновлена',
+              message: isReenable ? 'Источник включён' : 'Ссылка обновлена',
               tone: 'success',
             }),
           );
+          if (!isReenable && updated.source_id !== source.source_id) {
+            navigate('/sources', { replace: true });
+          }
         }}
       />
     </MobileShell>

@@ -93,8 +93,31 @@ def test_fetch_rss_feed_supports_all_five_canonical_urls(monkeypatch, ext_id, rs
     assert result["articleIds"] == ["1001", "2002", "3003"]
     assert set(result["articleRefs"]) == {"1001", "2002", "3003"}
     assert result["articleRefs"]["2002"]["titleHtml"] == "Статья компании"
+    assert result["articleRefs"]["1001"]["author"] == {"alias": "author_name"}
+    assert result["articleRefs"]["2002"]["author"] == {"alias": "author_name"}
+    assert result["articleRefs"]["3003"]["author"] == {"alias": "author_name"}
     assert len(result["articleRefs"]["1001"]["hubs"]) == 3
     assert result["articleRefs"]["1001"]["tags"] == [{"titleHtml": "Habr"}]
+
+
+def test_parse_rss_payload_extracts_dc_creator_with_root_namespace():
+    payload = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<channel><title>Habr Feed</title>"
+        "<item>"
+        "<title>Статья</title>"
+        "<link>https://habr.com/ru/articles/9001/</link>"
+        "<description><![CDATA[<p>Текст</p>]]></description>"
+        "<dc:creator>root_ns_author</dc:creator>"
+        "<pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate>"
+        "</item>"
+        "</channel></rss>"
+    ).encode()
+
+    result = HabrClient._parse_rss_payload(payload)
+    assert result["articleIds"] == ["9001"]
+    assert result["articleRefs"]["9001"]["author"] == {"alias": "root_ns_author"}
 
 
 @pytest.mark.parametrize(
