@@ -157,7 +157,10 @@ def _split_and_validate_http_url(value: str) -> SplitResult:
                 raise SourceParsingError(MSG_INVALID_FORMAT)
         candidate = f"https://{value}"
 
-    parsed = urlsplit(candidate)
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError as exc:
+        raise SourceParsingError(MSG_INVALID_FORMAT) from exc
     scheme = (parsed.scheme or "").lower()
     if scheme not in {"http", "https"}:
         raise SourceParsingError(MSG_INVALID_FORMAT)
