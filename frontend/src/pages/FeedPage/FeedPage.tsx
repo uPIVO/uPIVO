@@ -6,7 +6,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { Filter, WifiOff, X } from 'lucide-react';
+import { Filter, Loader2, WifiOff, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
@@ -44,7 +44,14 @@ import {
   toggleReaction,
 } from '@/store/feedSlice';
 import {
+  clearOnboardingError,
+  dismissInitialRunBanner,
+  fetchInitialRunStatusThunk,
+  retryInitialRunThunk,
+} from '@/store/onboardingSlice';
+import {
   selectActiveFeedFiltersCount,
+  selectAuthSession,
   selectFeedCardItems,
   selectFeedError,
   selectFeedHasMore,
@@ -55,13 +62,20 @@ import {
   selectFeedSourceTypes,
   selectFeedStatus,
   selectFeedTotal,
+  selectInitialRun,
+  selectInitialRunDismissKey,
   selectIsGuestMode,
+  selectIsInitialRunActive,
+  selectIsInitialRunBannerDismissed,
+  selectOnboardingError,
+  selectOnboardingRetrying,
   selectSourcesItems,
 } from '@/store/selectors';
 import { loadSourcesThunk } from '@/store/sourcesSlice';
 import {
   SUPPORTED_PLATFORMS,
   type FeedbackType,
+  type InitialRunStatusResponse,
   type SourceType,
   type SupportedPlatform,
   type TargetType,
@@ -80,12 +94,35 @@ function isSupportedPlatform(value: SourceType): value is SupportedPlatform {
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
+const INITIAL_RUN_POLL_INTERVAL_MS = 3000;
+
+function getInitialRunFallbackMessage(run: InitialRunStatusResponse): string {
+  switch (run.status) {
+    case 'queued':
+      if (run.reason_code === 'waiting_for_lock') {
+        return 'Сейчас выполняется другое обновление — ваша синхронизация начнётся сразу после него.';
+      }
+      return 'Ставим первичную синхронизацию в очередь — скоро в ленте появятся материалы.';
+    case 'running':
+      return 'Собираем свежие публикации и готовим короткие выжимки по вашим источникам.';
+    case 'completed':
+      return 'Первичная синхронизация завершена — лента обновлена по вашим источникам.';
+    case 'completed_with_warnings':
+      return 'Основные материалы уже в ленте, но часть данных обновить не удалось.';
+    case 'failed':
+      return 'Во время первичной синхронизации произошла ошибка. Попробуйте ещё раз.';
+    case 'not_started':
+    case 'skipped':
+      return '';
+  }
+}
 
 export function FeedPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
   const isGuest = useAppSelector(selectIsGuestMode);
+  const authSession = useAppSelector(selectAuthSession);
   const cardItems = useAppSelector(selectFeedCardItems);
   const total = useAppSelector(selectFeedTotal);
   const status = useAppSelector(selectFeedStatus);
@@ -98,6 +135,14 @@ export function FeedPage() {
   const activeFiltersCount = useAppSelector(selectActiveFeedFiltersCount);
   const offlineCached = useAppSelector(selectFeedOfflineCached);
   const authSources = useAppSelector(selectSourcesItems);
+  const initialRun = useAppSelector(selectInitialRun);
+  const isInitialRunActive = useAppSelector(selectIsInitialRunActive);
+  const initialRunDismissKey = useAppSelector(selectInitialRunDismissKey);
+  const isInitialRunBannerDismissed = useAppSelector(
+    selectIsInitialRunBannerDismissed,
+  );
+  const onboardingRetrying = useAppSelector(selectOnboardingRetrying);
+  const onboardingError = useAppSelector(selectOnboardingError);
 
   const [searchInput, setSearchInput] = useState(query);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -105,6 +150,8 @@ export function FeedPage() {
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const activeLoadRef = useRef<{ abort: () => void } | null>(null);
   const sourcesLoadRef = useRef<{ abort: () => void } | null>(null);
+  const initialRunLoadRef = useRef<{ abort: () => void } | null>(null);
+  const prevIsInitialRunActiveRef = useRef(false);
   const debounceTimerRef = useRef<number | null>(null);
   const scrollRestoredRef = useRef(false);
 
@@ -171,8 +218,55 @@ export function FeedPage() {
       activeLoadRef.current = null;
       sourcesLoadRef.current?.abort();
       sourcesLoadRef.current = null;
+      initialRunLoadRef.current?.abort();
+      initialRunLoadRef.current = null;
     };
   }, []);
+
+  // Hydrate initial-run status on authenticated mount (0 requests for guest)
+  useEffect(() => {
+    if (isGuest || !authSession) {
+      return;
+    }
+
+    const req = dispatch(fetchInitialRunStatusThunk());
+    initialRunLoadRef.current = req;
+    return () => {
+      req.abort();
+      if (initialRunLoadRef.current === req) {
+        initialRunLoadRef.current = null;
+      }
+    };
+  }, [isGuest, authSession, dispatch]);
+
+  // Visibility-aware 3s polling strictly while initial run is active
+  useEffect(() => {
+    if (isGuest || !authSession || !isInitialRunActive) {
+      return;
+    }
+
+    const poll = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      initialRunLoadRef.current = dispatch(fetchInitialRunStatusThunk());
+    };
+
+    const intervalId = window.setInterval(poll, INITIAL_RUN_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        poll();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isGuest, authSession, isInitialRunActive, dispatch]);
 
   useEffect(() => {
     if (scrollRestoredRef.current) {
@@ -189,6 +283,38 @@ export function FeedPage() {
     activeLoadRef.current?.abort();
     activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
   }, [dispatch]);
+
+  // Refresh feed preserving active search/filters when initial run finishes
+  useEffect(() => {
+    const wasActive = prevIsInitialRunActiveRef.current;
+    prevIsInitialRunActiveRef.current = isInitialRunActive;
+
+    if (isGuest || !authSession) {
+      return;
+    }
+
+    if (
+      wasActive &&
+      !isInitialRunActive &&
+      initialRun &&
+      (initialRun.status === 'completed' ||
+        initialRun.status === 'completed_with_warnings' ||
+        initialRun.status === 'failed')
+    ) {
+      reloadAuthFeed();
+    }
+  }, [isGuest, authSession, isInitialRunActive, initialRun, reloadAuthFeed]);
+
+  const handleRetryInitialRun = () => {
+    dispatch(clearOnboardingError());
+    void dispatch(retryInitialRunThunk());
+  };
+
+  const handleDismissInitialRunBanner = () => {
+    if (initialRunDismissKey) {
+      dispatch(dismissInitialRunBanner(initialRunDismissKey));
+    }
+  };
 
   const applyQuery = useCallback(
     (nextQuery: string) => {
@@ -414,6 +540,129 @@ export function FeedPage() {
   const hasActiveFilters = activeFiltersCount > 0;
   const isSearchOrFiltered = isSearchActive || hasActiveFilters;
   const visibleTotal = isGuest ? displayedItems.length : total;
+  const hasAuthInitialRun = !isGuest && Boolean(authSession) && initialRun !== null;
+  const showInitialRunActiveBanner = hasAuthInitialRun && isInitialRunActive;
+  const showInitialRunTerminalBanner =
+    hasAuthInitialRun &&
+    !isInitialRunActive &&
+    !isInitialRunBannerDismissed &&
+    (initialRun.status === 'completed' ||
+      initialRun.status === 'completed_with_warnings' ||
+      initialRun.status === 'failed');
+  const showInitialRunSkeleton =
+    showInitialRunActiveBanner &&
+    displayedItems.length === 0 &&
+    !isSearchOrFiltered;
+  const isCompletedEmptyFeed =
+    hasAuthInitialRun &&
+    initialRun.status === 'completed' &&
+    status === 'succeeded' &&
+    displayedItems.length === 0 &&
+    !isSearchOrFiltered;
+
+  const renderInitialRunBanner = () => {
+    if (!initialRun || (!showInitialRunActiveBanner && !showInitialRunTerminalBanner)) {
+      return null;
+    }
+
+    const descriptionText =
+      initialRun.message && initialRun.message.trim().length > 0
+        ? initialRun.message
+        : getInitialRunFallbackMessage(initialRun);
+
+    if (showInitialRunActiveBanner) {
+      return (
+        <InfoBanner
+          tone="primary"
+          icon={<Loader2 className="size-[18px] animate-spin" strokeWidth={1.9} />}
+          title="Первичная синхронизация"
+          description={descriptionText}
+        />
+      );
+    }
+
+    if (initialRun.status === 'completed') {
+      return (
+        <InfoBanner
+          tone="success"
+          title="Первичная синхронизация завершена"
+          description={descriptionText}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 border-border-success bg-surface-elevated px-4 text-status-success hover:bg-surface-success"
+              onClick={handleDismissInitialRunBanner}
+            >
+              Скрыть
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (initialRun.status === 'completed_with_warnings') {
+      return (
+        <InfoBanner
+          tone="warning"
+          title="Часть данных обновить не удалось"
+          description={descriptionText}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 border-border-warning bg-surface-elevated px-4 text-status-warning hover:bg-surface-warning"
+              onClick={handleDismissInitialRunBanner}
+            >
+              Скрыть
+            </Button>
+          }
+        />
+      );
+    }
+
+    return (
+      <InfoBanner
+        tone="danger"
+        title="Не удалось завершить первичную синхронизацию"
+        description={
+          <div className="flex flex-col gap-1">
+            <span>{descriptionText}</span>
+            {onboardingError && (
+              <span className="text-caption">{onboardingError}</span>
+            )}
+          </div>
+        }
+        action={
+          <div className="flex flex-wrap gap-2">
+            {initialRun.can_retry && (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                className="min-h-11 min-w-11 px-4"
+                disabled={onboardingRetrying}
+                onClick={handleRetryInitialRun}
+              >
+                {onboardingRetrying ? 'Запускаем…' : 'Повторить'}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 border-border-danger bg-surface-elevated px-4 text-status-danger hover:bg-surface-danger"
+              onClick={handleDismissInitialRunBanner}
+            >
+              Скрыть
+            </Button>
+          </div>
+        }
+      />
+    );
+  };
 
   return (
     <MobileShell>
@@ -521,9 +770,10 @@ export function FeedPage() {
           />
         )}
 
-        {status === 'loading' && displayedItems.length === 0 && (
-          <FeedSkeleton count={4} />
-        )}
+        {renderInitialRunBanner()}
+
+        {(status === 'loading' || showInitialRunSkeleton) &&
+          displayedItems.length === 0 && <FeedSkeleton count={4} />}
 
         {status === 'failed' && displayedItems.length === 0 && (
           <EmptyState
@@ -610,9 +860,16 @@ export function FeedPage() {
 
         {status === 'succeeded' &&
           displayedItems.length === 0 &&
-          !isSearchOrFiltered && (
+          !isSearchOrFiltered &&
+          !showInitialRunActiveBanner && (
             <EmptyState
               variant="empty"
+              title={isCompletedEmptyFeed ? 'Свежих публикаций пока нет' : undefined}
+              description={
+                isCompletedEmptyFeed
+                  ? 'Мы проверили подключённые источники, но подходящих материалов пока не нашлось. Добавьте ещё источники или загляните позже.'
+                  : undefined
+              }
               actionLabel="Добавить источник"
               onAction={() => navigate('/sources')}
             />
