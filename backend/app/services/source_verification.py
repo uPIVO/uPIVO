@@ -1,0 +1,343 @@
+"""Кэшируемая, лимитируемая и SSRF-защищённая проверка источников YouTube и Habr."""
+
+from __future__ import annotations
+
+import html
+import json
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from redis.exceptions import RedisError
+
+from app.connectors.youtube.urls import (
+    CHANNEL_ID_RE,
+    YOUTUBE_HOSTS,
+    canonical_channel_url,
+    extract_channel_id,
+)
+from app.core.config import get_settings
+from app.core.rate_limit import check_rate_limit
+from app.core.redis import get_redis_client
+from app.core.safe_http import (
+    InvalidRssPayloadError,
+    SafeHTTPError,
+    parse_safe_xml,
+    safe_fetch_bounded,
+)
+from app.models.enums import SourceType
+
+logger = logging.getLogger(__name__)
+
+SANITIZED_503_MESSAGE = (
+    "Не удалось проверить источник прямо сейчас. Попробуйте повторить через минуту."
+)
+HABR_NOT_FOUND_MESSAGE = (
+    "Лента Habr не найдена или недоступна по этой ссылке. "
+    "Проверьте название хаба, автора, компании или потока."
+)
+YOUTUBE_NOT_FOUND_MESSAGE = "YouTube-канал не найден. Проверьте ссылку на канал."
+
+HABR_HOSTS = frozenset({"habr.com", "www.habr.com", "m.habr.com"})
+
+_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+YOUTUBE_HEADERS = {
+    "User-Agent": _USER_AGENT,
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "Cookie": "SOCS=CAI",
+}
+HABR_HEADERS = {
+    "User-Agent": _USER_AGENT,
+    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+}
+
+_OG_TITLE_RE = re.compile(
+    r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+    re.I,
+)
+_OG_TITLE_REV_RE = re.compile(
+    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']',
+    re.I,
+)
+_META_TITLE_RE = re.compile(
+    r'<meta[^>]+name=["\']title["\'][^>]+content=["\']([^"\']+)["\']',
+    re.I,
+)
+_HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_HABR_PREFIX_RE = re.compile(r"^(?:Хабр|Habr)\s*/\s*", re.I)
+_WHITESPACE_RE = re.compile(r"\s+")
+_MAX_NAME_LENGTH = 255
+
+
+@dataclass(frozen=True)
+class AuthUser:
+    """Аутентифицированный пользователь для ключа квоты проверок."""
+
+    user_id: int
+
+
+@dataclass(frozen=True)
+class GuestIP:
+    """Неаутентифицированный клиент для ключа квоты проверок по IP."""
+
+    ip: str
+
+
+RateLimitActor = AuthUser | GuestIP
+
+
+@dataclass(frozen=True)
+class ResolvedSourceIdentity:
+    """Подтверждённая каноническая идентичность источника."""
+
+    platform: SourceType
+    canonical_url: str
+    external_id: str
+    name: str
+
+
+class SourceVerificationError(Exception):
+    """Базовая ошибка верификации источника."""
+
+
+class SourceRateLimitError(SourceVerificationError):
+    """Превышена квота проверок источников (HTTP 429)."""
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        self.retry_after_seconds = max(1, int(retry_after_seconds))
+        super().__init__(
+            f"Слишком много проверок источников. Попробуйте снова через "
+            f"{self.retry_after_seconds} сек."
+        )
+
+
+class SourceVerificationNotFoundError(SourceVerificationError):
+    """Источник не существует или вернул невалидный формат (HTTP 422)."""
+
+
+class SourceVerificationUnavailableError(SourceVerificationError):
+    """Внешняя проверка временно недоступна или заблокирована (HTTP 503)."""
+
+
+def enforce_guest_preview_rate_limit(client_ip: str) -> None:
+    """Применяет грубый лимит всех запросов POST /api/sources/preview от гостя по IP."""
+    settings = get_settings()
+    result = check_rate_limit(
+        f"upivo:rl:src_preview:ip:{client_ip}",
+        limit=settings.source_preview_guest_ip_rate_limit_per_min,
+        window_seconds=60,
+    )
+    if not result.allowed:
+        raise SourceRateLimitError(result.retry_after_seconds)
+
+
+def _enforce_verify_rate_limit(actor: RateLimitActor) -> None:
+    settings = get_settings()
+    if isinstance(actor, AuthUser):
+        key = f"upivo:rl:src_verify:user:{actor.user_id}"
+        limit = settings.source_verify_user_rate_limit_per_min
+    else:
+        key = f"upivo:rl:src_verify:ip:{actor.ip}"
+        limit = settings.source_verify_guest_ip_rate_limit_per_min
+
+    result = check_rate_limit(key, limit=limit, window_seconds=60)
+    if not result.allowed:
+        raise SourceRateLimitError(result.retry_after_seconds)
+
+
+def _read_cache(cache_key: str | None) -> dict[str, Any] | None:
+    if not cache_key:
+        return None
+    try:
+        raw = get_redis_client().get(cache_key)
+    except (RedisError, OSError):
+        logger.warning("Redis недоступен при чтении кэша проверки источников.")
+        return None
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_cache(cache_key: str | None, payload: dict[str, str]) -> None:
+    if not cache_key:
+        return
+    ttl = get_settings().source_verify_cache_ttl_seconds
+    try:
+        get_redis_client().set(cache_key, json.dumps(payload, ensure_ascii=False), ex=ttl)
+    except (RedisError, OSError):
+        logger.warning("Redis недоступен при записи кэша проверки источников.")
+
+
+def _clean_youtube_title(raw_title: str | None) -> str:
+    if not raw_title:
+        return ""
+    text = html.unescape(raw_title)
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    if text.endswith(" - YouTube"):
+        text = text[: -len(" - YouTube")].strip()
+    return text[:_MAX_NAME_LENGTH]
+
+
+def _extract_youtube_title(page_html: str) -> str:
+    for pattern in (_OG_TITLE_RE, _OG_TITLE_REV_RE, _META_TITLE_RE, _HTML_TITLE_RE):
+        match = pattern.search(page_html)
+        if match:
+            cleaned = _clean_youtube_title(match.group(1))
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _clean_habr_title(raw_title: str | None) -> str:
+    if not raw_title:
+        return ""
+    text = _WHITESPACE_RE.sub(" ", html.unescape(raw_title)).strip()
+    text = _HABR_PREFIX_RE.sub("", text).strip()
+    return text[:_MAX_NAME_LENGTH]
+
+
+def _youtube_early_stop(chunk_buffer: bytes) -> bool:
+    if len(chunk_buffer) < 256:
+        return False
+    text = chunk_buffer.decode("utf-8", errors="ignore")
+    return extract_channel_id(text) is not None and bool(_extract_youtube_title(text))
+
+
+def _resolve_youtube(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIdentity:
+    cached = _read_cache(parsed.cache_key)
+    if cached is not None:
+        cached_id = cached.get("channel_id")
+        if isinstance(cached_id, str) and CHANNEL_ID_RE.fullmatch(cached_id):
+            cached_title = cached.get("title")
+            name = (
+                cached_title[:_MAX_NAME_LENGTH]
+                if isinstance(cached_title, str) and cached_title.strip()
+                else parsed.default_name
+            )
+            return ResolvedSourceIdentity(
+                platform=SourceType.YOUTUBE,
+                canonical_url=canonical_channel_url(cached_id),
+                external_id=cached_id,
+                name=name,
+            )
+
+    _enforce_verify_rate_limit(actor)
+
+    lookup_url = parsed.lookup_url or ""
+    try:
+        response = safe_fetch_bounded(
+            lookup_url,
+            allowed_hosts=YOUTUBE_HOSTS,
+            headers=YOUTUBE_HEADERS,
+            early_stop=_youtube_early_stop,
+        )
+    except SafeHTTPError as exc:
+        raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE) from exc
+
+    if response.status_code in (404, 410):
+        raise SourceVerificationNotFoundError(YOUTUBE_NOT_FOUND_MESSAGE)
+    if response.status_code != 200:
+        raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE)
+
+    page_html = response.body.decode("utf-8", errors="replace")
+    channel_id = extract_channel_id(page_html, response.final_url)
+    if not channel_id:
+        raise SourceVerificationNotFoundError(YOUTUBE_NOT_FOUND_MESSAGE)
+
+    title = _extract_youtube_title(page_html)
+    name = title or parsed.default_name
+    _write_cache(parsed.cache_key, {"channel_id": channel_id, "title": title})
+    return ResolvedSourceIdentity(
+        platform=SourceType.YOUTUBE,
+        canonical_url=canonical_channel_url(channel_id),
+        external_id=channel_id,
+        name=name,
+    )
+
+
+def _resolve_habr_rss(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIdentity:
+    external_id = str(parsed.external_id)
+    rss_url = str(parsed.canonical_url)
+
+    cached = _read_cache(parsed.cache_key)
+    if cached is not None:
+        cached_url = cached.get("rss_url")
+        if isinstance(cached_url, str) and cached_url:
+            cached_title = cached.get("title")
+            if external_id == "habr:articles":
+                name = "Habr"
+            elif isinstance(cached_title, str) and cached_title.strip():
+                name = cached_title[:_MAX_NAME_LENGTH]
+            else:
+                name = parsed.default_name
+            return ResolvedSourceIdentity(
+                platform=SourceType.HABR,
+                canonical_url=cached_url,
+                external_id=external_id,
+                name=name,
+            )
+
+    _enforce_verify_rate_limit(actor)
+
+    try:
+        response = safe_fetch_bounded(
+            rss_url,
+            allowed_hosts=HABR_HOSTS,
+            headers=HABR_HEADERS,
+        )
+    except SafeHTTPError as exc:
+        raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE) from exc
+
+    if response.status_code in (404, 410):
+        raise SourceVerificationNotFoundError(HABR_NOT_FOUND_MESSAGE)
+    if response.status_code != 200:
+        raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE)
+
+    content_type = response.headers.get("content-type", "").lower()
+    if "text/html" in content_type or "application/xhtml" in content_type:
+        raise SourceVerificationNotFoundError(HABR_NOT_FOUND_MESSAGE)
+
+    try:
+        root = parse_safe_xml(response.body)
+    except InvalidRssPayloadError as exc:
+        raise SourceVerificationNotFoundError(HABR_NOT_FOUND_MESSAGE) from exc
+
+    channel = root.find("channel")
+    raw_title = channel.findtext("title") if channel is not None else None
+    cleaned_title = _clean_habr_title(raw_title)
+    name = "Habr" if external_id == "habr:articles" else (cleaned_title or parsed.default_name)
+
+    _write_cache(parsed.cache_key, {"rss_url": rss_url, "title": name})
+    return ResolvedSourceIdentity(
+        platform=SourceType.HABR,
+        canonical_url=rss_url,
+        external_id=external_id,
+        name=name,
+    )
+
+
+def verify_and_resolve_source(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIdentity:
+    """Проверяет источник (кэш 24ч -> квота на промахе -> безопасный HTTP) и возвращает итог."""
+    kind = parsed.verification_kind
+    if kind == "none":
+        return ResolvedSourceIdentity(
+            platform=parsed.platform,
+            canonical_url=str(parsed.canonical_url),
+            external_id=str(parsed.external_id),
+            name=str(parsed.default_name),
+        )
+    if kind == "youtube_channel":
+        return _resolve_youtube(parsed, actor=actor)
+    if kind == "habr_rss":
+        return _resolve_habr_rss(parsed, actor=actor)
+    raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE)
