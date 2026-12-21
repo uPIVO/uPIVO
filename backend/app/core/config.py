@@ -82,6 +82,16 @@ class Settings(BaseSettings):
     # Полный автоматический AI разрешён без контроллера расходов (решение
     # 2026-10-29); false — только бесплатные стадии, без AI и постановки Relevance.
     scheduled_paid_ai_enabled: bool = True
+    # Однократный первичный запуск контента после завершения онбординга (006).
+    onboarding_initial_run_source_limit: int = Field(default=5, gt=0)
+    onboarding_initial_run_ai_limit: int = Field(default=15, gt=0)
+    onboarding_initial_run_max_manual_retries: int = Field(default=2, ge=0)
+    onboarding_initial_run_lock_max_retries: int = Field(default=5, ge=0)
+    onboarding_initial_run_lock_backoff_base_seconds: int = Field(default=15, gt=0)
+    onboarding_initial_run_lock_backoff_max_seconds: int = Field(default=120, gt=0)
+    onboarding_initial_run_queued_timeout_seconds: int = Field(default=180, gt=0)
+    onboarding_initial_run_running_timeout_seconds: int = Field(default=600, gt=0)
+    onboarding_initial_run_enrichment_concurrency: int = Field(default=4, gt=0)
     log_level: str = "INFO"
     auth_token_secret: SecretStr = SecretStr("")
     auth_token_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, gt=0)
