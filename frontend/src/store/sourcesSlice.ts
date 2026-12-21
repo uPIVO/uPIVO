@@ -24,6 +24,32 @@ import {
 } from './authSlice';
 import type { RootState } from './index';
 
+export interface SourceActionError {
+  message: string;
+  status?: number;
+  code?: string;
+  existingSourceId?: number;
+  existingEnabled?: boolean;
+  retryAfterSeconds?: number;
+}
+
+function toSourceActionError(
+  err: unknown,
+  fallbackMessage: string,
+): SourceActionError {
+  if (err instanceof ApiError) {
+    return {
+      message: err.detail,
+      status: err.status,
+      code: err.code,
+      existingSourceId: err.existingSourceId,
+      existingEnabled: err.existingEnabled,
+      retryAfterSeconds: err.retryAfterSeconds,
+    };
+  }
+  return { message: fallbackMessage };
+}
+
 export interface SourcesState {
   items: SourceLinkResponse[];
   loading: boolean;
@@ -60,18 +86,18 @@ export const loadSourcesThunk = createAsyncThunk<
 export const addSourceThunk = createAsyncThunk<
   SourceLinkResponse,
   SourceAttachRequest,
-  { state: RootState; rejectValue: string }
+  { state: RootState; rejectValue: SourceActionError }
 >('sources/add', async (payload, { getState, rejectWithValue, signal }) => {
   const userId = getState().auth.session?.userId;
   if (!userId) {
-    return rejectWithValue('Требуется авторизация');
+    return rejectWithValue({ message: 'Требуется авторизация', status: 401 });
   }
   try {
     return await addSource(userId, payload, signal);
   } catch (err: unknown) {
     if (isAbortError(err)) throw err;
     return rejectWithValue(
-      err instanceof ApiError ? err.detail : 'Не удалось добавить источник',
+      toSourceActionError(err, 'Не удалось добавить источник'),
     );
   }
 });
@@ -79,20 +105,20 @@ export const addSourceThunk = createAsyncThunk<
 export const updateSourceThunk = createAsyncThunk<
   SourceLinkResponse,
   { sourceId: number; payload: SourceUpdateRequest },
-  { state: RootState; rejectValue: string }
+  { state: RootState; rejectValue: SourceActionError }
 >(
   'sources/update',
   async ({ sourceId, payload }, { getState, rejectWithValue, signal }) => {
     const userId = getState().auth.session?.userId;
     if (!userId) {
-      return rejectWithValue('Требуется авторизация');
+      return rejectWithValue({ message: 'Требуется авторизация', status: 401 });
     }
     try {
       return await updateSource(userId, sourceId, payload, signal);
     } catch (err: unknown) {
       if (isAbortError(err)) throw err;
       return rejectWithValue(
-        err instanceof ApiError ? err.detail : 'Не удалось обновить источник',
+        toSourceActionError(err, 'Не удалось обновить источник'),
       );
     }
   },
@@ -183,6 +209,7 @@ const sourcesSlice = createSlice({
         }
       })
       .addCase(addSourceThunk.fulfilled, (state, action) => {
+        state.error = null;
         state.items = [
           action.payload,
           ...state.items.filter(
@@ -190,10 +217,21 @@ const sourcesSlice = createSlice({
           ),
         ];
       })
+      .addCase(addSourceThunk.rejected, (state, action) => {
+        if (!action.meta.aborted) {
+          state.error = action.payload?.message ?? 'Не удалось добавить источник';
+        }
+      })
       .addCase(updateSourceThunk.fulfilled, (state, action) => {
+        state.error = null;
         state.items = state.items.map((item) =>
           item.source_id === action.payload.source_id ? action.payload : item,
         );
+      })
+      .addCase(updateSourceThunk.rejected, (state, action) => {
+        if (!action.meta.aborted) {
+          state.error = action.payload?.message ?? 'Не удалось обновить источник';
+        }
       })
       .addCase(deleteSourceThunk.fulfilled, (state, action) => {
         state.items = state.items.filter(

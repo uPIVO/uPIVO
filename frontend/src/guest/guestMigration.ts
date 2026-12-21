@@ -9,11 +9,19 @@ import {
   type GuestSource,
 } from './guestStorage';
 
+export interface FailedSourceMigrationDetail {
+  name: string;
+  url: string;
+  reason: string;
+  status: number;
+}
+
 export interface GuestMigrationResult {
   migratedSources: number;
   migratedInterests: number;
   failedSources: number;
   failedInterests: number;
+  failedSourceDetails: FailedSourceMigrationDetail[];
 }
 
 /**
@@ -30,6 +38,7 @@ export async function migrateGuestDataToAccount(
   let migratedInterests = 0;
   const remainingSources: GuestSource[] = [];
   const remainingInterests: GuestInterest[] = [];
+  const failedSourceDetails: FailedSourceMigrationDetail[] = [];
 
   for (let i = 0; i < guest.sources.length; i++) {
     const source = guest.sources[i];
@@ -69,6 +78,15 @@ export async function migrateGuestDataToAccount(
         continue;
       }
       remainingSources.push(source);
+      failedSourceDetails.push({
+        name: source.name || source.url,
+        url: source.url,
+        reason:
+          err instanceof ApiError
+            ? err.detail
+            : 'Не удалось перенести источник. Попробуйте позже.',
+        status: err instanceof ApiError ? err.status : 0,
+      });
     }
   }
 
@@ -121,6 +139,7 @@ export async function migrateGuestDataToAccount(
     migratedInterests,
     failedSources,
     failedInterests,
+    failedSourceDetails,
   };
 }
 

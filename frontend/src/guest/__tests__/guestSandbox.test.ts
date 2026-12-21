@@ -9,6 +9,11 @@ import {
 } from '../demoData';
 import { discardGuestDraft, migrateGuestDataToAccount } from '../guestMigration';
 import {
+  addGuestSourceLink,
+  findGuestSourceDuplicate,
+  updateGuestSourceLink,
+} from '../guestSandboxHelpers';
+import {
   clearGuestState,
   DEFAULT_FONT_SIZE_PX,
   GUEST_STORAGE_KEY,
@@ -135,6 +140,7 @@ describe('Guest sandbox storage, demo data, and migration', () => {
       migratedInterests: 1,
       failedSources: 0,
       failedInterests: 0,
+      failedSourceDetails: [],
     });
     expect(localStorage.getItem(GUEST_STORAGE_KEY)).toBeNull();
   });
@@ -226,11 +232,201 @@ describe('Guest sandbox storage, demo data, and migration', () => {
       migratedInterests: 0,
       failedSources: 1,
       failedInterests: 1,
+      failedSourceDetails: [
+        {
+          name: 'Fail',
+          url: 'https://habr.com/ru/hubs/fail/',
+          reason: 'Server Error',
+          status: 500,
+        },
+      ],
     });
     const retained = loadGuestState();
     expect(retained.sources.map((s) => s.url)).toEqual([
       'https://habr.com/ru/hubs/fail/',
     ]);
     expect(retained.interests.map((i) => i.text)).toEqual(['Rust']);
+  });
+
+  it('deduplicates guest sources via canonicalSourceKey and surfaces active vs disabled duplicates', () => {
+    const created = addGuestSourceLink('habr', 'https://habr.com/en/hubs/Python/', 'Python');
+    expect(created.enabled).toBe(true);
+
+    const dupActive = addGuestSourceLink(
+      'habr',
+      'https://habr.com/ru/rss/hubs/python/articles/',
+      'Python RSS',
+    );
+    expect(dupActive.source_id).toBe(created.source_id);
+    expect(dupActive.enabled).toBe(true);
+    expect(loadGuestState().sources).toHaveLength(1);
+
+    updateGuestSourceLink(created.source_id, { enabled: false });
+    const dupDisabled = findGuestSourceDuplicate(
+      'habr',
+      'https://habr.com/ru/hubs/python/top/daily/',
+    );
+    expect(dupDisabled?.source_id).toBe(created.source_id);
+    expect(dupDisabled?.enabled).toBe(false);
+  });
+
+  it('updates guest source type alongside url and name on replace', () => {
+    const created = addGuestSourceLink('telegram', 'https://t.me/durov', '@durov');
+    const updated = updateGuestSourceLink(created.source_id, {
+      type: 'reddit',
+      url: 'https://www.reddit.com/r/typescript/',
+      name: 'r/typescript',
+    });
+
+    expect(updated?.type).toBe('reddit');
+    expect(updated?.canonical_url).toBe('https://www.reddit.com/r/typescript/');
+    expect(updated?.name).toBe('r/typescript');
+    expect(loadGuestState().sources[0]?.type).toBe('reddit');
+  });
+
+  it('silently deduplicates active and disabled 409 conflicts while retaining 422/429/503 with Russian details', async () => {
+    saveGuestState({
+      ...loadGuestState(),
+      onboarded: true,
+      sources: [
+        {
+          id: -1,
+          type: 'telegram',
+          url: 'https://t.me/active_dup',
+          name: 'Active Dup',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -2,
+          type: 'telegram',
+          url: 'https://t.me/disabled_dup',
+          name: 'Disabled Dup',
+          enabled: false,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -3,
+          type: 'habr',
+          url: 'https://habr.com/ru/rss/hubs/missing/articles/',
+          name: 'Missing Hub',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -4,
+          type: 'youtube',
+          url: 'https://www.youtube.com/@ratelimited',
+          name: '@ratelimited',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -5,
+          type: 'youtube',
+          url: 'https://www.youtube.com/@timeout',
+          name: '@timeout',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: -6,
+          type: 'reddit',
+          url: 'https://www.reddit.com/r/python/',
+          name: 'r/python',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+      ],
+      interests: [],
+    });
+
+    vi.spyOn(httpClient, 'request')
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          {
+            detail: 'Вы уже подписаны на этот источник',
+            code: 'source_already_subscribed',
+            existing_source_id: 1,
+            existing_enabled: true,
+          },
+          409,
+        ),
+      )
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          {
+            detail: 'Этот источник уже добавлен, но отключён. Включите его повторно.',
+            code: 'source_already_exists_disabled',
+            existing_source_id: 2,
+            existing_enabled: false,
+          },
+          409,
+        ),
+      )
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          {
+            detail:
+              'Лента Habr не найдена или недоступна по этой ссылке. Проверьте название хаба, автора, компании или потока.',
+          },
+          422,
+        ),
+      )
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          {
+            detail: 'Слишком много проверок источников. Попробуйте снова через 12 сек.',
+            retry_after_seconds: 12,
+          },
+          429,
+        ),
+      )
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          {
+            detail: 'Не удалось проверить источник прямо сейчас. Попробуйте повторить через минуту.',
+          },
+          503,
+        ),
+      )
+      .mockResolvedValueOnce(axiosResponse({ source_id: 99 }, 201));
+
+    const result = await migrateGuestDataToAccount(7);
+
+    expect(result.migratedSources).toBe(1);
+    expect(result.failedSources).toBe(3);
+    expect(result.failedSourceDetails).toEqual([
+      {
+        name: 'Missing Hub',
+        url: 'https://habr.com/ru/rss/hubs/missing/articles/',
+        reason:
+          'Лента Habr не найдена или недоступна по этой ссылке. Проверьте название хаба, автора, компании или потока.',
+        status: 422,
+      },
+      {
+        name: '@ratelimited',
+        url: 'https://www.youtube.com/@ratelimited',
+        reason: 'Слишком много проверок источников. Попробуйте снова через 12 сек.',
+        status: 429,
+      },
+      {
+        name: '@timeout',
+        url: 'https://www.youtube.com/@timeout',
+        reason: 'Не удалось проверить источник прямо сейчас. Попробуйте повторить через минуту.',
+        status: 503,
+      },
+    ]);
+    expect(loadGuestState().sources.map((s) => s.url)).toEqual([
+      'https://habr.com/ru/rss/hubs/missing/articles/',
+      'https://www.youtube.com/@ratelimited',
+      'https://www.youtube.com/@timeout',
+    ]);
   });
 });

@@ -86,6 +86,22 @@ export interface SourceUpdateRequest {
   name?: string;
 }
 
+export const SOURCE_CONFLICT_CODES = {
+  ALREADY_SUBSCRIBED: 'source_already_subscribed',
+  ALREADY_EXISTS_DISABLED: 'source_already_exists_disabled',
+} as const;
+
+export type SourceConflictCode =
+  (typeof SOURCE_CONFLICT_CODES)[keyof typeof SOURCE_CONFLICT_CODES];
+
+export interface StructuredErrorPayload {
+  detail?: unknown;
+  code?: string;
+  existing_source_id?: number;
+  existing_enabled?: boolean;
+  retry_after_seconds?: number;
+}
+
 export interface SourceLinkResponse {
   id: number;
   user_id: number;
