@@ -6,13 +6,20 @@ import {
   axiosHttpError,
   axiosResponse,
 } from '../../test/httpMock';
-import { loginThunk, logoutThunk } from '../authSlice';
+import { loginThunk, logoutThunk, registerThunk } from '../authSlice';
 import {
+  hideItem,
+  hydrateGuestFeed,
   loadFeedPage,
   loadItemDetail,
+  setFeedFilters,
+  setFeedQuery,
+  setReactionKey,
+  setBookmarkedKey,
   toggleBookmark,
   toggleReaction,
 } from '../feedSlice';
+import { DEMO_FEED_DETAILS, DEMO_FEED_ITEMS } from '../../guest/demoData';
 import { createAppStore } from '../index';
 
 describe('feedSlice', () => {
@@ -573,6 +580,94 @@ describe('feedSlice', () => {
     expect(store.getState().feed.status).toBe('idle');
     expect(store.getState().feed.bookmarkedKeys).toEqual({});
     expect(store.getState().feed.reactionsByKey).toEqual({});
+  });
+
+  it('resets feed state on loginThunk.fulfilled and registerThunk.fulfilled', async () => {
+    const store = createAppStore();
+
+    const populateFeed = () => {
+      store.dispatch(
+        hydrateGuestFeed({
+          items: DEMO_FEED_ITEMS,
+          detailsById: DEMO_FEED_DETAILS,
+          bookmarkedKeys: { 'feed_item:1001': true },
+          reactionsByKey: { 'feed_item:1001': 'interested' },
+          hiddenIds: { 'feed_item:1002': true },
+        }),
+      );
+      store.dispatch(setFeedQuery('PostgreSQL'));
+      store.dispatch(
+        setFeedFilters({ sourceTypes: ['habr'], sourceIds: [12] }),
+      );
+      store.dispatch(
+        setBookmarkedKey({
+          key: 'feed_item:1003',
+          value: true,
+        }),
+      );
+      store.dispatch(
+        setReactionKey({
+          key: 'feed_item:1003',
+          reaction: 'not_interested',
+        }),
+      );
+      store.dispatch(hideItem('feed_item:1003'));
+    };
+
+    const expectCleanFeed = () => {
+      const state = store.getState().feed;
+      expect(state.items).toEqual([]);
+      expect(state.detailsById).toEqual({});
+      expect(state.detailStatus).toEqual({});
+      expect(state.status).toBe('idle');
+      expect(state.query).toBe('');
+      expect(state.sourceTypes).toEqual([]);
+      expect(state.sourceIds).toEqual([]);
+      expect(state.hiddenIds).toEqual({});
+      expect(state.bookmarkedKeys).toEqual({});
+      expect(state.reactionsByKey).toEqual({});
+      expect(state.favoritesHydrated).toBe(false);
+      expect(state.offlineCached).toBe(false);
+    };
+
+    populateFeed();
+    expect(store.getState().feed.items.length).toBeGreaterThan(0);
+    expect(store.getState().feed.status).toBe('succeeded');
+
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({
+        token: 'tok-login',
+        token_type: 'bearer',
+        user_id: 1,
+        email: 'login@b.ru',
+      }),
+    );
+    await store.dispatch(loginThunk({ email: 'login@b.ru', password: '123' }));
+    expectCleanFeed();
+
+    populateFeed();
+    expect(store.getState().feed.items.length).toBeGreaterThan(0);
+
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 2,
+          email: 'reg@b.ru',
+          created_at: '2026-12-21T00:00:00Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 'tok-reg',
+          token_type: 'bearer',
+          user_id: 2,
+          email: 'reg@b.ru',
+        }),
+      );
+    await store.dispatch(
+      registerThunk({ email: 'reg@b.ru', password: 'password123' }),
+    );
+    expectCleanFeed();
   });
 
   it('does not roll back newer reaction when an earlier concurrent toggleReaction rejects', async () => {

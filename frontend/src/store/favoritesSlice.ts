@@ -25,8 +25,10 @@ import type {
 } from '../types/api';
 import {
   deleteAccountThunk,
+  loginThunk,
   logout,
   logoutThunk,
+  registerThunk,
   sessionExpired,
 } from './authSlice';
 import type { RootState } from './index';
@@ -306,7 +308,9 @@ const favoritesSlice = createSlice({
       .addCase(sessionExpired, () => initialState)
       .addCase(logout, () => initialState)
       .addCase(deleteAccountThunk.fulfilled, () => initialState)
-      .addCase(logoutThunk.fulfilled, () => initialState);
+      .addCase(logoutThunk.fulfilled, () => initialState)
+      .addCase(loginThunk.fulfilled, () => initialState)
+      .addCase(registerThunk.fulfilled, () => initialState);
   },
 });
 
