@@ -6,9 +6,12 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '../../../api/client';
 import { Toast } from '../../../components/Toast/Toast';
-import { enterGuestMode } from '../../../store/authSlice';
+import {
+  enterGuestMode,
+  loginThunk,
+  registerThunk,
+} from '../../../store/authSlice';
 import { createAppStore } from '../../../store';
-import { loginThunk } from '../../../store/authSlice';
 import { axiosCanceledError, axiosResponse } from '../../../test/httpMock';
 import { FeedPage } from '../FeedPage';
 
@@ -386,5 +389,129 @@ describe('FeedPage', () => {
         'Нет подключения к сети. Показаны сохранённые на устройстве новости.',
       ),
     ).toBeInTheDocument();
+  });
+
+  it('clears guest demo feed and fetches real /api/feed after register and login', async () => {
+    const requestMock = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+
+    const { unmount } = render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).toBeInTheDocument();
+    expect(store.getState().feed.status).toBe('succeeded');
+    expect(requestMock).not.toHaveBeenCalled();
+    unmount();
+
+    // Register from guest mode -> /feed must call /api/feed and show empty state
+    requestMock.mockImplementation((config) => {
+      const url = config.url ?? '';
+      if (url === '/api/auth/register') {
+        return Promise.resolve(
+          axiosResponse({
+            id: 7,
+            email: 'new@e.ru',
+            created_at: '2026-12-21T00:00:00Z',
+          }),
+        );
+      }
+      if (url === '/api/auth/login') {
+        return Promise.resolve(
+          axiosResponse({
+            token: 'tok-7',
+            token_type: 'bearer',
+            user_id: 7,
+            email: 'new@e.ru',
+          }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+        );
+      }
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    await store.dispatch(
+      registerThunk({ email: 'new@e.ru', password: 'password123' }),
+    );
+    expect(store.getState().feed.status).toBe('idle');
+    expect(store.getState().feed.items).toEqual([]);
+
+    const { unmount: unmountAfterReg } = render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('В ленте пока пусто')).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).not.toBeInTheDocument();
+    expect(requestMock).toHaveBeenCalledWith(
+      expect.objectContaining({ url: expect.stringContaining('/api/feed') }),
+    );
+    unmountAfterReg();
+
+    // Login from guest mode -> /feed must also reset demo feed and call /api/feed
+    requestMock.mockClear();
+    const store2 = createAppStore();
+    store2.dispatch(enterGuestMode());
+    const { unmount: unmountGuest2 } = render(
+      <Provider store={store2}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(
+      await screen.findByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).toBeInTheDocument();
+    expect(store2.getState().feed.status).toBe('succeeded');
+    unmountGuest2();
+
+    await store2.dispatch(loginThunk({ email: 'new@e.ru', password: 'password123' }));
+    expect(store2.getState().feed.status).toBe('idle');
+    expect(store2.getState().feed.items).toEqual([]);
+
+    render(
+      <Provider store={store2}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('В ленте пока пусто')).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).not.toBeInTheDocument();
+    expect(requestMock).toHaveBeenCalledWith(
+      expect.objectContaining({ url: expect.stringContaining('/api/feed') }),
+    );
   });
 });
