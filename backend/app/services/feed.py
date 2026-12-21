@@ -3,8 +3,8 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import String, case, cast, or_, select
-from sqlalchemy.orm import Session, defer
+from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy.orm import Session, aliased, defer
 
 from app.ai.analysis_metadata import extract_ai_title, extract_deep_summary
 from app.db.introspect import has_column, has_table
@@ -16,6 +16,7 @@ from app.models.feed_item_image import FeedItemImage
 from app.models.source import Source
 from app.models.source_comment import SourceComment
 from app.models.user_item_score import UserItemScore
+from app.models.user_source import UserSource
 from app.schemas.feed import (
     CommunityOpinionSchema,
     FeedItemDetail,
@@ -47,6 +48,11 @@ def _image_to_schema(img: FeedItemImage, *, include_caption: bool = True) -> Fee
     )
 
 
+def _escape_like(value: str) -> str:
+    """Экранирует спецсимволы LIKE/ILIKE (\\, %, _) для поиска буквальной подстроки."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _bucket_order_expr():
     return case(
         (SourceComment.selection_bucket == "top", 0),
@@ -63,11 +69,14 @@ class FeedService:
     def get_user_feed(
         self,
         user_id: int,
-        source_type: SourceType | None = None,
+        source_type: SourceType | list[SourceType] | None = None,
         topic: str | None = None,
         limit: int = 20,
         offset: int = 0,
         summary_fallback_length: int = 250,
+        *,
+        q: str | None = None,
+        source_ids: list[int] | None = None,
     ) -> PaginatedFeedResponse:
         """
         Formulate a user-specific news feed:
@@ -79,25 +88,58 @@ class FeedService:
         6. Return original title/summary/source or cluster-aggregated card.
         """
         require_user(self.db, user_id)
+        has_display_name = has_column(self.db, "user_sources", "display_name")
+        us_alias = aliased(UserSource) if has_display_name else None
+        source_name_expr = (
+            func.coalesce(us_alias.display_name, Source.name)
+            if us_alias is not None
+            else Source.name
+        )
         # Base query joining FeedItem, Source, and UserSource
-        base_query = (
-            select(
-                FeedItem,
-                Source,
-                ClusterItem.cluster_id,
-                ClusterItem.is_primary,
-                ContentCluster.title.label("cluster_title"),
-                ContentCluster.summary.label("cluster_summary"),
-                ContentCluster.importance_score.label("cluster_importance_score"),
+        columns = [
+            FeedItem,
+            Source,
+            ClusterItem.cluster_id,
+            ClusterItem.is_primary,
+            ContentCluster.title.label("cluster_title"),
+            ContentCluster.summary.label("cluster_summary"),
+            ContentCluster.importance_score.label("cluster_importance_score"),
+        ]
+        if us_alias is not None:
+            columns.append(source_name_expr.label("source_display_name"))
+
+        base_query = select(*columns).join(Source, FeedItem.source_id == Source.id)
+        if us_alias is not None:
+            base_query = base_query.outerjoin(
+                us_alias,
+                and_(us_alias.user_id == user_id, us_alias.source_id == Source.id),
             )
-            .join(Source, FeedItem.source_id == Source.id)
-            .outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
+        base_query = (
+            base_query.outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
             .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
             .where(feed_item_visible(user_id))
         )
 
         if source_type:
-            base_query = base_query.where(Source.type == source_type)
+            if isinstance(source_type, list):
+                base_query = base_query.where(Source.type.in_(source_type))
+            else:
+                base_query = base_query.where(Source.type == source_type)
+
+        if source_ids:
+            base_query = base_query.where(Source.id.in_(source_ids))
+
+        if q and q.strip():
+            search_pattern = f"%{_escape_like(q.strip())}%"
+            search_filter = or_(
+                FeedItem.title.ilike(search_pattern, escape="\\"),
+                FeedItem.summary.ilike(search_pattern, escape="\\"),
+                FeedItem.body_text.ilike(search_pattern, escape="\\"),
+                ContentCluster.title.ilike(search_pattern, escape="\\"),
+                ContentCluster.summary.ilike(search_pattern, escape="\\"),
+                source_name_expr.ilike(search_pattern, escape="\\"),
+            )
+            base_query = base_query.where(search_filter)
 
         if topic and topic.strip():
             clean_topic = topic.strip()
@@ -127,17 +169,32 @@ class FeedService:
         # Key: ("cluster", cluster_id) or ("item", feed_item_id)
         cards: list[dict] = []
         cluster_index_map: dict[int, int] = {}
+        source_display_names: dict[int, str] = {}
 
         for row in all_matching_rows:
-            (
-                feed_item,
-                source,
-                cluster_id,
-                is_primary,
-                cluster_title,
-                cluster_summary,
-                cluster_importance,
-            ) = row
+            if has_display_name:
+                (
+                    feed_item,
+                    source,
+                    cluster_id,
+                    is_primary,
+                    cluster_title,
+                    cluster_summary,
+                    cluster_importance,
+                    source_display_name,
+                ) = row
+                source_display_names[source.id] = source_display_name or source.name
+            else:
+                (
+                    feed_item,
+                    source,
+                    cluster_id,
+                    is_primary,
+                    cluster_title,
+                    cluster_summary,
+                    cluster_importance,
+                ) = row
+                source_display_names[source.id] = source.name
 
             if cluster_id is not None:
                 if cluster_id in cluster_index_map:
@@ -312,7 +369,7 @@ class FeedService:
                     related_sources.append(
                         SourceBrief(
                             id=src.id,
-                            name=src.name,
+                            name=source_display_names.get(src.id, src.name),
                             type=src.type,
                         )
                     )
@@ -326,7 +383,7 @@ class FeedService:
                     published_at=primary_item.published_at,
                     source=SourceBrief(
                         id=primary_source.id,
-                        name=primary_source.name,
+                        name=source_display_names.get(primary_source.id, primary_source.name),
                         type=primary_source.type,
                     ),
                     original_url=primary_item.original_url,
@@ -348,10 +405,24 @@ class FeedService:
     def get_feed_item_detail(self, user_id: int, item_id: int) -> FeedItemDetail | None:
         """Retrieve details for an item (or its cluster if it belongs to one)."""
         require_user(self.db, user_id)
+        has_display_name = has_column(self.db, "user_sources", "display_name")
+        us_alias = aliased(UserSource) if has_display_name else None
+        source_name_expr = (
+            func.coalesce(us_alias.display_name, Source.name)
+            if us_alias is not None
+            else Source.name
+        )
+        detail_cols = [FeedItem, Source, ClusterItem.cluster_id, ContentCluster]
+        if us_alias is not None:
+            detail_cols.append(source_name_expr.label("source_display_name"))
+        query = select(*detail_cols).join(Source, FeedItem.source_id == Source.id)
+        if us_alias is not None:
+            query = query.outerjoin(
+                us_alias,
+                and_(us_alias.user_id == user_id, us_alias.source_id == Source.id),
+            )
         query = (
-            select(FeedItem, Source, ClusterItem.cluster_id, ContentCluster)
-            .join(Source, FeedItem.source_id == Source.id)
-            .outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
+            query.outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
             .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
             .where(feed_item_visible(user_id), FeedItem.id == item_id)
         )
@@ -359,7 +430,12 @@ class FeedService:
         if not row:
             return None
 
-        feed_item, source, cluster_id, cluster = row
+        if has_display_name:
+            feed_item, source, cluster_id, cluster, source_display_name = row
+            effective_source_name = source_display_name or source.name
+        else:
+            feed_item, source, cluster_id, cluster = row
+            effective_source_name = source.name
 
         # Extract tags/hubs from raw_payload if available
         tags: list[str] = []
@@ -388,22 +464,32 @@ class FeedService:
                 summary = cluster.summary
 
             # Load all member items of this cluster for this user
+            member_cols = [FeedItem, Source]
+            if has_display_name:
+                member_cols.append(source_name_expr.label("source_display_name"))
             cluster_members_query = (
-                select(FeedItem, Source)
+                select(*member_cols)
                 .join(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
                 .join(Source, FeedItem.source_id == Source.id)
-                .where(
-                    ClusterItem.cluster_id == cluster_id,
-                    feed_item_visible(user_id),
-                )
-                .order_by(
-                    ClusterItem.is_primary.desc(),
-                    FeedItem.published_at.desc().nulls_last(),
-                )
             )
-            member_rows = self.db.execute(cluster_members_query).all()
+            if us_alias is not None:
+                cluster_members_query = cluster_members_query.outerjoin(
+                    us_alias,
+                    and_(us_alias.user_id == user_id, us_alias.source_id == Source.id),
+                )
+            cluster_members_query = cluster_members_query.where(
+                ClusterItem.cluster_id == cluster_id,
+                feed_item_visible(user_id),
+            ).order_by(
+                ClusterItem.is_primary.desc(),
+                FeedItem.published_at.desc().nulls_last(),
+            )
+            member_raw_rows = self.db.execute(cluster_members_query).all()
+            member_rows = [(m_row[0], m_row[1]) for m_row in member_raw_rows]
             items_count = len(member_rows)
-            for m_item, m_src in member_rows:
+            for m_row in member_raw_rows:
+                m_item, m_src = m_row[0], m_row[1]
+                m_src_name = (m_row[2] or m_src.name) if has_display_name else m_src.name
                 m_summary = m_item.summary or truncate_complete_sentences(
                     m_item.body_text or "", 250
                 )
@@ -420,7 +506,7 @@ class FeedService:
                         published_at=m_item.published_at,
                         source=SourceBrief(
                             id=m_src.id,
-                            name=m_src.name,
+                            name=m_src_name,
                             type=m_src.type,
                         ),
                         original_url=m_item.original_url,
@@ -556,7 +642,7 @@ class FeedService:
             original_url=feed_item.original_url,
             source=SourceBrief(
                 id=source.id,
-                name=source.name,
+                name=effective_source_name,
                 type=source.type,
             ),
             tags=list(dict.fromkeys(tags)),

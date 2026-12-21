@@ -574,4 +574,73 @@ describe('feedSlice', () => {
     expect(store.getState().feed.bookmarkedKeys).toEqual({});
     expect(store.getState().feed.reactionsByKey).toEqual({});
   });
+
+  it('does not roll back newer reaction when an earlier concurrent toggleReaction rejects', async () => {
+    let rejectFirst!: (err: unknown) => void;
+    let resolveSecond!: (res: AxiosResponse<unknown>) => void;
+
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 'tok-1',
+          token_type: 'bearer',
+          user_id: 1,
+          email: 'a@b.ru',
+        }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'a@b.ru', password: '123' }));
+
+    const first = store.dispatch(
+      toggleReaction({
+        targetType: 'feed_item',
+        targetId: 10,
+        reaction: 'interested',
+      }),
+    );
+    const second = store.dispatch(
+      toggleReaction({
+        targetType: 'feed_item',
+        targetId: 10,
+        reaction: 'not_interested',
+      }),
+    );
+
+    expect(store.getState().feed.reactionsByKey['feed_item:10']).toBe(
+      'not_interested',
+    );
+
+    resolveSecond(
+      axiosResponse({
+        id: 2,
+        user_id: 1,
+        kind: 'feed_item',
+        unit_id: 10,
+        reaction: 'not_interested',
+        created_at: '',
+        updated_at: null,
+      }),
+    );
+    await second;
+
+    rejectFirst(axiosHttpError({ detail: 'Server error' }, 500));
+    await first;
+
+    expect(store.getState().feed.reactionsByKey['feed_item:10']).toBe(
+      'not_interested',
+    );
+  });
 });

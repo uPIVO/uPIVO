@@ -1,0 +1,251 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Plus, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { FormField } from '@/components/FormField/FormField';
+import { MobileShell } from '@/components/MobileShell/MobileShell';
+import { TopBar } from '@/components/TopBar/TopBar';
+import { Button } from '@/components/ui/button';
+import {
+  loadGuestState,
+  nextGuestNegativeId,
+  updateGuestState,
+  type GuestInterest,
+} from '@/guest/guestStorage';
+import { useAppDispatch, useAppSelector } from '@/store';
+import { enterGuestMode } from '@/store/authSlice';
+import {
+  addInterestThunk,
+  deleteInterestThunk,
+  loadInterestsThunk,
+} from '@/store/interestsSlice';
+import { selectAuthSession, selectInterestsItems } from '@/store/selectors';
+
+interface DisplayInterestItem {
+  id: number;
+  text: string;
+}
+
+export function OnboardingInterestsPage() {
+  const navigate = useNavigate();
+  const dispatch = useAppDispatch();
+  const session = useAppSelector(selectAuthSession);
+  const authInterests = useAppSelector(selectInterestsItems);
+  const isGuest = !session;
+
+  const [guestInterests, setGuestInterests] = useState<GuestInterest[]>(() =>
+    isGuest ? loadGuestState().interests : [],
+  );
+  const [inputValue, setInputValue] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isGuest) {
+      return;
+    }
+    const promise = dispatch(loadInterestsThunk());
+    return () => {
+      promise.abort();
+    };
+  }, [dispatch, isGuest]);
+
+  const items: DisplayInterestItem[] = isGuest ? guestInterests : authInterests;
+
+  const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError(null);
+
+    const trimmed = inputValue.trim();
+    if (!trimmed) {
+      setError('Введите тему или ключевую фразу');
+      return;
+    }
+
+    const exists = items.some(
+      (item) => item.text.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (exists) {
+      setError('Эта тема уже есть в вашем списке');
+      return;
+    }
+
+    if (isGuest) {
+      const nextState = updateGuestState((current) => {
+        const nextItem: GuestInterest = {
+          id: nextGuestNegativeId(current.interests),
+          text: trimmed,
+        };
+        return {
+          ...current,
+          interests: [...current.interests, nextItem],
+        };
+      });
+      setGuestInterests(nextState.interests);
+      setInputValue('');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await dispatch(addInterestThunk(trimmed));
+      if (addInterestThunk.fulfilled.match(result)) {
+        setInputValue('');
+      } else if (!result.meta.aborted) {
+        setError(
+          result.payload?.status === 409
+            ? 'Эта тема уже есть в вашем списке'
+            : result.payload?.message ?? 'Не удалось добавить тему',
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRemove = async (id: number) => {
+    setError(null);
+    if (isGuest) {
+      const nextState = updateGuestState((current) => ({
+        ...current,
+        interests: current.interests.filter((item) => item.id !== id),
+      }));
+      setGuestInterests(nextState.interests);
+      return;
+    }
+
+    const result = await dispatch(deleteInterestThunk(id));
+    if (deleteInterestThunk.rejected.match(result) && !result.meta.aborted) {
+      setError(result.payload ?? 'Не удалось удалить тему');
+    }
+  };
+
+  const finishOnboarding = () => {
+    if (isGuest) {
+      updateGuestState((current) => ({
+        ...current,
+        onboarded: true,
+      }));
+      dispatch(enterGuestMode());
+    }
+    navigate('/feed', { replace: true });
+  };
+
+  return (
+    <MobileShell>
+      <TopBar
+        variant="back"
+        title="Интересы"
+        onBack={() => navigate('/onboarding/sources')}
+      />
+
+      <main className="flex flex-1 flex-col gap-4 p-4">
+        <div className="flex flex-col gap-2">
+          <span className="text-caption-medium text-text-secondary">
+            {isGuest ? 'Шаг 2 из 2' : 'Шаг 3 из 3'}
+          </span>
+          <div className="flex items-center gap-1.5" aria-hidden="true">
+            {isGuest ? (
+              <>
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+              </>
+            ) : (
+              <>
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+                <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
+              </>
+            )}
+          </div>
+        </div>
+
+        <p className="m-0 text-body text-text-secondary">
+          Выберите темы — поднимем важное в ленте и дайджесте.
+        </p>
+
+        <form className="flex flex-col gap-2.5" onSubmit={handleAdd} noValidate>
+          <FormField
+            id="onboarding-interest-input"
+            label="Новая тема"
+            placeholder="Например: базы данных, Rust"
+            value={inputValue}
+            error={error}
+            disabled={submitting}
+            onChange={(event) => {
+              setInputValue(event.target.value);
+              if (error) setError(null);
+            }}
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            disabled={submitting}
+            className="h-12 min-h-11 w-full rounded-button border-border-strong bg-surface-elevated px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
+          >
+            <Plus className="size-4" strokeWidth={2} aria-hidden="true" />
+            <span>Добавить</span>
+          </Button>
+        </form>
+
+        <section className="flex flex-col gap-2" aria-label="Выбранные темы">
+          <div className="flex items-center justify-between">
+            <h2 className="m-0 text-body-semibold text-text-primary">
+              Ваши темы
+            </h2>
+            <span className="text-caption text-text-muted tabular-nums">
+              {items.length}
+            </span>
+          </div>
+
+          {items.length === 0 ? (
+            <p className="m-0 rounded-card border border-border-default bg-surface-card p-4 text-ui text-text-secondary">
+              Пока список пуст. Вы можете пропустить этот шаг и добавить темы
+              позже.
+            </p>
+          ) : (
+            <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
+              {items.map((item) => (
+                <li
+                  key={item.id}
+                  className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-border-default bg-surface-card pl-3.5 pr-0.5 text-ui-medium text-text-primary"
+                >
+                  <span className="truncate">{item.text}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => {
+                      void handleRemove(item.id);
+                    }}
+                    aria-label={`Удалить тему ${item.text}`}
+                    className="size-11 shrink-0 rounded-full text-text-secondary hover:bg-surface-danger hover:text-status-danger"
+                  >
+                    <X className="size-4" strokeWidth={2} />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
+          <Button
+            type="button"
+            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
+            onClick={finishOnboarding}
+          >
+            Перейти в ленту
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-11 min-h-11 w-full rounded-button bg-transparent px-6 text-body-semibold text-accent-secondary shadow-none hover:bg-surface-subtle hover:text-accent-secondary"
+            onClick={finishOnboarding}
+          >
+            Пропустить
+          </Button>
+        </div>
+      </main>
+    </MobileShell>
+  );
+}

@@ -92,11 +92,15 @@ describe('BreakdownPage', () => {
       </Provider>,
     );
 
-    expect(await screen.findByLabelText('Сводка')).toBeInTheDocument();
-    expect(screen.queryByText('Ключевые выводы ИИ')).not.toBeInTheDocument();
+    const summarySection = await screen.findByLabelText('Сводка');
+    expect(summarySection).toBeInTheDocument();
+    expect(screen.getByText('Ключевые выводы ИИ')).toBeInTheDocument();
     expect(screen.getByText('Иван')).toBeInTheDocument();
     expect(screen.queryByText('· Иван')).not.toBeInTheDocument();
-    expect(screen.getByText(/Первый вывод/)).toBeInTheDocument();
+    const listItems = summarySection.querySelectorAll('ul > li');
+    expect(listItems).toHaveLength(2);
+    expect(listItems[0]).toHaveTextContent('Первый вывод');
+    expect(listItems[1]).toHaveTextContent('Второй вывод');
     expect(
       screen.getByRole('button', { name: 'Убрать из избранного' }),
     ).toHaveAttribute('aria-pressed', 'true');

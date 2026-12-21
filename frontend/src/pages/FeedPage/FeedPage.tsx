@@ -1,62 +1,231 @@
-import { useEffect, useRef } from 'react';
-import { Search, SlidersHorizontal } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import { Filter, WifiOff, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { FeedCard } from '@/components/FeedCard/FeedCard';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
+import {
+  FilterSheet,
+  FolderPickerSheet,
+  type FilterSourceOption,
+} from '@/components/overlays';
+import { SearchBar } from '@/components/SearchBar/SearchBar';
 import { FeedSkeleton } from '@/components/Skeleton/Skeleton';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import { DEMO_FEED_DETAILS, DEMO_FEED_ITEMS } from '@/guest/demoData';
+import {
+  filterGuestFeedItems,
+  getGuestFeedHydration,
+  getGuestFilterSources,
+  setGuestReaction,
+} from '@/guest/guestFeedHelpers';
+import { useBookmarkFlow } from '@/hooks/useBookmarkFlow';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
+  hideItem,
+  hydrateGuestFeed,
   loadFeedPage,
+  resetFeedFilters,
+  restoreHiddenItem,
+  setFeedFilters,
+  setFeedQuery,
+  setReactionKey,
   setScrollY,
-  toggleBookmark,
   toggleReaction,
 } from '@/store/feedSlice';
 import {
+  selectActiveFeedFiltersCount,
   selectFeedCardItems,
   selectFeedError,
   selectFeedHasMore,
+  selectFeedOfflineCached,
+  selectFeedQuery,
   selectFeedScrollY,
+  selectFeedSourceIds,
+  selectFeedSourceTypes,
   selectFeedStatus,
+  selectFeedTotal,
+  selectIsGuestMode,
+  selectSourcesItems,
 } from '@/store/selectors';
-import { showToast } from '@/store/uiSlice';
+import { loadSourcesThunk } from '@/store/sourcesSlice';
+import {
+  SUPPORTED_PLATFORMS,
+  type FeedbackType,
+  type SourceType,
+  type SupportedPlatform,
+  type TargetType,
+} from '@/types/api';
+import { formatFoundPublications } from '@/utils/formatDomain';
+
+const PLATFORM_LABELS: Record<SupportedPlatform, string> = {
+  telegram: 'Telegram',
+  habr: 'Habr',
+  reddit: 'Reddit',
+  youtube: 'YouTube',
+};
+
+function isSupportedPlatform(value: SourceType): value is SupportedPlatform {
+  return (SUPPORTED_PLATFORMS as readonly string[]).includes(value);
+}
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 export function FeedPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
+
+  const isGuest = useAppSelector(selectIsGuestMode);
   const cardItems = useAppSelector(selectFeedCardItems);
+  const total = useAppSelector(selectFeedTotal);
   const status = useAppSelector(selectFeedStatus);
   const error = useAppSelector(selectFeedError);
   const hasMore = useAppSelector(selectFeedHasMore);
   const scrollY = useAppSelector(selectFeedScrollY);
+  const query = useAppSelector(selectFeedQuery);
+  const sourceTypes = useAppSelector(selectFeedSourceTypes);
+  const sourceIds = useAppSelector(selectFeedSourceIds);
+  const activeFiltersCount = useAppSelector(selectActiveFeedFiltersCount);
+  const offlineCached = useAppSelector(selectFeedOfflineCached);
+  const authSources = useAppSelector(selectSourcesItems);
+
+  const [searchInput, setSearchInput] = useState(query);
+  const [filterOpen, setFilterOpen] = useState(false);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const activeLoadRef = useRef<{ abort: () => void } | null>(null);
+  const sourcesLoadRef = useRef<{ abort: () => void } | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const scrollRestoredRef = useRef(false);
 
+  const bookmarkFlow = useBookmarkFlow(isGuest);
+
+  const selectedPlatforms = useMemo<SupportedPlatform[]>(
+    () => sourceTypes.filter(isSupportedPlatform),
+    [sourceTypes],
+  );
+
+  const filterSources = useMemo<FilterSourceOption[]>(() => {
+    if (isGuest) {
+      return getGuestFilterSources();
+    }
+    return authSources.map((src) => ({
+      id: src.source_id,
+      name: src.name,
+      type: src.type,
+    }));
+  }, [isGuest, authSources]);
+
+  const sourcesById = useMemo(() => {
+    const map = new Map<number, FilterSourceOption>();
+    for (const src of filterSources) {
+      map.set(src.id, src);
+    }
+    return map;
+  }, [filterSources]);
+
+  // Keep local search input synced if filters are reset externally
   useEffect(() => {
+    setSearchInput(query);
+  }, [query]);
+
+  // Hydrate guest sandbox or load authenticated feed on mount
+  useEffect(() => {
+    if (isGuest) {
+      if (status === 'idle') {
+        const hydration = getGuestFeedHydration();
+        dispatch(
+          hydrateGuestFeed({
+            items: DEMO_FEED_ITEMS,
+            detailsById: DEMO_FEED_DETAILS,
+            bookmarkedKeys: hydration.bookmarkedKeys,
+            reactionsByKey: hydration.reactionsByKey,
+            hiddenIds: hydration.hiddenIds,
+          }),
+        );
+      }
+      return;
+    }
+
     if (status === 'idle') {
       activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
     }
-  }, [status, dispatch]);
+  }, [isGuest, status, dispatch]);
 
   useEffect(() => {
     return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
       activeLoadRef.current?.abort();
       activeLoadRef.current = null;
+      sourcesLoadRef.current?.abort();
+      sourcesLoadRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    if (scrollY > 0 && cardItems.length > 0) {
-      window.scrollTo(0, scrollY);
+    if (scrollRestoredRef.current) {
+      return;
     }
-  }, [scrollY, cardItems.length]);
+    if (scrollY > 0 && cardItems.length > 0) {
+      scrollRestoredRef.current = true;
+      window.scrollTo(0, scrollY);
+      dispatch(setScrollY(0));
+    }
+  }, [scrollY, cardItems.length, dispatch]);
 
+  const reloadAuthFeed = useCallback(() => {
+    activeLoadRef.current?.abort();
+    activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
+  }, [dispatch]);
+
+  const applyQuery = useCallback(
+    (nextQuery: string) => {
+      const normalized = nextQuery.trim();
+      dispatch(setFeedQuery(normalized));
+      if (!isGuest) {
+        reloadAuthFeed();
+      }
+    },
+    [dispatch, isGuest, reloadAuthFeed],
+  );
+
+  // Debounced live search
   useEffect(() => {
+    if (searchInput.trim() === query.trim()) {
+      return;
+    }
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      applyQuery(searchInput);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [searchInput, query, applyQuery]);
+
+  // Infinite scroll for authenticated feed
+  useEffect(() => {
+    if (isGuest) {
+      return;
+    }
     const node = sentinelRef.current;
     if (!node || !hasMore || status !== 'succeeded') {
       return;
@@ -76,95 +245,327 @@ export function FeedPage() {
 
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, status, dispatch]);
+  }, [isGuest, hasMore, status, dispatch]);
+
+  const handleOpenFilters = () => {
+    if (!isGuest && authSources.length === 0) {
+      sourcesLoadRef.current?.abort();
+      sourcesLoadRef.current = dispatch(loadSourcesThunk());
+    }
+    setFilterOpen(true);
+  };
+
+  const handleApplyFilters = (filters: {
+    sourceTypes: SupportedPlatform[];
+    sourceIds: number[];
+  }) => {
+    dispatch(setFeedFilters(filters));
+    if (!isGuest) {
+      reloadAuthFeed();
+    }
+  };
+
+  const handleResetFilters = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    dispatch(setFeedFilters({ sourceTypes: [], sourceIds: [] }));
+    if (!isGuest) {
+      reloadAuthFeed();
+    }
+  };
+
+  const handleResetAll = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setSearchInput('');
+    dispatch(resetFeedFilters());
+    if (!isGuest) {
+      reloadAuthFeed();
+    }
+  };
+
+  const handleClearSearch = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setSearchInput('');
+    if (query) {
+      applyQuery('');
+    }
+  };
+
+  const handleRemovePlatform = (platform: SupportedPlatform) => {
+    const next = selectedPlatforms.filter((item) => item !== platform);
+    dispatch(setFeedFilters({ sourceTypes: next }));
+    if (!isGuest) {
+      reloadAuthFeed();
+    }
+  };
+
+  const handleRemoveSource = (sourceId: number) => {
+    const next = sourceIds.filter((id) => id !== sourceId);
+    dispatch(setFeedFilters({ sourceIds: next }));
+    if (!isGuest) {
+      reloadAuthFeed();
+    }
+  };
+
+  const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (searchInput.trim() !== query.trim()) {
+      applyQuery(searchInput);
+    }
+  };
 
   const handleOpenItem = (itemId: number) => {
     dispatch(setScrollY(window.scrollY));
-    navigate(`/item/${itemId}`);
+    navigate(`/item/${itemId}`, { state: { from: '/feed' } });
   };
 
-  const handleStub = (label: string) => {
-    dispatch(showToast(`${label} скоро появится`));
+  const handleReact = (
+    targetType: TargetType,
+    targetId: number,
+    targetKey: string,
+    currentReaction: FeedbackType | undefined,
+    nextReaction: FeedbackType,
+  ) => {
+    const resolvedReaction =
+      currentReaction === nextReaction ? undefined : nextReaction;
+
+    if (isGuest) {
+      setGuestReaction(targetType, targetId, resolvedReaction, true);
+      dispatch(setReactionKey({ key: targetKey, reaction: resolvedReaction }));
+      if (resolvedReaction === 'not_interested') {
+        dispatch(hideItem(targetKey));
+      } else {
+        dispatch(restoreHiddenItem(targetKey));
+      }
+      return;
+    }
+
+    if (resolvedReaction === 'not_interested') {
+      dispatch(hideItem(targetKey));
+    } else {
+      dispatch(restoreHiddenItem(targetKey));
+    }
+
+    void dispatch(
+      toggleReaction({
+        targetType,
+        targetId,
+        reaction: nextReaction,
+      }),
+    ).then((action) => {
+      if (toggleReaction.rejected.match(action)) {
+        if (resolvedReaction === 'not_interested') {
+          dispatch(restoreHiddenItem(targetKey));
+        }
+      }
+    });
   };
+
+  const handleUndoHide = (
+    targetType: TargetType,
+    targetId: number,
+    targetKey: string,
+  ) => {
+    if (isGuest) {
+      setGuestReaction(targetType, targetId, undefined, true);
+      dispatch(setReactionKey({ key: targetKey, reaction: undefined }));
+      dispatch(restoreHiddenItem(targetKey));
+      return;
+    }
+
+    dispatch(restoreHiddenItem(targetKey));
+    void dispatch(
+      toggleReaction({
+        targetType,
+        targetId,
+        reaction: 'not_interested',
+      }),
+    );
+  };
+
+  const displayedItems = useMemo(() => {
+    if (!isGuest) {
+      return cardItems;
+    }
+    const matchingIds = new Set(
+      filterGuestFeedItems(
+        cardItems.map((entry) => entry.item),
+        query,
+        sourceTypes,
+        sourceIds,
+      ).map((item) => item.id),
+    );
+    return cardItems.filter((entry) => matchingIds.has(entry.item.id));
+  }, [isGuest, cardItems, query, sourceTypes, sourceIds]);
+
+  const isSearchActive = query.trim().length > 0;
+  const hasActiveFilters = activeFiltersCount > 0;
+  const isSearchOrFiltered = isSearchActive || hasActiveFilters;
+  const visibleTotal = isGuest ? displayedItems.length : total;
 
   return (
     <MobileShell>
       <TopBar
         variant="main"
-        title="Лента"
+        title={isSearchActive ? 'Поиск' : 'Лента'}
         rightSlot={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              className="size-11 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary"
-              onClick={() => handleStub('Поиск')}
-              aria-label="Поиск"
-            >
-              <Search className="size-5" strokeWidth={1.8} />
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              className="size-11 rounded-lg border-border bg-card text-foreground shadow-none hover:bg-secondary"
-              onClick={() => handleStub('Фильтры')}
-              aria-label="Фильтры"
-            >
-              <SlidersHorizontal className="size-5" strokeWidth={1.8} />
-            </Button>
-          </>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="relative size-11 rounded-input border-border-default bg-surface-elevated text-text-primary shadow-none hover:bg-surface-subtle"
+            onClick={handleOpenFilters}
+            aria-label={
+              activeFiltersCount > 0
+                ? `Фильтры, активно: ${activeFiltersCount}`
+                : 'Фильтры'
+            }
+          >
+            <Filter className="size-5" strokeWidth={1.8} />
+            {activeFiltersCount > 0 && (
+              <span
+                className="absolute -top-1 -right-1 inline-flex min-w-5 items-center justify-center rounded-full bg-action-primary px-1 text-micro font-semibold text-text-on-action"
+                aria-hidden="true"
+              >
+                {activeFiltersCount}
+              </span>
+            )}
+          </Button>
         }
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
-        {status === 'loading' && cardItems.length === 0 && (
+        <form onSubmit={handleSearchSubmit} role="search">
+          <SearchBar
+            value={searchInput}
+            onChange={setSearchInput}
+            onClear={handleClearSearch}
+            placeholder="Поиск по новостям и источникам"
+            ariaLabel="Поиск по новостям и источникам"
+          />
+        </form>
+
+        {hasActiveFilters && (
+          <section
+            aria-label="Активные фильтры"
+            className="flex flex-col gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedPlatforms.map((platform) => (
+                <button
+                  key={platform}
+                  type="button"
+                  onClick={() => handleRemovePlatform(platform)}
+                  aria-label={`Убрать фильтр ${PLATFORM_LABELS[platform]}`}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-action-primary-border bg-action-primary-soft px-3.5 py-1 text-caption-medium text-action-primary transition-colors hover:bg-action-primary/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                >
+                  <span>{PLATFORM_LABELS[platform]}</span>
+                  <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                </button>
+              ))}
+              {sourceIds.map((id) => {
+                const label = sourcesById.get(id)?.name ?? `Источник #${id}`;
+                return (
+                  <button
+                    key={`src-${id}`}
+                    type="button"
+                    onClick={() => handleRemoveSource(id)}
+                    aria-label={`Убрать фильтр ${label}`}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border-default bg-surface-subtle px-3.5 py-1 text-caption-medium text-text-primary transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+                  >
+                    <span className="max-w-[160px] truncate">{label}</span>
+                    <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={handleResetAll}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center px-2 text-caption-semibold text-action-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+              >
+                Сбросить всё
+              </button>
+            </div>
+          </section>
+        )}
+
+        {isSearchOrFiltered &&
+          status === 'succeeded' &&
+          displayedItems.length > 0 && (
+            <p
+              className="m-0 text-ui text-text-muted"
+              role="status"
+              aria-live="polite"
+            >
+              {formatFoundPublications(visibleTotal)}
+            </p>
+          )}
+
+        {offlineCached && (
+          <InfoBanner
+            tone="warning"
+            icon={<WifiOff className="size-[18px]" strokeWidth={1.9} />}
+            description="Нет подключения к сети. Показаны сохранённые на устройстве новости."
+          />
+        )}
+
+        {status === 'loading' && displayedItems.length === 0 && (
           <FeedSkeleton count={4} />
         )}
 
-        {status === 'failed' && cardItems.length === 0 && (
-          <Card
-            className="items-center gap-3 rounded-card border-border bg-secondary px-4 py-5 text-center shadow-none"
-            role="alert"
-          >
-            <p className="m-0 text-sm text-zinc-600">
-              {error ?? 'Не удалось загрузить ленту'}
-            </p>
-            <Button
-              type="button"
-              className="h-[52px] rounded-button px-5 text-sm font-semibold"
-              onClick={() => {
-                activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
-              }}
-            >
-              Повторить
-            </Button>
-          </Card>
+        {status === 'failed' && displayedItems.length === 0 && (
+          <EmptyState
+            variant="error"
+            title="Не удалось загрузить ленту"
+            description={
+              error ?? 'Ошибка на сервере. Проверьте подключение и попробуйте снова.'
+            }
+            actionLabel="Повторить"
+            onAction={reloadAuthFeed}
+          />
         )}
 
-        {cardItems.map(({ item, targetRef, bookmarked, reaction }) => (
+        {displayedItems.map(({ item, targetRef, bookmarked, reaction, hidden }) => (
           <FeedCard
             key={item.id}
             item={item}
             bookmarked={bookmarked}
             reaction={reaction}
+            hidden={hidden}
             onOpen={handleOpenItem}
             onToggleBookmark={() =>
-              void dispatch(
-                toggleBookmark({
-                  targetType: targetRef.targetType,
-                  targetId: targetRef.targetId,
-                }),
+              void bookmarkFlow.handleToggleBookmark(
+                targetRef.targetType,
+                targetRef.targetId,
+                bookmarked,
               )
             }
             onReact={(nextReaction) =>
-              void dispatch(
-                toggleReaction({
-                  targetType: targetRef.targetType,
-                  targetId: targetRef.targetId,
-                  reaction: nextReaction,
-                }),
+              handleReact(
+                targetRef.targetType,
+                targetRef.targetId,
+                targetRef.targetKey,
+                reaction,
+                nextReaction,
+              )
+            }
+            onUndoHide={() =>
+              handleUndoHide(
+                targetRef.targetType,
+                targetRef.targetId,
+                targetRef.targetKey,
               )
             }
           />
@@ -172,31 +573,81 @@ export function FeedPage() {
 
         {status === 'loadingMore' && (
           <div
-            className="py-2 text-center text-[13px] text-muted-foreground"
+            className="py-2 text-center text-ui text-text-muted"
             role="status"
           >
             Загружаем ещё…
           </div>
         )}
 
-        {hasMore && status === 'succeeded' && (
+        {!isGuest && hasMore && status === 'succeeded' && (
           <div ref={sentinelRef} className="h-px w-full" aria-hidden="true" />
         )}
 
-        {status === 'succeeded' && cardItems.length === 0 && (
-          <EmptyState
-            variant="empty"
-            onAddSource={() => handleStub('Добавление источника')}
-          />
-        )}
+        {status === 'succeeded' &&
+          displayedItems.length === 0 &&
+          isSearchOrFiltered && (
+            <EmptyState
+              variant="search"
+              title="Ничего не найдено"
+              description={
+                isSearchActive
+                  ? 'По вашему запросу публикаций не нашлось. Попробуйте другое слово или сбросьте поиск.'
+                  : 'По выбранным фильтрам публикаций пока нет.'
+              }
+              actionLabel={
+                isSearchActive && !hasActiveFilters
+                  ? 'Сбросить поиск'
+                  : 'Сбросить всё'
+              }
+              onAction={
+                isSearchActive && !hasActiveFilters
+                  ? handleClearSearch
+                  : handleResetAll
+              }
+            />
+          )}
 
-        {status === 'succeeded' && cardItems.length > 0 && !hasMore && (
-          <EmptyState
-            variant="end"
-            onAddSource={() => handleStub('Добавление источника')}
-          />
-        )}
+        {status === 'succeeded' &&
+          displayedItems.length === 0 &&
+          !isSearchOrFiltered && (
+            <EmptyState
+              variant="empty"
+              actionLabel="Добавить источник"
+              onAction={() => navigate('/sources')}
+            />
+          )}
+
+        {status === 'succeeded' &&
+          displayedItems.length > 0 &&
+          (!hasMore || isGuest) &&
+          !isSearchOrFiltered && (
+            <EmptyState
+              variant="end"
+              actionLabel="Открыть дайджест"
+              onAction={() => navigate('/digests')}
+            />
+          )}
       </main>
+
+      <FilterSheet
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        selectedPlatforms={selectedPlatforms}
+        selectedSourceIds={sourceIds}
+        sources={filterSources}
+        onApply={handleApplyFilters}
+        onReset={handleResetFilters}
+      />
+
+      <FolderPickerSheet
+        open={bookmarkFlow.pickerOpen}
+        onClose={bookmarkFlow.closePicker}
+        folders={bookmarkFlow.folders}
+        selectedFolderId={bookmarkFlow.selectedFolderId}
+        saving={bookmarkFlow.savingFolder}
+        onSelect={(folderId) => void bookmarkFlow.handleSelectFolder(folderId)}
+      />
 
       <BottomTabBar />
     </MobileShell>

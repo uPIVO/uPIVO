@@ -1,9 +1,12 @@
 import { StrictMode } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '../../../api/client';
+import { Toast } from '../../../components/Toast/Toast';
+import { enterGuestMode } from '../../../store/authSlice';
 import { createAppStore } from '../../../store';
 import { loginThunk } from '../../../store/authSlice';
 import { axiosCanceledError, axiosResponse } from '../../../test/httpMock';
@@ -135,5 +138,253 @@ describe('FeedPage', () => {
       expect(store.getState().feed.status).toBe('idle');
     });
     expect(store.getState().feed.error).toBeNull();
+  });
+
+  it('supports guest sandbox mode with zero API calls, search, empty search, and filter chips reset', async () => {
+    const requestMock = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Вы дочитали всё свежее')).toBeInTheDocument();
+    expect(requestMock).not.toHaveBeenCalled();
+
+    // Search matching 1 item
+    const searchInput = screen.getByRole('searchbox', {
+      name: 'Поиск по новостям и источникам',
+    });
+    await user.type(searchInput, 'PostgreSQL{Enter}');
+    expect(await screen.findByText('Найдена 1 публикация')).toBeInTheDocument();
+    expect(
+      screen.getByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Поиск' })).toBeInTheDocument();
+
+    // Search with zero matches
+    await user.clear(searchInput);
+    await user.type(searchInput, 'нессуществующийзапросxyz{Enter}');
+    expect(await screen.findByText('Ничего не найдено')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Сбросить поиск' }));
+    expect(
+      await screen.findByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).toBeInTheDocument();
+
+    // Multi-platform + source filtering via FilterSheet
+    await user.click(screen.getByRole('button', { name: 'Фильтры' }));
+    const platformsGroup = screen.getByRole('group', {
+      name: 'Фильтр по платформам',
+    });
+    await user.click(within(platformsGroup).getByRole('button', { name: 'YouTube' }));
+    await user.click(within(platformsGroup).getByRole('button', { name: 'Habr' }));
+    await user.click(screen.getByRole('button', { name: 'Применить фильтры' }));
+
+    expect(
+      screen.getByRole('button', { name: 'Убрать фильтр YouTube' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Убрать фильтр Habr' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Сбросить всё' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Разбор архитектуры уведомлений в крупном финтех-приложении'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Сбросить всё' }));
+    expect(
+      screen.getByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it('switches card to inline hidden state on Не интересно with toast and restores on Отменить', async () => {
+    const requestMock = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+
+    const notInterestedButtons = screen.getAllByRole('button', {
+      name: 'Не интересно',
+    });
+    await user.click(notInterestedButtons[0]);
+
+    expect(await screen.findByText('Скрыто из вашей ленты')).toBeInTheDocument();
+    expect(
+      screen.getByText('Учтём это и будем реже показывать похожие темы'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Оценка сохранена')).not.toBeInTheDocument();
+    expect(
+      Object.values(store.getState().feed.reactionsByKey),
+    ).toContain('not_interested');
+
+    await user.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(screen.queryByText('Скрыто из вашей ленты')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+      ),
+    ).toBeInTheDocument();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it('shows empty feed, offline cache banner, and 500 error states', async () => {
+    const requestMock = vi.spyOn(httpClient, 'request');
+    // 1. Empty feed
+    requestMock.mockImplementation((config) => {
+      const url = config.url ?? '';
+      if (url.includes('/api/auth/login')) {
+        return Promise.resolve(
+          axiosResponse({
+            token: 't',
+            token_type: 'bearer',
+            user_id: 1,
+            email: 'u@e.ru',
+          }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+        );
+      }
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+    const { unmount } = render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('В ленте пока пусто')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Добавить источник' }),
+    ).toBeInTheDocument();
+    unmount();
+
+    // 2. 500 error with no cache
+    requestMock.mockImplementation((config) => {
+      const url = config.url ?? '';
+      if (url.includes('/api/auth/login')) {
+        return Promise.resolve(
+          axiosResponse({
+            token: 't',
+            token_type: 'bearer',
+            user_id: 1,
+            email: 'u@e.ru',
+          }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        const err = new Error('Server error') as Error & {
+          isAxiosError: boolean;
+          response: { status: number; data: { detail: string } };
+        };
+        err.isAxiosError = true;
+        err.response = { status: 500, data: { detail: 'Ошибка сервера' } };
+        return Promise.reject(err);
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store2 = createAppStore();
+    await store2.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+    render(
+      <Provider store={store2}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByText('Не удалось загрузить ленту'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument();
+  });
+
+  it('shows offline banner above cached cards when offlineCached is true', async () => {
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/feed']}>
+          <FeedPage />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await screen.findByText(
+      'Локальный запуск языковых моделей на ноутбуках с 16 ГБ памяти',
+    );
+    store.dispatch({
+      type: 'feed/loadPage/pending',
+      meta: { requestId: 'offline-req', arg: { reset: true } },
+    });
+    store.dispatch({
+      type: 'feed/loadPage/fulfilled',
+      meta: { requestId: 'offline-req', arg: { reset: true } },
+      payload: {
+        items: store.getState().feed.items.slice(0, 1),
+        total: 1,
+        offset: 1,
+        reset: true,
+        reactionsByKey: {},
+        offlineCached: true,
+      },
+    });
+
+    expect(
+      await screen.findByText(
+        'Нет подключения к сети. Показаны сохранённые на устройстве новости.',
+      ),
+    ).toBeInTheDocument();
   });
 });

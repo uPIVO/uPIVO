@@ -148,6 +148,35 @@ function renderInlineTokens(line: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
+const BULLET_LINE_PATTERN = /^\s*[-*•]\s+(.*)$/;
+
+type ParagraphSegment =
+  | { kind: 'list'; items: string[] }
+  | { kind: 'text'; lines: string[] };
+
+function splitParagraphIntoSegments(paragraph: string): ParagraphSegment[] {
+  const segments: ParagraphSegment[] = [];
+  for (const line of paragraph.split('\n')) {
+    const bulletMatch = BULLET_LINE_PATTERN.exec(line);
+    if (bulletMatch) {
+      const last = segments[segments.length - 1];
+      if (last && last.kind === 'list') {
+        last.items.push(bulletMatch[1]);
+      } else {
+        segments.push({ kind: 'list', items: [bulletMatch[1]] });
+      }
+    } else {
+      const last = segments[segments.length - 1];
+      if (last && last.kind === 'text') {
+        last.lines.push(line);
+      } else {
+        segments.push({ kind: 'text', lines: [line] });
+      }
+    }
+  }
+  return segments;
+}
+
 export function SafeMarkdownText({
   text,
   inline = false,
@@ -171,16 +200,42 @@ export function SafeMarkdownText({
   return (
     <div className={cn('flex flex-col gap-2.5', className)}>
       {paragraphs.map((paragraph, pIndex) => {
-        const lines = paragraph.split('\n');
+        const segments = splitParagraphIntoSegments(paragraph);
         return (
-          <p key={pIndex} className="m-0 break-words">
-            {lines.map((line, lIndex) => (
-              <Fragment key={lIndex}>
-                {lIndex > 0 && <br />}
-                {renderInlineTokens(line, `p${pIndex}-l${lIndex}`)}
-              </Fragment>
-            ))}
-          </p>
+          <Fragment key={pIndex}>
+            {segments.map((segment, sIndex) => {
+              if (segment.kind === 'list') {
+                return (
+                  <ul
+                    key={sIndex}
+                    className="my-0 list-disc space-y-1.5 pl-4"
+                  >
+                    {segment.items.map((item, iIndex) => (
+                      <li key={iIndex} className="break-words">
+                        {renderInlineTokens(
+                          item,
+                          `p${pIndex}-s${sIndex}-i${iIndex}`,
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                );
+              }
+              return (
+                <p key={sIndex} className="m-0 break-words">
+                  {segment.lines.map((line, lIndex) => (
+                    <Fragment key={lIndex}>
+                      {lIndex > 0 && <br />}
+                      {renderInlineTokens(
+                        line,
+                        `p${pIndex}-s${sIndex}-l${lIndex}`,
+                      )}
+                    </Fragment>
+                  ))}
+                </p>
+              );
+            })}
+          </Fragment>
         );
       })}
     </div>

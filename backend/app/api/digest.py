@@ -3,7 +3,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.security import check_user, require_query_user
@@ -13,12 +13,13 @@ from app.models.enums import DigestType
 from app.schemas.digest import (
     DigestCreateRequest,
     DigestDetailResponse,
+    DigestFavoriteUpdateRequest,
     DigestListItem,
     DigestSettingsResponse,
     DigestSettingsUpdateRequest,
     DigestToggleFavoriteResponse,
 )
-from app.services.digest import DigestService
+from app.services.digest import DigestFolderNotFoundError, DigestService
 from app.services.users import UnknownUserError
 
 router = APIRouter(prefix="/digests", tags=["Digests"])
@@ -163,6 +164,31 @@ def get_digest_detail(
     return digest
 
 
+@router.delete(
+    "/{digest_id}",
+    dependencies=[Depends(require_query_user)],
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Удалить дайджест",
+)
+def delete_digest(
+    digest_id: int,
+    user_id: Annotated[int, Query(description="ID пользователя", ge=1)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    """Удаляет собственный дайджест пользователя."""
+    service = DigestService(db)
+    try:
+        deleted = service.delete_digest(user_id, digest_id)
+    except UnknownUserError as exc:
+        raise HTTPException(status_code=404, detail="Unknown user") from exc
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Дайджест с ID {digest_id} не найден",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.patch(
     "/{digest_id}/favorite",
     dependencies=[Depends(require_query_user)],
@@ -173,24 +199,36 @@ def toggle_favorite(
     digest_id: int,
     user_id: Annotated[int, Query(description="ID пользователя", ge=1)],
     db: Annotated[Session, Depends(get_db)],
+    payload: Annotated[DigestFavoriteUpdateRequest | None, Body()] = None,
 ):
     """
-    Переключает флаг избранного.
+    Переключает флаг избранного или задаёт is_favorite / folder_id.
     Дайджесты в избранном НЕ удаляются по истечении 3 дней.
     """
     service = DigestService(db)
     try:
-        is_fav = service.toggle_favorite(user_id, digest_id)
+        result = service.toggle_favorite(user_id, digest_id, payload=payload)
     except UnknownUserError as exc:
         raise HTTPException(status_code=404, detail="Unknown user") from exc
-    if is_fav is None:
+    except DigestFolderNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Папка не найдена",
+        ) from exc
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Дайджест с ID {digest_id} не найден",
         )
+    is_fav, folder_id = result
     msg = (
         "Дайджест сохранён в избранное и не будет удален через 3 дня"
         if is_fav
         else "Дайджест удалён из избранного"
     )
-    return DigestToggleFavoriteResponse(id=digest_id, is_favorite=is_fav, message=msg)
+    return DigestToggleFavoriteResponse(
+        id=digest_id,
+        is_favorite=is_fav,
+        folder_id=folder_id,
+        message=msg,
+    )

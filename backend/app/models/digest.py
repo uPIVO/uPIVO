@@ -5,6 +5,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Identity,
     Index,
@@ -23,10 +24,12 @@ class Digest(Base):
     """Generated summary digest for a user."""
 
     __tablename__ = "digests"
+    __mapper_args__ = {"eager_defaults": False}
     __table_args__ = (
         Index("idx_digests_user_id", "user_id"),
         Index("idx_digests_created_at", "created_at"),
         Index("idx_digests_user_topic", "user_id", "topic"),
+        Index("ix_digests_folder_id", "folder_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -42,6 +45,13 @@ class Digest(Base):
     items_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     items_snapshot: Mapped[list[dict]] = mapped_column(JSON, nullable=False)
     is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    folder_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("folders.id", name="fk_digests_folder_id", ondelete="SET NULL"),
+        nullable=True,
+        server_default=FetchedValue(),
+        deferred=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=False), nullable=False, server_default=text("CURRENT_TIMESTAMP")
     )
