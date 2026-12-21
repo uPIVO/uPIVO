@@ -33,13 +33,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from sqlalchemy import case, func, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.ai.analysis_metadata import summary_lineage_fingerprint
 from app.ai.base import LLMError
@@ -145,6 +145,7 @@ async def run_common_analysis(
     session_factory: SessionFactory,
     ai_limit: int | None = DEFAULT_AI_LIMIT,
     concurrency: int = DEFAULT_AI_CONCURRENCY,
+    source_ids: Collection[int] | None = None,
     summarization_service: SummarizationService | None = None,
     importance_service: ImportanceService | None = None,
     repository: ContentUnitAnalysisRepository | None = None,
@@ -155,14 +156,18 @@ async def run_common_analysis(
     ``ai_limit`` ограничивает количество единиц за запуск; ``None`` — явный
     полный проход по всему backlog с соответствующей стоимостью платных
     вызовов. ``concurrency`` ограничивает число одновременно обрабатываемых
-    единиц контента. Единицы, не требующие ни анализа, ни подтверждения
-    статуса, лимит не занимают.
+    единиц контента. ``source_ids`` при передаче ограничивает обход единицами,
+    связанными с указанными источниками (кластер попадает в выборку, если хотя
+    бы одна его публикация принадлежит этому набору); ``None`` сохраняет
+    прежний глобальный обход. Единицы, не требующие ни анализа, ни
+    подтверждения статуса, лимит не занимают.
     """
     if ai_limit is not None and ai_limit < 1:
         raise ValueError("ai_limit must be >= 1")
     if isinstance(concurrency, bool) or concurrency < 1:
         raise ValueError("concurrency must be >= 1")
 
+    scoped_source_ids = frozenset(source_ids) if source_ids is not None else None
     analysis_repository = repository if repository is not None else ContentUnitAnalysisRepository()
     summarization = (
         summarization_service
@@ -180,6 +185,7 @@ async def run_common_analysis(
         summarization=summarization,
         importance=importance,
         limit=ai_limit,
+        source_ids=scoped_source_ids,
     )
     counters = _Counters(selected=len(units), skipped=invalid)
     if units:
@@ -225,6 +231,7 @@ def _select_units(
     summarization: SummarizationService,
     importance: ImportanceService,
     limit: int | None,
+    source_ids: frozenset[int] | None = None,
 ) -> tuple[list[_SelectedUnit], int]:
     """Детерминированно отобрать единицы, которые требуют работы.
 
@@ -236,7 +243,7 @@ def _select_units(
     selected: list[_SelectedUnit] = []
     invalid = 0
     with session_factory() as session:
-        for candidate in _iter_candidates(session):
+        for candidate in _iter_candidates(session, source_ids=source_ids):
             if not candidate.usable:
                 invalid += 1
                 continue
@@ -269,9 +276,16 @@ def _select_units(
     return selected, invalid
 
 
-def _iter_candidates(session: Session) -> Iterator[_Candidate]:
-    """Глобальный обход: сначала свежие кластеры, затем свежие одиночные публикации (id DESC)."""
-    clusters = session.execute(
+def _iter_candidates(
+    session: Session,
+    *,
+    source_ids: frozenset[int] | None = None,
+) -> Iterator[_Candidate]:
+    """Обход: сначала свежие кластеры, затем свежие одиночные публикации (id DESC)."""
+    if source_ids is not None and not source_ids:
+        return
+
+    cluster_stmt = (
         select(
             ContentCluster.id,
             func.max(case((FeedItem.processing_status.notin_(_ANALYZABLE_STATUSES), 1), else_=0)),
@@ -279,7 +293,24 @@ def _iter_candidates(session: Session) -> Iterator[_Candidate]:
         )
         .join(ClusterItem, ClusterItem.cluster_id == ContentCluster.id)
         .join(FeedItem, FeedItem.id == ClusterItem.feed_item_id)
-        .group_by(ContentCluster.id)
+    )
+    if source_ids is not None:
+        # Отдельные алиасы не дают EXISTS-подзапросу затенять внешние join'ы
+        # и сохраняют проверку всех участников кросс-источникового кластера.
+        scoped_item = aliased(FeedItem)
+        scoped_link = aliased(ClusterItem)
+        scoped_cluster = (
+            select(scoped_link.cluster_id)
+            .join(scoped_item, scoped_item.id == scoped_link.feed_item_id)
+            .where(
+                scoped_link.cluster_id == ContentCluster.id,
+                scoped_item.source_id.in_(source_ids),
+            )
+        )
+        cluster_stmt = cluster_stmt.where(scoped_cluster.exists())
+
+    clusters = session.execute(
+        cluster_stmt.group_by(ContentCluster.id)
         .having(func.count(FeedItem.id) >= 2)
         .order_by(ContentCluster.id.desc())
     ).all()
@@ -292,14 +323,14 @@ def _iter_candidates(session: Session) -> Iterator[_Candidate]:
         )
 
     member_cluster = select(ClusterItem.cluster_id).where(ClusterItem.feed_item_id == FeedItem.id)
-    items = session.execute(
-        select(FeedItem.id, FeedItem.processing_status)
-        .where(
-            FeedItem.processing_status.in_(_ANALYZABLE_STATUSES),
-            ~member_cluster.exists(),
-        )
-        .order_by(FeedItem.id.desc())
-    ).all()
+    item_stmt = select(FeedItem.id, FeedItem.processing_status).where(
+        FeedItem.processing_status.in_(_ANALYZABLE_STATUSES),
+        ~member_cluster.exists(),
+    )
+    if source_ids is not None:
+        item_stmt = item_stmt.where(FeedItem.source_id.in_(source_ids))
+
+    items = session.execute(item_stmt.order_by(FeedItem.id.desc())).all()
     for item_id, status in items:
         yield _Candidate(
             kind="feed_item",

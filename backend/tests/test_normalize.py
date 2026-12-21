@@ -240,6 +240,62 @@ def test_list_pending_uses_session_rows():
     assert list_pending_feed_items(session) == [pending]
 
 
+def test_list_pending_and_normalize_pending_source_ids_filter():
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE feed_items ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "source_id INTEGER NOT NULL, "
+                "external_id TEXT NOT NULL, "
+                "title TEXT, "
+                "body_text TEXT NOT NULL, "
+                "original_url TEXT NOT NULL, "
+                "author TEXT, "
+                "published_at DATETIME, "
+                "collected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "raw_payload TEXT, "
+                "extracted_entities TEXT, "
+                "content_hash TEXT, "
+                "summary TEXT, "
+                "importance_score REAL, "
+                "ai_metadata TEXT, "
+                "processing_status TEXT NOT NULL DEFAULT 'pending', "
+                "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "updated_at DATETIME, "
+                "comment_refresh_stage INTEGER NOT NULL DEFAULT 0, "
+                "last_comments_synced_at DATETIME)"
+            )
+        )
+    factory = sessionmaker(bind=engine)
+    try:
+        with factory() as session:
+            foreign = _item(id=None, source_id=2, external_id="f-1", raw_payload=["broken"])
+            own = _item(id=None, source_id=1, external_id="o-1")
+            session.add_all([foreign, own])
+            session.commit()
+
+            assert list_pending_feed_items(session, source_ids=set()) == []
+            assert [r.external_id for r in list_pending_feed_items(session, source_ids={1})] == [
+                "o-1"
+            ]
+            assert [r.external_id for r in list_pending_feed_items(session)] == ["f-1", "o-1"]
+
+            stats = normalize_pending(session, limit=1, source_ids={1})
+            assert stats.processed == 1
+            assert stats.failed == 0
+            session.commit()
+
+            assert foreign.processing_status is ProcessingStatus.PENDING
+            assert own.processing_status is ProcessingStatus.NORMALIZED
+    finally:
+        engine.dispose()
+
+
 def test_clean_text_keeps_transcript_newlines():
     assert clean_text("Hello from the transcript.\n\nThis is caption line two.") == (
         "Hello from the transcript.\n\nThis is caption line two."

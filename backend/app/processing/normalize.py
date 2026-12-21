@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -149,14 +150,18 @@ def list_pending_feed_items(
     *,
     limit: int | None = None,
     item_id: int | None = None,
+    source_ids: Collection[int] | None = None,
 ) -> list[FeedItem]:
     stmt = select(FeedItem)
     if item_id is not None:
         stmt = stmt.where(FeedItem.id == item_id)
     else:
-        stmt = stmt.where(FeedItem.processing_status == ProcessingStatus.PENDING).order_by(
-            FeedItem.id
-        )
+        if source_ids is not None and not source_ids:
+            return []
+        stmt = stmt.where(FeedItem.processing_status == ProcessingStatus.PENDING)
+        if source_ids is not None:
+            stmt = stmt.where(FeedItem.source_id.in_(source_ids))
+        stmt = stmt.order_by(FeedItem.id)
         if limit is not None:
             stmt = stmt.limit(limit)
     return list(session.scalars(stmt).all())
@@ -167,10 +172,19 @@ def normalize_pending(
     *,
     limit: int | None = None,
     item_id: int | None = None,
+    source_ids: Collection[int] | None = None,
     now: datetime | None = None,
 ) -> NormalizeStats:
     """Normalize pending feed_items. Caller commits. Skips non-pending rows."""
-    items = list_pending_feed_items(session, limit=limit, item_id=item_id)
+    if source_ids is None:
+        items = list_pending_feed_items(session, limit=limit, item_id=item_id)
+    else:
+        items = list_pending_feed_items(
+            session,
+            limit=limit,
+            item_id=item_id,
+            source_ids=source_ids,
+        )
     processed = 0
     failed = 0
     skipped = 0

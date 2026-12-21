@@ -22,6 +22,7 @@ from app.models.source import Source
 from app.models.source_comment import SourceComment
 from app.models.telegram_sync_state import TelegramSyncState
 from app.models.user import User
+from app.models.user_initial_run import UserInitialRun
 from app.models.user_interest import UserInterest
 from app.models.user_item_score import UserItemScore
 from app.models.user_source import UserSource
@@ -49,6 +50,7 @@ __all__ = [
     "SourceType",
     "TelegramSyncState",
     "User",
+    "UserInitialRun",
     "UserInterest",
     "UserItemScore",
     "UserSource",

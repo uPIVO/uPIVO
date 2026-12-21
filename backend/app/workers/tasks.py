@@ -17,9 +17,18 @@ import asyncio
 import logging
 from typing import Any
 
-from app.core.config import get_settings
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.db.session import get_engine
 from app.pipeline.lock import PipelineLockBusy
+from app.pipeline.onboarding_run import run_onboarding_initial_run
 from app.pipeline.run import run_shared_pipeline
+from app.services.onboarding_initial_run import (
+    ONBOARDING_INITIAL_RUN_TASK_NAME,
+    finalize_initial_run,
+    record_lock_retry,
+)
 from app.services.user_relevance import (
     UserRelevanceOutcome,
     UserRelevanceStatus,
@@ -59,9 +68,20 @@ def score_user_content_unit_task(self, user_id: int, kind: str, unit_id: int) ->
 
 
 @celery_app.task(name="relevance.score_content_unit_for_eligible_users")
-def score_content_unit_for_eligible_users_task(kind: str, unit_id: int) -> list[int]:
+def score_content_unit_for_eligible_users_task(
+    kind: str,
+    unit_id: int,
+    exclude_user_ids: list[int] | None = None,
+) -> list[int]:
     """Поставить персональные оценки для пользователей с доступом к единице."""
-    return build_default_service().score_content_unit_for_eligible_users(kind, unit_id)
+    service = build_default_service()
+    if exclude_user_ids is None:
+        return service.score_content_unit_for_eligible_users(kind, unit_id)
+    return service.score_content_unit_for_eligible_users(
+        kind,
+        unit_id,
+        exclude_user_ids=exclude_user_ids,
+    )
 
 
 @celery_app.task(name="relevance.recalculate_user")
@@ -128,6 +148,115 @@ def run_scheduled_pipeline_task() -> dict[str, Any]:
         payload["failed_sources"],
     )
     return payload
+
+
+def _default_session_factory() -> sessionmaker[Session]:
+    return sessionmaker(bind=get_engine())
+
+
+def _handle_onboarding_lock_busy(
+    task: Any,
+    *,
+    user_id: int,
+    generation: int,
+    retries: int,
+    task_id: str | None,
+    settings: Settings,
+    exc: PipelineLockBusy,
+) -> dict[str, Any]:
+    """Обработать занятую общую блокировку с ограниченным backoff и fencing."""
+    factory = _default_session_factory()
+    max_retries = settings.onboarding_initial_run_lock_max_retries
+    if retries >= max_retries:
+        with factory() as session:
+            updated = finalize_initial_run(
+                session,
+                user_id,
+                generation,
+                status="failed",
+                reason_code="lock_busy_exhausted",
+            )
+        if not updated:
+            return {
+                "user_id": user_id,
+                "generation": generation,
+                "status": "stale_generation",
+            }
+        logger.warning(
+            "Первичный запуск не дождался блокировки: user_id=%s generation=%s retries=%s",
+            user_id,
+            generation,
+            retries,
+        )
+        return {
+            "user_id": user_id,
+            "generation": generation,
+            "status": "failed",
+            "reason_code": "lock_busy_exhausted",
+        }
+
+    with factory() as session:
+        retry_count = record_lock_retry(
+            session,
+            user_id,
+            generation,
+            task_id=task_id,
+        )
+    if retry_count is None:
+        return {
+            "user_id": user_id,
+            "generation": generation,
+            "status": "stale_generation",
+        }
+
+    countdown = min(
+        settings.onboarding_initial_run_lock_backoff_max_seconds,
+        settings.onboarding_initial_run_lock_backoff_base_seconds * (2**retries),
+    )
+    logger.info(
+        "Первичный запуск ждёт общую блокировку: user_id=%s generation=%s "
+        "lock_retry=%s countdown=%ss",
+        user_id,
+        generation,
+        retry_count,
+        countdown,
+    )
+    raise task.retry(exc=exc, countdown=countdown, max_retries=max_retries)
+
+
+@celery_app.task(name=ONBOARDING_INITIAL_RUN_TASK_NAME, bind=True)
+def run_onboarding_initial_run_task(self, user_id: int, generation: int) -> dict[str, Any]:
+    """On-demand первичный запуск контента и AI после завершения онбординга.
+
+    Задача намеренно НЕ регистрируется в ``build_beat_schedule()``.
+    Автоматические повторы выполняются только при ``PipelineLockBusy`` с
+    экспоненциальным backoff до ``onboarding_initial_run_lock_max_retries``.
+    """
+    settings = get_settings()
+    request = getattr(self, "request", None)
+    raw_task_id = getattr(request, "id", None)
+    task_id = str(raw_task_id) if raw_task_id is not None else None
+    retries = int(getattr(request, "retries", 0) or 0)
+    try:
+        result = asyncio.run(
+            run_onboarding_initial_run(
+                user_id,
+                generation,
+                settings=settings,
+                task_id=task_id,
+            )
+        )
+    except PipelineLockBusy as exc:
+        return _handle_onboarding_lock_busy(
+            self,
+            user_id=user_id,
+            generation=generation,
+            retries=retries,
+            task_id=task_id,
+            settings=settings,
+            exc=exc,
+        )
+    return result.as_dict()
 
 
 @celery_app.task(name="comments.refresh_staged")

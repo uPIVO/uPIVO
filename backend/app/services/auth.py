@@ -18,6 +18,7 @@ from app.models.feed_item_folder import FeedItemFolder
 from app.models.feedback import Feedback
 from app.models.folder import Folder
 from app.models.user import User
+from app.models.user_initial_run import UserInitialRun
 from app.models.user_interest import UserInterest
 from app.models.user_item_score import UserItemScore
 from app.models.user_source import UserSource
@@ -121,6 +122,7 @@ def delete_user_account(session: Session, user_id: int) -> None:
     has_scores = has_table(session, "user_item_scores")
     has_interests = has_table(session, "user_interests")
     has_user_sources = has_table(session, "user_sources")
+    has_initial_runs = has_table(session, "user_initial_runs")
 
     try:
         if has_digests:
@@ -158,6 +160,9 @@ def delete_user_account(session: Session, user_id: int) -> None:
 
         if has_user_sources:
             session.execute(delete(UserSource).where(UserSource.user_id == user_id))
+
+        if has_initial_runs:
+            session.execute(delete(UserInitialRun).where(UserInitialRun.user_id == user_id))
 
         session.execute(delete(User).where(User.id == user_id))
         session.commit()
