@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Literal
 
@@ -98,6 +99,16 @@ class Settings(BaseSettings):
     community_opinion_min_comments: int = Field(default=3, ge=1)
     youtube_api_key: SecretStr = SecretStr("")
     digest_display_timezone: str = "Europe/Moscow"
+    # Параметры безопасной проверки и кэширования ссылок источников (007-universal-source-links).
+    source_verify_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
+    source_verify_max_bytes: int = Field(default=2 * 1024 * 1024, gt=0, le=10 * 1024 * 1024)
+    source_verify_max_redirects: int = Field(default=5, ge=0, le=10)
+    source_verify_cache_ttl_seconds: int = Field(default=24 * 60 * 60, gt=0)
+    source_verify_user_rate_limit_per_min: int = Field(default=15, gt=0)
+    source_verify_guest_ip_rate_limit_per_min: int = Field(default=8, gt=0)
+    source_preview_guest_ip_rate_limit_per_min: int = Field(default=30, gt=0)
+    source_verification_proxy_url: SecretStr = SecretStr("")
+    trusted_proxy_cidrs: str = ""
     _media_dir_fallback_warned: bool = PrivateAttr(default=False)
 
     @field_validator("auth_cookie_samesite", mode="before")
@@ -127,6 +138,17 @@ class Settings(BaseSettings):
         if self.app_env.strip().lower() == "development":
             return list(DEV_DEFAULT_CORS_ORIGINS)
         return []
+
+    @property
+    def resolved_trusted_proxy_cidrs(self) -> tuple[IPv4Network | IPv6Network, ...]:
+        """Разбирает список доверенных CIDR прокси из TRUSTED_PROXY_CIDRS."""
+        cidrs: list[IPv4Network | IPv6Network] = []
+        for raw in self.trusted_proxy_cidrs.split(","):
+            item = raw.strip()
+            if not item:
+                continue
+            cidrs.append(ip_network(item, strict=False))
+        return tuple(cidrs)
 
     @property
     def resolved_media_storage_dir(self) -> str:
