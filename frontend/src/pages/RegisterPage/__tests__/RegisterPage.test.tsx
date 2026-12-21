@@ -265,7 +265,9 @@ describe('RegisterPage', () => {
     expect(store.getState().ui.toast?.message).toContain(
       'часть настроек не перенеслась',
     );
-    expect(store.getState().ui.toast?.message).toContain('источники: 1');
+    expect(store.getState().ui.toast?.message).toContain(
+      'источники: @dev_news (Server Error)',
+    );
     expect(localStorage.getItem('upivo_guest_v1')).not.toBeNull();
     expect(requestSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ url: '/api/onboarding/complete' }),

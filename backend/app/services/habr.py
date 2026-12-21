@@ -13,6 +13,7 @@ from app.models.enums import SourceType
 from app.models.feed_item import FeedItem
 from app.models.source import Source
 from app.schemas.habr import HabrArticlePayload, HabrSyncResponse
+from app.services.source_parsing import is_supported_habr_rss_url
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,13 @@ class HabrService:
         return self.client.get_full_article_content, False
 
     async def sync_publications(
-        self, pages: int = 1, sort: str = "date", limit: int | None = None
+        self,
+        pages: int = 1,
+        sort: str = "date",
+        limit: int | None = None,
+        *,
+        source_id: int | None = None,
+        rss_url: str | None = None,
     ) -> HabrSyncResponse:
         """Собрать статьи Habr, сохраняя каждую страницу отдельно.
 
@@ -44,34 +51,49 @@ class HabrService:
         завершается до загрузки полных текстов, а страница коммитится сразу
         после сохранения: сбой следующей страницы не уничтожает уже сохранённое
         и не держит транзакцию открытой во время HTTP.
+
+        Если переданы ``source_id`` и ``rss_url``, сбор идёт напрямую из указанной
+        канонической RSS-ленты без обращения к ``/kek/v2/articles`` и без изменения
+        общего источника ``habr:articles``.
         """
         if limit is not None and limit < 1:
             raise ValueError("limit must be >= 1")
-        source_id = self.db.scalar(
-            insert(Source)
-            .values(
-                type=SourceType.HABR,
-                name="Habr",
-                canonical_url=HabrClient.RSS_URL,
-                external_id="habr:articles",
+        if (source_id is None) != (rss_url is None):
+            raise ValueError("source_id and rss_url must be provided together")
+        if rss_url is not None and not is_supported_habr_rss_url(rss_url):
+            raise ValueError("Unsupported Habr RSS URL")
+
+        use_rss_feed = rss_url is not None
+        if source_id is None:
+            source_id = self.db.scalar(
+                insert(Source)
+                .values(
+                    type=SourceType.HABR,
+                    name="Habr",
+                    canonical_url=HabrClient.RSS_URL,
+                    external_id="habr:articles",
+                )
+                .on_conflict_do_update(
+                    index_elements=[Source.external_id],
+                    index_where=Source.type == SourceType.HABR,
+                    set_={"canonical_url": HabrClient.RSS_URL},
+                )
+                .returning(Source.id)
             )
-            .on_conflict_do_update(
-                index_elements=[Source.external_id],
-                index_where=Source.type == SourceType.HABR,
-                set_={"canonical_url": HabrClient.RSS_URL},
-            )
-            .returning(Source.id)
-        )
-        # Источник фиксируется до первой сетевой операции.
-        self.db.commit()
+            # Источник фиксируется до первой сетевой операции.
+            self.db.commit()
 
         fetched = saved = skipped = 0
         seen: set[str] = set()
         remaining = limit
-        for page in range(1, pages + 1):
+        total_pages = 1 if use_rss_feed else pages
+        for page in range(1, total_pages + 1):
             if remaining == 0:
                 break
-            data = await self.client.get_articles_page(page=page, sort=sort)
+            if use_rss_feed and rss_url is not None:
+                data = await self.client.fetch_rss_feed(rss_url, limit=limit)
+            else:
+                data = await self.client.get_articles_page(page=page, sort=sort)
             article_ids = [str(article_id) for article_id in data.get("articleIds", [])]
             if remaining is not None:
                 article_ids = article_ids[:remaining]

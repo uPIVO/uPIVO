@@ -168,17 +168,75 @@ def test_sync_source_delegates_to_habr_service(monkeypatch):
         def __init__(self, session):
             calls.append(session)
 
-        async def sync_publications(self, limit=None):
-            calls.append(limit)
+        async def sync_publications(self, limit=None, *, source_id=None, rss_url=None):
+            calls.append((limit, source_id, rss_url))
             return SimpleNamespace(fetched=5, saved=2)
 
     monkeypatch.setattr(source_sync, "HabrService", FakeHabrService)
     result = asyncio.run(source_sync.sync_source(30, session_factory=factory, limit=3))
-    assert calls == [sessions[-1], 3]
+    assert calls == [sessions[-1], (3, 30, HabrClient.RSS_URL)]
     assert result == SourceSyncResult(
         source_id=30, source_type="habr", status="collected",
         fetched=5, saved=2, inserted=2, updated=0,
     )
+
+
+@pytest.mark.parametrize(
+    ("ext_id", "rss_url"),
+    [
+        ("habr:hub:python", "https://habr.com/ru/rss/hubs/python/articles/"),
+        ("habr:user:alice", "https://habr.com/ru/rss/users/alice/publications/articles/"),
+        ("habr:company:yandex", "https://habr.com/ru/rss/companies/yandex/articles/"),
+        ("habr:flow:develop", "https://habr.com/ru/rss/flows/develop/articles/"),
+    ],
+)
+def test_sync_source_accepts_multifeed_habr_urls(monkeypatch, ext_id, rss_url):
+    source = SimpleNamespace(
+        id=31, type=SourceType.HABR, canonical_url=rss_url, external_id=ext_id,
+    )
+    calls = []
+
+    def factory():
+        return _SourceSession(source)
+
+    class FakeHabrService:
+        def __init__(self, _session):
+            pass
+
+        async def sync_publications(self, limit=None, *, source_id=None, rss_url=None):
+            calls.append((limit, source_id, rss_url))
+            return SimpleNamespace(fetched=3, saved=3)
+
+    monkeypatch.setattr(source_sync, "HabrService", FakeHabrService)
+    result = asyncio.run(source_sync.sync_source(31, session_factory=factory, limit=5))
+    assert calls == [(5, 31, rss_url)]
+    assert result.status == "collected"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://habr.com/ru/news/",
+        "https://habr.com/ru/articles/12345/",
+        "https://evil.example/ru/rss/articles/",
+    ],
+)
+def test_sync_source_skips_non_rss_habr_urls(monkeypatch, bad_url):
+    source = SimpleNamespace(
+        id=32, type=SourceType.HABR, canonical_url=bad_url, external_id="habr:articles",
+    )
+
+    def factory():
+        return _SourceSession(source)
+
+    class UnexpectedHabrService:
+        def __init__(self, _session):
+            raise AssertionError("HabrService must not be called for unsupported URL")
+
+    monkeypatch.setattr(source_sync, "HabrService", UnexpectedHabrService)
+    result = asyncio.run(source_sync.sync_source(32, session_factory=factory))
+    assert result.status == "skipped"
+    assert result.reason == "unsupported Habr URL"
 
 
 def test_sync_source_delegates_to_telegram_service(monkeypatch):
@@ -342,7 +400,7 @@ def test_sync_source_propagates_limit_to_media_and_comments_batch(
             def __init__(self, _session):
                 pass
 
-            async def sync_publications(self, limit=None):
+            async def sync_publications(self, limit=None, *, source_id=None, rss_url=None):
                 return SimpleNamespace(fetched=1, saved=1)
 
         monkeypatch.setattr(source_sync, "HabrService", FakeHabr)

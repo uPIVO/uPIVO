@@ -106,10 +106,18 @@ export function RegisterPage() {
           const migratedSources = migration?.migratedSources ?? 0;
           const failedSources = migration?.failedSources ?? 0;
           const failedInterests = migration?.failedInterests ?? 0;
+          const failedSourceDetails = migration?.failedSourceDetails ?? [];
           if (failedSources > 0 || failedInterests > 0) {
             const parts: string[] = [];
             if (failedSources > 0) {
-              parts.push(`источники: ${failedSources}`);
+              if (failedSourceDetails.length > 0) {
+                const detailsText = failedSourceDetails
+                  .map((item) => `${item.name} (${item.reason})`)
+                  .join('; ');
+                parts.push(`источники: ${detailsText}`);
+              } else {
+                parts.push(`источники: ${failedSources}`);
+              }
             }
             if (failedInterests > 0) {
               parts.push(`интересы: ${failedInterests}`);

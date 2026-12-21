@@ -241,16 +241,51 @@ def test_attach_source_reuses_one_global_row(api):
 
     assert first.status_code == 201
     assert second.status_code == 201
-    assert again.status_code == 200
-    assert first.json()["source_id"] == second.json()["source_id"] == again.json()["source_id"]
+    assert again.status_code == 409
+    source_id = first.json()["source_id"]
+    assert second.json()["source_id"] == source_id
     assert first.json()["enabled"] is True
     assert first.json()["type"] == "youtube"
     assert first.json()["canonical_url"] == CHANNEL_URL
     assert first.json()["external_id"] == CHANNEL_ID
     assert first.json()["name"] == "Google for Developers"
-    assert again.json()["id"] == first.json()["id"]
+    assert again.json() == {
+        "detail": "Вы уже подписаны на этот источник",
+        "code": "source_already_subscribed",
+        "existing_source_id": source_id,
+        "existing_enabled": True,
+    }
     assert _count(factory, "sources") == 1
     assert _count(factory, "user_sources") == 2
+
+
+def test_attach_disabled_duplicate_returns_409_and_patch_reenables(api):
+    client, factory = api
+    user_id = _add_user(factory, "disabled@example.com")
+    payload = {"type": "youtube", "url": CHANNEL_URL}
+
+    attached = client.post(f"/api/users/{user_id}/sources", json=payload)
+    assert attached.status_code == 201
+    source_id = attached.json()["source_id"]
+
+    disabled = client.patch(f"/api/users/{user_id}/sources/{source_id}", json={"enabled": False})
+    assert disabled.status_code == 200
+    assert disabled.json()["enabled"] is False
+
+    duplicate = client.post(f"/api/users/{user_id}/sources", json=payload)
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {
+        "detail": "Этот источник уже добавлен, но отключён. Включите его повторно.",
+        "code": "source_already_exists_disabled",
+        "existing_source_id": source_id,
+        "existing_enabled": False,
+    }
+
+    reenabled = client.patch(f"/api/users/{user_id}/sources/{source_id}", json={"enabled": True})
+    assert reenabled.status_code == 200
+    assert reenabled.json()["enabled"] is True
+    assert _count(factory, "sources") == 1
+    assert _count(factory, "user_sources") == 1
 
 
 def test_disable_source_keeps_the_global_row(api):
@@ -286,16 +321,198 @@ def test_telegram_attach_canonicalizes_aliases_and_rejects_unrelated_urls(api):
         f"/api/users/{user_id}/sources",
         json={"type": "telegram", "url": "https://t.me/examplechannel"},
     )
+    at_alias = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "telegram", "url": "@ExampleChannel"},
+    )
+    post_alias = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "telegram", "url": "https://t.me/examplechannel/123?single"},
+    )
+    private_ch = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "telegram", "url": "https://t.me/c/1234567890/42"},
+    )
+    private_dup = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "telegram", "url": "-1001234567890"},
+    )
     invalid = client.post(
         f"/api/users/{user_id}/sources",
         json={"type": "telegram", "url": "https://example.com/examplechannel"},
     )
     assert first.status_code == 201
-    assert again.status_code == 200
-    assert first.json()["source_id"] == again.json()["source_id"]
+    source_id = first.json()["source_id"]
     assert first.json()["canonical_url"] == "https://t.me/examplechannel"
+    assert first.json()["external_id"] is None
+    assert first.json()["name"] == "@examplechannel"
+    for dup in (again, at_alias, post_alias):
+        assert dup.status_code == 409
+        assert dup.json() == {
+            "detail": "Вы уже подписаны на этот источник",
+            "code": "source_already_subscribed",
+            "existing_source_id": source_id,
+            "existing_enabled": True,
+        }
+    assert private_ch.status_code == 201
+    assert private_ch.json()["canonical_url"] == "-1001234567890"
+    assert private_ch.json()["external_id"] is None
+    assert private_ch.json()["name"] == "-1001234567890"
+    assert private_dup.status_code == 409
+    assert private_dup.json()["existing_source_id"] == private_ch.json()["source_id"]
     assert invalid.status_code == 422
-    assert _count(factory, "sources") == 1
+    assert _count(factory, "sources") == 2
+
+
+def test_attach_platform_mismatch_and_multifeed_sources(api, monkeypatch):
+    import httpx
+
+    from app.core.safe_http import SafeFetchResult
+
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr("app.services.source_verification._write_cache", lambda _k, _v: None)
+    monkeypatch.setattr(
+        "app.services.source_verification._enforce_verify_rate_limit",
+        lambda _a: None,
+    )
+
+    def _fake_fetch(url: str, **_kwargs):
+        if "youtube.com/@veritasium" in url:
+            body = (
+                f'<html><head><meta property="og:title" content="Veritasium - YouTube">'
+                f'<link rel="canonical" href="{CHANNEL_URL}"></head></html>'
+            ).encode()
+            return SafeFetchResult(
+                status_code=200,
+                final_url=url,
+                headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+                body=body,
+            )
+        rss_xml = (
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f"<rss><channel><title>Хабр / {url.split('/')[-3]}</title></channel></rss>"
+        ).encode()
+        return SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "application/rss+xml; charset=utf-8"}),
+            body=rss_xml,
+        )
+
+    monkeypatch.setattr("app.services.source_verification.safe_fetch_bounded", _fake_fetch)
+
+    client, factory = api
+    user_id = _add_user(factory, "multi@example.com")
+
+    mismatch = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "habr", "url": "https://t.me/durov"},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["detail"] == "Ссылка не соответствует выбранной платформе."
+
+    # Reddit shorthand + aliases
+    r1 = client.post(f"/api/users/{user_id}/sources", json={"type": "reddit", "url": "r/Python"})
+    assert r1.status_code == 201
+    assert r1.json()["canonical_url"] == "https://www.reddit.com/r/python/"
+    r_dup = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "reddit", "url": "https://old.reddit.com/r/python/comments/abc123/post/"},
+    )
+    assert r_dup.status_code == 409
+    assert r_dup.json()["code"] == "source_already_subscribed"
+    assert r_dup.json()["existing_source_id"] == r1.json()["source_id"]
+
+    # Habr 5 feed kinds
+    habr_inputs = [
+        ("https://habr.com/ru/articles/", "habr:articles"),
+        ("habr.com/en/hubs/python/top/daily/", "habr:hub:python"),
+        ("https://habr.com/ru/users/someauthor/", "habr:user:someauthor"),
+        ("https://habr.com/ru/companies/yandex/blog/", "habr:company:yandex"),
+        ("https://habr.com/ru/flows/develop/articles/", "habr:flow:develop"),
+    ]
+    for raw_url, expected_ext in habr_inputs:
+        resp = client.post(f"/api/users/{user_id}/sources", json={"type": "habr", "url": raw_url})
+        assert resp.status_code == 201, f"{raw_url}: {resp.status_code} {resp.text}"
+        assert resp.json()["external_id"] == expected_ext
+
+    # YouTube @handle resolved to UC...
+    yt = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "youtube", "url": "https://www.youtube.com/@veritasium/videos"},
+    )
+    assert yt.status_code == 201
+    assert yt.json()["external_id"] == CHANNEL_ID
+    assert yt.json()["canonical_url"] == CHANNEL_URL
+    assert yt.json()["name"] == "Veritasium"
+    assert _count(factory, "sources") == 7
+
+
+def test_source_endpoints_map_429_and_503_errors(api, monkeypatch):
+    from app.services.source_verification import (
+        SANITIZED_503_MESSAGE,
+        SourceRateLimitError,
+        SourceVerificationUnavailableError,
+    )
+
+    client, factory = api
+    user_id = _add_user(factory, "errors@example.com")
+    headers = {"Authorization": f"Bearer {_token(user_id)}"}
+
+    # Seed one source to test PATCH
+    attached = client.post(f"/api/users/{user_id}/sources", json={"type": "reddit", "url": "r/go"})
+    assert attached.status_code == 201
+    source_id = attached.json()["source_id"]
+
+    monkeypatch.setattr(
+        "app.services.user_sources.verify_and_resolve_source",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(SourceRateLimitError(42)),
+    )
+    for resp in (
+        client.raw.post(
+            "/api/sources/preview",
+            headers=headers,
+            json={"url": "https://habr.com/ru/hubs/python/"},
+        ),
+        client.post(
+            f"/api/users/{user_id}/sources",
+            json={"type": "habr", "url": "https://habr.com/ru/hubs/python/"},
+        ),
+        client.patch(
+            f"/api/users/{user_id}/sources/{source_id}",
+            json={"url": "https://habr.com/ru/hubs/python/"},
+        ),
+    ):
+        assert resp.status_code == 429
+        assert resp.headers["Retry-After"] == "42"
+        assert resp.json() == {
+            "detail": "Слишком много проверок источников. Попробуйте снова через 42 сек.",
+            "retry_after_seconds": 42,
+        }
+
+    monkeypatch.setattr(
+        "app.services.user_sources.verify_and_resolve_source",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            SourceVerificationUnavailableError(SANITIZED_503_MESSAGE)
+        ),
+    )
+    for resp in (
+        client.raw.post(
+            "/api/sources/preview",
+            headers=headers,
+            json={"url": "https://habr.com/ru/hubs/python/"},
+        ),
+        client.post(
+            f"/api/users/{user_id}/sources",
+            json={"type": "habr", "url": "https://habr.com/ru/hubs/python/"},
+        ),
+        client.patch(
+            f"/api/users/{user_id}/sources/{source_id}",
+            json={"url": "https://habr.com/ru/hubs/python/"},
+        ),
+    ):
+        assert resp.status_code == 503
+        assert resp.json() == {"detail": SANITIZED_503_MESSAGE}
 
 
 def test_reddit_attach_rejects_unrelated_site_url(api):
@@ -391,3 +608,39 @@ def test_put_feed_item_in_topic(api):
     assert _count(factory, "feed_items") == 1
     assert removed.status_code == 204
     assert after.json()[0]["feed_item_ids"] == []
+
+
+@pytest.mark.parametrize(
+    ("bad_url", "expected_detail"),
+    [
+        ("", "Укажите ссылку на источник."),
+        (
+            "https://t.me/" + "a" * 4097,
+            "Некорректный формат ссылки. Укажите публичную ссылку "
+            "Telegram, Habr, Reddit или YouTube.",
+        ),
+    ],
+)
+def test_source_endpoints_return_russian_422_for_empty_and_overlong_url(
+    api, bad_url: str, expected_detail: str
+):
+    client, factory = api
+    user_id = _add_user(factory, "ru422@example.com")
+    headers = {"Authorization": f"Bearer {_token(user_id)}"}
+    attached = client.post(f"/api/users/{user_id}/sources", json={"type": "reddit", "url": "r/go"})
+    assert attached.status_code == 201
+    source_id = attached.json()["source_id"]
+
+    for resp in (
+        client.raw.post("/api/sources/preview", headers=headers, json={"url": bad_url}),
+        client.post(
+            f"/api/users/{user_id}/sources",
+            json={"type": "telegram", "url": bad_url},
+        ),
+        client.patch(
+            f"/api/users/{user_id}/sources/{source_id}",
+            json={"url": bad_url},
+        ),
+    ):
+        assert resp.status_code == 422
+        assert resp.json() == {"detail": expected_detail}

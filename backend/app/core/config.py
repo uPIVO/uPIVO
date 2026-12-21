@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Literal
 
@@ -26,6 +27,19 @@ def default_local_media_dir() -> Path:
     xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
     base = Path(xdg_cache) if xdg_cache and os.path.isabs(xdg_cache) else Path.home() / ".cache"
     return base / "upivo" / "media"
+
+
+def _parse_trusted_proxy_cidrs(raw_value: str) -> tuple[IPv4Network | IPv6Network, ...]:
+    cidrs: list[IPv4Network | IPv6Network] = []
+    for raw in raw_value.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        try:
+            cidrs.append(ip_network(item, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"Некорректный CIDR в TRUSTED_PROXY_CIDRS: {item!r}") from exc
+    return tuple(cidrs)
 
 
 def _is_dir_writable(path: Path) -> bool:
@@ -108,6 +122,16 @@ class Settings(BaseSettings):
     community_opinion_min_comments: int = Field(default=3, ge=1)
     youtube_api_key: SecretStr = SecretStr("")
     digest_display_timezone: str = "Europe/Moscow"
+    # Параметры безопасной проверки и кэширования ссылок источников (007-universal-source-links).
+    source_verify_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
+    source_verify_max_bytes: int = Field(default=2 * 1024 * 1024, gt=0, le=10 * 1024 * 1024)
+    source_verify_max_redirects: int = Field(default=5, ge=0, le=10)
+    source_verify_cache_ttl_seconds: int = Field(default=24 * 60 * 60, gt=0)
+    source_verify_user_rate_limit_per_min: int = Field(default=15, gt=0)
+    source_verify_guest_ip_rate_limit_per_min: int = Field(default=8, gt=0)
+    source_preview_guest_ip_rate_limit_per_min: int = Field(default=30, gt=0)
+    source_verification_proxy_url: SecretStr = SecretStr("")
+    trusted_proxy_cidrs: str = ""
     _media_dir_fallback_warned: bool = PrivateAttr(default=False)
 
     @field_validator("auth_cookie_samesite", mode="before")
@@ -115,6 +139,12 @@ class Settings(BaseSettings):
     def _normalize_samesite(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
+        return value
+
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def _validate_trusted_proxy_cidrs(cls, value: str) -> str:
+        _parse_trusted_proxy_cidrs(value)
         return value
 
     @property
@@ -137,6 +167,11 @@ class Settings(BaseSettings):
         if self.app_env.strip().lower() == "development":
             return list(DEV_DEFAULT_CORS_ORIGINS)
         return []
+
+    @property
+    def resolved_trusted_proxy_cidrs(self) -> tuple[IPv4Network | IPv6Network, ...]:
+        """Разбирает список доверенных CIDR прокси из TRUSTED_PROXY_CIDRS."""
+        return _parse_trusted_proxy_cidrs(self.trusted_proxy_cidrs)
 
     @property
     def resolved_media_storage_dir(self) -> str:

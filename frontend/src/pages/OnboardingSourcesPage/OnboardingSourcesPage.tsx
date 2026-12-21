@@ -10,8 +10,12 @@ import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
 import {
+  addGuestSourceLink,
+  findGuestSourceDuplicate,
+  updateGuestSourceLink,
+} from '@/guest/guestSandboxHelpers';
+import {
   loadGuestState,
-  nextGuestNegativeId,
   updateGuestState,
   type GuestSource,
 } from '@/guest/guestStorage';
@@ -21,15 +25,23 @@ import {
   addSourceThunk,
   deleteSourceThunk,
   loadSourcesThunk,
+  updateSourceThunk,
 } from '@/store/sourcesSlice';
-import type { SourceType } from '@/types/api';
-import { parseLocalSourceUrl } from '@/utils/sourceUrl';
+import {
+  SOURCE_CONFLICT_CODES,
+  type SourceType,
+} from '@/types/api';
+import {
+  parseLocalSourceUrl,
+  SOURCE_ERROR_MESSAGES,
+} from '@/utils/sourceUrl';
 
 interface DisplaySourceItem {
   id: number;
   name: string;
   url: string;
   type: SourceType;
+  enabled: boolean;
 }
 
 export function OnboardingSourcesPage() {
@@ -44,6 +56,10 @@ export function OnboardingSourcesPage() {
   );
   const [urlInput, setUrlInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [disabledDuplicateId, setDisabledDuplicateId] = useState<number | null>(
+    null,
+  );
+  const [enablingDuplicate, setEnablingDuplicate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const previewAbortRef = useRef<AbortController | null>(null);
@@ -74,57 +90,30 @@ export function OnboardingSourcesPage() {
         name: source.name,
         url: source.url,
         type: source.type,
+        enabled: source.enabled,
       }))
     : authSources.map((source) => ({
         id: source.source_id,
         name: source.name,
         url: source.canonical_url,
         type: source.type,
+        enabled: source.enabled,
       }));
 
   const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
-
-    if (isGuest) {
-      const parsed = parseLocalSourceUrl(urlInput);
-      if (!parsed.ok) {
-        setError(parsed.error);
-        return;
-      }
-
-      const duplicate = guestSources.some(
-        (source) =>
-          source.url.toLowerCase() === parsed.value.canonicalUrl.toLowerCase(),
-      );
-      if (duplicate) {
-        setError('Этот источник уже добавлен');
-        return;
-      }
-
-      const nextState = updateGuestState((current) => {
-        const nextSource: GuestSource = {
-          id: nextGuestNegativeId(current.sources),
-          type: parsed.value.platform,
-          url: parsed.value.canonicalUrl,
-          name: parsed.value.name,
-          enabled: true,
-          status: 'active',
-          createdAt: new Date().toISOString(),
-        };
-        return {
-          ...current,
-          sources: [nextSource, ...current.sources],
-        };
-      });
-      setGuestSources(nextState.sources);
-      setUrlInput('');
-      return;
-    }
+    setDisabledDuplicateId(null);
 
     const trimmed = urlInput.trim();
     if (!trimmed) {
-      setError('Введите ссылку на источник');
+      setError(SOURCE_ERROR_MESSAGES.EMPTY);
+      return;
+    }
+
+    const parsed = parseLocalSourceUrl(trimmed);
+    if (!parsed.ok) {
+      setError(parsed.error);
       return;
     }
 
@@ -138,6 +127,34 @@ export function OnboardingSourcesPage() {
       if (!mountedRef.current || controller.signal.aborted) {
         return;
       }
+
+      if (isGuest) {
+        const duplicate = findGuestSourceDuplicate(
+          preview.platform,
+          preview.canonical_url,
+        );
+        if (duplicate) {
+          if (duplicate.enabled) {
+            setError('Вы уже подписаны на этот источник');
+          } else {
+            setError(
+              'Этот источник уже добавлен, но отключён. Включите его повторно.',
+            );
+            setDisabledDuplicateId(duplicate.source_id);
+          }
+          return;
+        }
+
+        addGuestSourceLink(
+          preview.platform,
+          preview.canonical_url,
+          preview.name,
+        );
+        setGuestSources(loadGuestState().sources);
+        setUrlInput('');
+        return;
+      }
+
       const result = await dispatch(
         addSourceThunk({
           type: preview.platform,
@@ -151,18 +168,23 @@ export function OnboardingSourcesPage() {
       if (addSourceThunk.fulfilled.match(result)) {
         setUrlInput('');
       } else if (!result.meta.aborted) {
-        setError(result.payload ?? 'Не удалось добавить источник');
+        const payload = result.payload;
+        setError(payload?.message ?? 'Не удалось добавить источник');
+        if (
+          payload?.status === 409 &&
+          (payload.existingEnabled === false ||
+            payload.code === SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED) &&
+          payload.existingSourceId !== undefined
+        ) {
+          setDisabledDuplicateId(payload.existingSourceId);
+        }
       }
     } catch (err: unknown) {
       if (isAbortError(err) || !mountedRef.current || controller.signal.aborted) {
         return;
       }
       if (err instanceof ApiError) {
-        setError(
-          err.status === 422
-            ? 'Поддерживаются ссылки Telegram, Habr, Reddit и YouTube'
-            : err.detail,
-        );
+        setError(err.detail);
       } else {
         setError('Не удалось проверить ссылку');
       }
@@ -176,8 +198,50 @@ export function OnboardingSourcesPage() {
     }
   };
 
+  const handleEnableDuplicate = async () => {
+    if (disabledDuplicateId === null) {
+      return;
+    }
+
+    if (isGuest) {
+      const updated = updateGuestSourceLink(disabledDuplicateId, {
+        enabled: true,
+      });
+      if (updated) {
+        setGuestSources(loadGuestState().sources);
+      }
+      setError(null);
+      setDisabledDuplicateId(null);
+      setUrlInput('');
+      return;
+    }
+
+    setEnablingDuplicate(true);
+    try {
+      const result = await dispatch(
+        updateSourceThunk({
+          sourceId: disabledDuplicateId,
+          payload: { enabled: true },
+        }),
+      );
+      if (updateSourceThunk.fulfilled.match(result)) {
+        setError(null);
+        setDisabledDuplicateId(null);
+        setUrlInput('');
+      } else if (!result.meta.aborted) {
+        setError(result.payload?.message ?? 'Не удалось включить источник');
+        setDisabledDuplicateId(null);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setEnablingDuplicate(false);
+      }
+    }
+  };
+
   const handleRemove = async (itemId: number) => {
     setError(null);
+    setDisabledDuplicateId(null);
     if (isGuest) {
       const nextState = updateGuestState((current) => ({
         ...current,
@@ -233,21 +297,39 @@ export function OnboardingSourcesPage() {
           <FormField
             id="onboarding-source-url"
             label="Ссылка на источник"
-            type="url"
+            type="text"
             inputMode="url"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
             leftElement={<Link2 className="size-4" strokeWidth={1.8} aria-hidden="true" />}
-            placeholder="t.me/channel или habr.com/..."
+            placeholder="@channel, t.me/..., habr.com/..., r/..., youtube.com/@..."
+            hint="Telegram (@channel или t.me/...), Habr, Reddit (r/name) и YouTube (@handle или /channel/UC...)"
             value={urlInput}
             error={error}
-            disabled={submitting}
+            disabled={submitting || enablingDuplicate}
             onChange={(event) => {
               setUrlInput(event.target.value);
               if (error) setError(null);
+              if (disabledDuplicateId !== null) setDisabledDuplicateId(null);
             }}
           />
+          {disabledDuplicateId !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={enablingDuplicate}
+              onClick={() => {
+                void handleEnableDuplicate();
+              }}
+              className="h-11 min-h-11 w-full rounded-button border-border-default bg-surface-elevated px-4 text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
+            >
+              {enablingDuplicate ? 'Включаем…' : 'Включить источник'}
+            </Button>
+          )}
           <Button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || enablingDuplicate}
             className="h-12 min-h-11 w-full rounded-button border-0 bg-surface-subtle px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-muted"
           >
             {submitting ? 'Проверяем…' : 'Добавить источник'}
@@ -277,11 +359,18 @@ export function OnboardingSourcesPage() {
                   className="flex items-center justify-between gap-2 rounded-card border border-border-default bg-surface-card px-3.5 py-2.5"
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <SourceBadge
-                      sourceType={item.type}
-                      sourceName={item.name}
-                      className="w-fit"
-                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <SourceBadge
+                        sourceType={item.type}
+                        sourceName={item.name}
+                        className="w-fit"
+                      />
+                      {!item.enabled && (
+                        <span className="text-caption text-text-muted">
+                          Отключён
+                        </span>
+                      )}
+                    </div>
                     <span className="truncate text-caption text-text-muted">
                       {item.url}
                     </span>

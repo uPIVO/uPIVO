@@ -8,7 +8,7 @@ from app.connectors.base import FetchResult, InvalidSourceError, RawPublication,
 from app.connectors.youtube import YouTubeConnector
 from app.connectors.youtube.__main__ import main
 from app.connectors.youtube.persist import StoredTranscript, persist_fetch
-from app.connectors.youtube.urls import parse_channel_url
+from app.connectors.youtube.urls import extract_channel_id, parse_channel_url
 from app.models.enums import ProcessingStatus, SourceType
 from app.models.feed_item import FeedItem
 from app.models.source import Source
@@ -69,12 +69,21 @@ def test_source_type_includes_youtube_alongside_telegram_and_habr():
     [
         f"https://www.youtube.com/channel/{CHANNEL_ID}",
         f"https://www.youtube.com/channel/{CHANNEL_ID}/videos",
+        f"https://www.youtube.com/channel/{CHANNEL_ID}/posts",
+        f"https://www.youtube.com/channel/{CHANNEL_ID}/live",
+        f"https://www.youtube.com/feeds/videos.xml?channel_id={CHANNEL_ID}",
+        f"https://m.youtube.com/feeds/videos.xml?channel_id={CHANNEL_ID}",
         "https://www.youtube.com/@GoogleDevelopers",
         "https://www.youtube.com/@GoogleDevelopers/about",
+        "https://www.youtube.com/@GoogleDevelopers/posts",
+        "https://www.youtube.com/@GoogleDevelopers/shorts",
         "https://m.youtube.com/@GoogleDevelopers",
+        "https://music.youtube.com/@GoogleDevelopers",
         "https://www.youtube.com/c/GoogleDevelopers",
         "https://www.youtube.com/user/GoogleDevelopers",
         "youtube.com/@GoogleDevelopers",
+        "https://www.youtube.com:443/@GoogleDevelopers",
+        "http://www.youtube.com:80/@GoogleDevelopers",
     ],
 )
 def test_parse_accepts_public_channel_urls(url):
@@ -87,17 +96,37 @@ def test_parse_accepts_public_channel_urls(url):
     [
         "",
         "https://example.com/@GoogleDevelopers",
+        "https://example.com/feeds/videos.xml?channel_id=" + CHANNEL_ID,
         "https://youtu.be/dQw4w9WgXcQ",
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "https://www.youtube.com/playlist?list=PLxxxxxxxx",
         "https://www.youtube.com/results?search_query=python",
         "https://www.youtube.com/shorts/8Xv5BLnXzgI",
+        "https://www.youtube.com/live/8Xv5BLnXzgI",
+        "https://www.youtube.com/embed/8Xv5BLnXzgI",
+        "https://www.youtube.com/clip/Ugkx123",
         "https://www.youtube.com/feed/subscriptions",
+        "https://user:pass@www.youtube.com/@GoogleDevelopers",
+        "https://www.youtube.com:8443/@GoogleDevelopers",
+        "http://www.youtube.com:443/@GoogleDevelopers",
+        "javascript://www.youtube.com/@GoogleDevelopers",
+        "https://www.youtube.com/@GoogleDevelopers/videos/extra",
+        f"https://www.youtube.com/channel/{CHANNEL_ID}/extra",
+        "https://www.youtube.com/c/GoogleDevelopers/extra",
+        "https://www.youtube.com/feeds/videos.xml?channel_id=not-a-channel",
     ],
 )
 def test_parse_rejects_non_channel_urls(url):
     with pytest.raises(InvalidSourceError):
         parse_channel_url(url)
+
+
+def test_extract_channel_id_ignores_untrusted_final_url_host():
+    assert extract_channel_id("", final_url=f"https://evil.example/channel/{CHANNEL_ID}") is None
+    assert (
+        extract_channel_id("", final_url=f"https://www.youtube.com/channel/{CHANNEL_ID}")
+        == CHANNEL_ID
+    )
 
 
 def test_fetch_recent_videos_from_channel_id():

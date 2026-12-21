@@ -6,33 +6,28 @@ sources stays one row per channel. user_sources is the per-user link.
 from __future__ import annotations
 
 import math
-import re
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlparse
 
 from sqlalchemy import case, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, undefer
 
-from app.connectors.base import InvalidSourceError
-from app.connectors.habr.client import HabrClient
-from app.connectors.telegram.client import normalize_channel_source
-from app.connectors.telegram.errors import TelegramChannelAccessError
-from app.connectors.youtube.urls import RSS_CHANNEL_RE, canonical_channel_url, parse_channel_url
 from app.db.introspect import has_column
 from app.models.enums import SourceType
 from app.models.source import Source
 from app.models.user_source import UserSource
 from app.schemas.catalog import SourceLinkResponse, SourcePreviewResponse
-from app.services.reddit import normalize_subreddit
+from app.services.source_parsing import parse_source_input
+from app.services.source_verification import (
+    AuthUser,
+    RateLimitActor,
+    ResolvedSourceIdentity,
+    verify_and_resolve_source,
+)
 from app.services.users import require_user
 
 _EXTERNAL_ID_TYPES = frozenset({SourceType.YOUTUBE, SourceType.HABR, SourceType.REDDIT})
 _MANUAL_CHECK_COOLDOWN_SECONDS = 60
-_SUPPORTED_PREVIEW_MESSAGE = (
-    "Неподдерживаемая или некорректная ссылка. "
-    "Поддерживаются только Telegram, Habr, Reddit и YouTube."
-)
 
 
 class InvalidSourceAttachError(ValueError):
@@ -45,6 +40,25 @@ class UnknownSourceLinkError(LookupError):
 
 class DuplicateSourceLinkError(Exception):
     """Пользователь уже подключён к указанному источнику."""
+
+    def __init__(
+        self,
+        existing_source_id: int | None = None,
+        existing_enabled: bool | None = None,
+        message: str | None = None,
+    ) -> None:
+        self.existing_source_id = existing_source_id
+        self.existing_enabled = existing_enabled
+        if existing_enabled is True:
+            self.code: str | None = "source_already_subscribed"
+            default_message = "Вы уже подписаны на этот источник"
+        elif existing_enabled is False:
+            self.code = "source_already_exists_disabled"
+            default_message = "Этот источник уже добавлен, но отключён. Включите его повторно."
+        else:
+            self.code = None
+            default_message = "Этот источник уже подключён"
+        super().__init__(message or default_message)
 
 
 class SourceDisabledError(Exception):
@@ -107,24 +121,47 @@ def list_sources(session: Session, user_id: int) -> list[SourceLinkResponse]:
     ]
 
 
-def preview_source(session: Session, url: str) -> SourcePreviewResponse:
-    """Локально разбирает URL источника и проверяет, есть ли он уже в общей таблице sources."""
-    identity, preview_external_id = _detect_platform_and_identity(url)
+def _release_read_transaction(session: Session | None) -> None:
+    """Закрывает открытую read-транзакцию перед внешним сетевым/кэш-вызовом."""
+    if session is not None and session.in_transaction():
+        session.rollback()
+
+
+def preview_source(
+    session: Session | None,
+    url: str,
+    *,
+    actor: RateLimitActor,
+) -> SourcePreviewResponse:
+    """Разбирает, проверяет и канонизирует ссылку; для гостя (session=None) без запросов к БД."""
+    parsed = parse_source_input(url)
+    if parsed.verification_kind != "none":
+        _release_read_transaction(session)
+    resolved = verify_and_resolve_source(parsed, actor=actor)
+    if session is None:
+        return SourcePreviewResponse(
+            platform=resolved.platform,
+            canonical_url=resolved.canonical_url,
+            external_id=resolved.external_id,
+            name=resolved.name,
+            existing_source_id=None,
+        )
+    identity = _identity_from_resolved(resolved)
     has_health = _has_health_columns(session)
     existing = _find_source(session, identity, has_health=has_health)
     if existing is not None:
         return SourcePreviewResponse(
             platform=existing.type,
             canonical_url=existing.canonical_url,
-            external_id=existing.external_id or preview_external_id,
+            external_id=existing.external_id or resolved.external_id,
             name=existing.name,
             existing_source_id=existing.id,
         )
     return SourcePreviewResponse(
-        platform=identity.type,
-        canonical_url=identity.canonical_url,
-        external_id=preview_external_id,
-        name=identity.name,
+        platform=resolved.platform,
+        canonical_url=resolved.canonical_url,
+        external_id=resolved.external_id,
+        name=resolved.name,
         existing_source_id=None,
     )
 
@@ -136,15 +173,31 @@ def attach_source(
     url: str,
     name: str | None,
 ) -> tuple[SourceLinkResponse, bool]:
-    """Link the user to a global source. Returns the link and whether it is new."""
+    """Подключает пользователя к общему источнику; дубликат поднимает DuplicateSourceLinkError."""
+    parsed = parse_source_input(url, expected_platform=source_type)
+    if parsed.verification_kind != "none":
+        _release_read_transaction(session)
+    resolved = verify_and_resolve_source(parsed, actor=AuthUser(user_id))
+    identity = _identity_from_resolved(resolved, custom_name=name)
+
     require_user(session, user_id)
     has_health = _has_health_columns(session)
-    identity = _identity(source_type, url, name)
     source = _get_or_create_source(session, identity, has_health=has_health)
-    link, created = _get_or_create_link(session, user_id, source.id)
+    source_id = source.id
+    existing_link = _find_link(session, user_id, source_id)
+    if existing_link is not None:
+        raise DuplicateSourceLinkError(
+            existing_source_id=source_id,
+            existing_enabled=bool(existing_link.enabled),
+        )
+    link, created = _get_or_create_link(session, user_id, source_id)
+    if not created:
+        raise DuplicateSourceLinkError(
+            existing_source_id=source_id,
+            existing_enabled=bool(link.enabled),
+        )
     response = _link_response(link, source, has_health=has_health)
     activated = created and link.enabled
-    source_id = source.id
     _commit(session)
     if activated:
         _notify_source_activated(user_id, source_id)
@@ -190,10 +243,23 @@ def update_source(
 
     changed_to_enabled = False
     relinked = False
+    target_source_id = source.id
     if url is not None:
+        parsed = parse_source_input(url)
+        if parsed.verification_kind != "none":
+            _release_read_transaction(session)
+        resolved = verify_and_resolve_source(parsed, actor=AuthUser(user_id))
+        if parsed.verification_kind != "none":
+            require_user(session, user_id)
+            link = _find_link(session, user_id, source_id, has_display_name=has_display_name)
+            if link is None:
+                raise UnknownSourceLinkError(source_id)
+            source = _load_source(session, source_id, has_health=has_health)
+            if source is None:
+                raise UnknownSourceLinkError(source_id)
         # Не передаём пользовательский name в общую таблицу sources —
         # псевдоним хранится только в user_sources.display_name.
-        identity, _ = _detect_platform_and_identity(url)
+        identity = _identity_from_resolved(resolved)
         existing_target = _find_source(session, identity, has_health=has_health)
         if existing_target is None:
             target_source = _create_source(
@@ -205,18 +271,20 @@ def update_source(
         else:
             target_source = existing_target
 
-        if target_source.id != source.id:
-            if (
-                _find_link(
-                    session,
-                    user_id,
-                    target_source.id,
-                    has_display_name=has_display_name,
+        target_source_id = target_source.id
+        if target_source_id != source.id:
+            existing_link = _find_link(
+                session,
+                user_id,
+                target_source_id,
+                has_display_name=has_display_name,
+            )
+            if existing_link is not None:
+                raise DuplicateSourceLinkError(
+                    existing_source_id=target_source_id,
+                    existing_enabled=bool(existing_link.enabled),
                 )
-                is not None
-            ):
-                raise DuplicateSourceLinkError("Этот источник уже подключён")
-            link.source_id = target_source.id
+            link.source_id = target_source_id
             if has_display_name and cleaned_name is None:
                 link.display_name = None
             source = target_source
@@ -236,7 +304,11 @@ def update_source(
             session.flush()
         except IntegrityError as exc:
             session.rollback()
-            raise DuplicateSourceLinkError("Этот источник уже подключён") from exc
+            existing_link = _find_link(session, user_id, target_source_id)
+            raise DuplicateSourceLinkError(
+                existing_source_id=target_source_id,
+                existing_enabled=bool(existing_link.enabled) if existing_link is not None else None,
+            ) from exc
 
     response = _link_response(
         link,
@@ -250,7 +322,11 @@ def update_source(
     except IntegrityError as exc:
         session.rollback()
         if relinked:
-            raise DuplicateSourceLinkError("Этот источник уже подключён") from exc
+            existing_link = _find_link(session, user_id, target_source_id)
+            raise DuplicateSourceLinkError(
+                existing_source_id=target_source_id,
+                existing_enabled=bool(existing_link.enabled) if existing_link is not None else None,
+            ) from exc
         raise
     except Exception:
         session.rollback()
@@ -348,124 +424,19 @@ def unlink_source(session: Session, user_id: int, source_id: int) -> None:
     _commit(session)
 
 
-def _identity(source_type: SourceType, url: str, name: str | None) -> _SourceIdentity:
-    if source_type is SourceType.YOUTUBE:
-        channel_id = _youtube_channel_id(url)
-        return _SourceIdentity(
-            type=source_type,
-            name=_display_name(name, channel_id),
-            canonical_url=canonical_channel_url(channel_id),
-            external_id=channel_id,
-        )
-    if source_type is SourceType.HABR:
-        canonical = _normalize_http_url(url)
-        if canonical != _normalize_http_url(HabrClient.RSS_URL):
-            raise InvalidSourceAttachError("Pass the shared Habr articles URL.")
-        return _SourceIdentity(
-            type=source_type,
-            name=_display_name(name, "Habr"),
-            canonical_url=HabrClient.RSS_URL,
-            external_id="habr:articles",
-        )
-    if source_type is SourceType.REDDIT:
-        try:
-            reddit_input = url.strip()
-            if "://" not in reddit_input:
-                if re.fullmatch(r"/?(?:r/)?[A-Za-z0-9_]{1,21}/?", reddit_input):
-                    subreddit = normalize_subreddit(reddit_input)
-                    reddit_input = ""
-                elif reddit_input.lower().startswith(
-                    ("reddit.com/", "www.reddit.com/", "old.reddit.com/")
-                ):
-                    reddit_input = f"https://{reddit_input}"
-                else:
-                    raise ValueError("Pass a Reddit subreddit URL or name.")
-            if reddit_input:
-                parsed = urlparse(reddit_input)
-                if (
-                    parsed.scheme.lower() not in {"http", "https"}
-                    or (parsed.hostname or "").lower()
-                    not in {"reddit.com", "www.reddit.com", "old.reddit.com"}
-                    or re.fullmatch(r"/r/[A-Za-z0-9_]{1,21}/?", parsed.path) is None
-                    or parsed.query
-                    or parsed.fragment
-                ):
-                    raise ValueError("Pass a Reddit subreddit URL or name.")
-                subreddit = normalize_subreddit(reddit_input)
-        except ValueError as exc:
-            raise InvalidSourceAttachError(str(exc)) from exc
-        return _SourceIdentity(
-            type=source_type,
-            name=_display_name(name, f"r/{subreddit}"),
-            canonical_url=f"https://www.reddit.com/r/{subreddit}/",
-            external_id=subreddit,
-        )
-    if source_type is SourceType.TELEGRAM:
-        try:
-            channel = normalize_channel_source(url)
-        except TelegramChannelAccessError as exc:
-            raise InvalidSourceAttachError(str(exc)) from exc
-        canonical = str(channel) if isinstance(channel, int) else f"https://t.me/{channel.lower()}"
-        return _SourceIdentity(
-            type=source_type,
-            name=_display_name(name, str(channel)),
-            canonical_url=canonical,
-            external_id=None,
-        )
-    canonical = _normalize_http_url(url)
+def _identity_from_resolved(
+    resolved: ResolvedSourceIdentity,
+    *,
+    custom_name: str | None = None,
+) -> _SourceIdentity:
+    """Конвертирует подтверждённую идентичность в модель БД (Telegram хранит external_id=None)."""
+    db_external_id = None if resolved.platform is SourceType.TELEGRAM else resolved.external_id
     return _SourceIdentity(
-        type=source_type,
-        name=_display_name(name, _label_from_url(canonical)),
-        canonical_url=canonical,
-        external_id=None,
+        type=resolved.platform,
+        name=_display_name(custom_name, resolved.name),
+        canonical_url=resolved.canonical_url,
+        external_id=db_external_id,
     )
-
-
-def _youtube_channel_id(url: str) -> str:
-    match = RSS_CHANNEL_RE.search(url or "")
-    if match:
-        return match.group(1)
-    try:
-        parsed = parse_channel_url(url)
-    except InvalidSourceError as exc:
-        raise InvalidSourceAttachError(str(exc)) from exc
-    if parsed.channel_id:
-        return parsed.channel_id
-    raise InvalidSourceAttachError(
-        "A YouTube URL must include a channel id, for example "
-        "https://www.youtube.com/channel/UC.... This API does not fetch the channel."
-    )
-
-
-def _normalize_http_url(url: str) -> str:
-    text = (url or "").strip()
-    if not text:
-        raise InvalidSourceAttachError("url is required")
-    if "://" not in text:
-        text = f"https://{text}"
-    try:
-        parsed = urlparse(text)
-        scheme = parsed.scheme.lower()
-        host = (parsed.hostname or "").lower()
-        port = parsed.port
-    except ValueError as exc:
-        raise InvalidSourceAttachError("Некорректный формат ссылки") from exc
-    if scheme not in {"http", "https"} or not host:
-        raise InvalidSourceAttachError("url must be an http(s) address")
-    netloc = host
-    if port and not ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
-        netloc = f"{host}:{port}"
-    path = parsed.path or ""
-    if path != "/" and path.endswith("/"):
-        path = path.rstrip("/")
-    query = f"?{parsed.query}" if parsed.query else ""
-    return f"{scheme}://{netloc}{path}{query}"
-
-
-def _label_from_url(canonical: str) -> str:
-    parsed = urlparse(canonical)
-    parts = [part for part in parsed.path.split("/") if part]
-    return parts[-1] if parts else parsed.netloc
 
 
 def _display_name(name: str | None, fallback: str) -> str:
@@ -473,90 +444,6 @@ def _display_name(name: str | None, fallback: str) -> str:
     if not cleaned:
         raise InvalidSourceAttachError("name is required")
     return cleaned[:255]
-
-
-def _detect_platform_and_identity(
-    url: str,
-    name: str | None = None,
-) -> tuple[_SourceIdentity, str | None]:
-    raw = (url or "").strip()
-    if not raw:
-        raise InvalidSourceAttachError("Укажите ссылку на источник")
-
-    # Telegram по @username без схемы.
-    if raw.startswith("@"):
-        identity = _identity(SourceType.TELEGRAM, raw, name)
-        channel = identity.canonical_url.removeprefix("https://t.me/")
-        return identity, channel
-
-    # Reddit в короткой форме r/subreddit.
-    if re.fullmatch(r"/?r/[A-Za-z0-9_]{1,21}/?", raw):
-        identity = _identity(SourceType.REDDIT, raw, name)
-        return identity, identity.external_id
-
-    candidate = raw if "://" in raw else f"https://{raw}"
-    try:
-        parsed = urlparse(candidate)
-        scheme = parsed.scheme.lower()
-        host = (parsed.hostname or "").lower()
-        _ = parsed.port
-    except ValueError as exc:
-        raise InvalidSourceAttachError(_SUPPORTED_PREVIEW_MESSAGE) from exc
-    if scheme not in {"http", "https"} or not host:
-        raise InvalidSourceAttachError(_SUPPORTED_PREVIEW_MESSAGE)
-
-    if host in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}:
-        try:
-            channel = normalize_channel_source(candidate)
-        except TelegramChannelAccessError as exc:
-            raise InvalidSourceAttachError(
-                "Некорректная ссылка на канал Telegram. Укажите публичный канал вида https://t.me/name."
-            ) from exc
-        if isinstance(channel, int):
-            canonical = str(channel)
-            fallback_name = str(channel)
-            preview_ext_id = str(channel)
-        else:
-            canonical = f"https://t.me/{channel.lower()}"
-            fallback_name = channel.lower()
-            preview_ext_id = channel.lower()
-        identity = _SourceIdentity(
-            type=SourceType.TELEGRAM,
-            name=_display_name(name, fallback_name),
-            canonical_url=canonical,
-            external_id=None,
-        )
-        return identity, preview_ext_id
-
-    if host in {"habr.com", "www.habr.com"}:
-        identity = _SourceIdentity(
-            type=SourceType.HABR,
-            name=_display_name(name, "Habr"),
-            canonical_url=HabrClient.RSS_URL,
-            external_id="habr:articles",
-        )
-        return identity, identity.external_id
-
-    if host in {"reddit.com", "www.reddit.com", "old.reddit.com"}:
-        try:
-            identity = _identity(SourceType.REDDIT, candidate, name)
-        except InvalidSourceAttachError as exc:
-            raise InvalidSourceAttachError(
-                "Некорректная ссылка на сабреддит Reddit. Используйте формат https://www.reddit.com/r/name/."
-            ) from exc
-        return identity, identity.external_id
-
-    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}:
-        try:
-            identity = _identity(SourceType.YOUTUBE, candidate, name)
-        except InvalidSourceAttachError as exc:
-            raise InvalidSourceAttachError(
-                "Для YouTube укажите ссылку с ID канала (UC...), например "
-                "https://www.youtube.com/channel/UC...."
-            ) from exc
-        return identity, identity.external_id
-
-    raise InvalidSourceAttachError(_SUPPORTED_PREVIEW_MESSAGE)
 
 
 def _get_or_create_source(

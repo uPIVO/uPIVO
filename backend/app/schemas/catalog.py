@@ -11,7 +11,8 @@ from app.models.enums import SourceType
 
 
 class SourcePreviewRequest(BaseModel):
-    url: str = Field(min_length=1, max_length=4096)
+    # Длину и непустоту url проверяет parse_source_input, чтобы возвращать русский 422 detail.
+    url: str
 
 
 class SourcePreviewResponse(BaseModel):
@@ -24,7 +25,7 @@ class SourcePreviewResponse(BaseModel):
 
 class SourceAttachRequest(BaseModel):
     type: SourceType
-    url: str = Field(min_length=1, max_length=4096)
+    url: str
     name: str | None = Field(default=None, max_length=255)
 
 
@@ -34,7 +35,7 @@ class SourceEnabledRequest(BaseModel):
 
 class SourceUpdateRequest(BaseModel):
     enabled: bool | None = None
-    url: str | None = Field(default=None, min_length=1, max_length=4096)
+    url: str | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
 
     @model_validator(mode="after")

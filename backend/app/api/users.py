@@ -6,12 +6,14 @@ Bearer token issued for that same user. This module does not add Firebase or OAu
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.security import require_same_user
-from app.core.auth import get_current_user_id
+from app.core.auth import get_optional_current_user_id
+from app.core.client_ip import extract_client_ip
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.schemas.catalog import (
     SourceAttachRequest,
@@ -23,6 +25,15 @@ from app.schemas.catalog import (
     TopicItemRequest,
     TopicResponse,
     TopicUpdateRequest,
+)
+from app.services.source_parsing import SourceParsingError
+from app.services.source_verification import (
+    AuthUser,
+    GuestIP,
+    SourceRateLimitError,
+    SourceVerificationNotFoundError,
+    SourceVerificationUnavailableError,
+    enforce_guest_preview_rate_limit,
 )
 from app.services.topics import (
     InvalidTopicError,
@@ -56,7 +67,6 @@ _AUTH = "Нужен Bearer-токен этого user_id. Чужой токен 
 source_preview_router = APIRouter(
     prefix="/sources",
     tags=["sources"],
-    dependencies=[Depends(get_current_user_id)],
 )
 sources_router = APIRouter(
     prefix="/users/{user_id}/sources",
@@ -70,6 +80,28 @@ topics_router = APIRouter(
 )
 
 
+def _rate_limit_response(exc: SourceRateLimitError | SourceCheckCooldownError) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        headers={"Retry-After": str(exc.retry_after_seconds)},
+        content={
+            "detail": str(exc),
+            "retry_after_seconds": exc.retry_after_seconds,
+        },
+    )
+
+
+def _duplicate_response(exc: DuplicateSourceLinkError) -> JSONResponse:
+    content: dict[str, object] = {"detail": str(exc)}
+    if exc.code is not None:
+        content["code"] = exc.code
+    if exc.existing_source_id is not None:
+        content["existing_source_id"] = exc.existing_source_id
+    if exc.existing_enabled is not None:
+        content["existing_enabled"] = exc.existing_enabled
+    return JSONResponse(status_code=409, content=content)
+
+
 def _raise_http(exc: Exception) -> None:
     if isinstance(exc, UnknownUserError):
         raise HTTPException(status_code=404, detail="Unknown user") from exc
@@ -81,10 +113,18 @@ def _raise_http(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail="Unknown feed item") from exc
     if isinstance(exc, TopicItemNotLinkedError):
         raise HTTPException(status_code=404, detail="Feed item is not in this topic") from exc
-    if isinstance(exc, DuplicateSourceLinkError | SourceDisabledError):
+    if isinstance(exc, SourceDisabledError):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if isinstance(exc, InvalidSourceAttachError | InvalidTopicError):
+    if isinstance(
+        exc,
+        InvalidSourceAttachError
+        | InvalidTopicError
+        | SourceParsingError
+        | SourceVerificationNotFoundError,
+    ):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if isinstance(exc, SourceVerificationUnavailableError):
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     raise exc
 
 
@@ -93,17 +133,32 @@ def _raise_http(exc: Exception) -> None:
     response_model=SourcePreviewResponse,
     summary="Предпросмотр и валидация ссылки источника",
     description=(
-        "Локально разбирает URL без внешних HTTP-запросов, определяет платформу "
-        "(telegram, habr, reddit, youtube) и ищет существующий источник в базе."
+        "Валидирует и канонизирует ссылку источника (telegram, habr, reddit, youtube). "
+        "Для Habr и YouTube (@handle, /c/, /user/) выполняет SSRF-защищённую проверку "
+        "с кэшем 24 ч. Для чистых гостей действует IP rate limit и возвращается "
+        "existing_source_id=null без SQL-запросов; битые cookie/Bearer отклоняются с 401."
     ),
 )
 def post_source_preview(
+    request: Request,
     payload: SourcePreviewRequest,
+    current_user_id: Annotated[int | None, Depends(get_optional_current_user_id)],
     session: Annotated[Session, Depends(get_db)],
-) -> SourcePreviewResponse:
+):
     try:
-        return preview_source(session, payload.url)
-    except InvalidSourceAttachError as exc:
+        if current_user_id is None:
+            client_ip = extract_client_ip(request, get_settings().resolved_trusted_proxy_cidrs)
+            enforce_guest_preview_rate_limit(client_ip)
+            return preview_source(None, payload.url, actor=GuestIP(client_ip))
+        return preview_source(session, payload.url, actor=AuthUser(current_user_id))
+    except SourceRateLimitError as exc:
+        return _rate_limit_response(exc)
+    except (
+        InvalidSourceAttachError,
+        SourceParsingError,
+        SourceVerificationNotFoundError,
+        SourceVerificationUnavailableError,
+    ) as exc:
         _raise_http(exc)
         raise
 
@@ -131,24 +186,31 @@ def get_sources(
     status_code=201,
     summary="Подключить источник",
     description=(
-        "Ищет или создаёт одну общую строку sources и включает её через user_sources. "
-        "Для YouTube достаточно URL канала с id UC…. Канал при этом не скачивается. "
+        "Валидирует, проверяет и подключает общий источник через user_sources. "
+        "При повторной подписке возвращает 409 Conflict со структурированными полями. "
         f"{_AUTH}"
     ),
 )
 def post_source(
     user_id: Annotated[int, Path(ge=1)],
     payload: SourceAttachRequest,
-    response: Response,
     session: Annotated[Session, Depends(get_db)],
-) -> SourceLinkResponse:
+):
     try:
-        body, created = attach_source(session, user_id, payload.type, payload.url, payload.name)
-    except (UnknownUserError, InvalidSourceAttachError) as exc:
+        body, _created = attach_source(session, user_id, payload.type, payload.url, payload.name)
+    except DuplicateSourceLinkError as exc:
+        return _duplicate_response(exc)
+    except SourceRateLimitError as exc:
+        return _rate_limit_response(exc)
+    except (
+        UnknownUserError,
+        InvalidSourceAttachError,
+        SourceParsingError,
+        SourceVerificationNotFoundError,
+        SourceVerificationUnavailableError,
+    ) as exc:
         _raise_http(exc)
         raise
-    if not created:
-        response.status_code = 200
     return body
 
 
@@ -165,7 +227,7 @@ def patch_source(
     source_id: Annotated[int, Path(ge=1)],
     payload: SourceUpdateRequest,
     session: Annotated[Session, Depends(get_db)],
-) -> SourceLinkResponse:
+):
     try:
         return update_source(
             session,
@@ -175,11 +237,17 @@ def patch_source(
             url=payload.url,
             name=payload.name,
         )
+    except DuplicateSourceLinkError as exc:
+        return _duplicate_response(exc)
+    except SourceRateLimitError as exc:
+        return _rate_limit_response(exc)
     except (
         UnknownUserError,
         UnknownSourceLinkError,
-        DuplicateSourceLinkError,
         InvalidSourceAttachError,
+        SourceParsingError,
+        SourceVerificationNotFoundError,
+        SourceVerificationUnavailableError,
     ) as exc:
         _raise_http(exc)
         raise
@@ -202,14 +270,7 @@ def post_source_check(
     try:
         return check_source(session, user_id, source_id)
     except SourceCheckCooldownError as exc:
-        return JSONResponse(
-            status_code=429,
-            headers={"Retry-After": str(exc.retry_after_seconds)},
-            content={
-                "detail": str(exc),
-                "retry_after_seconds": exc.retry_after_seconds,
-            },
-        )
+        return _rate_limit_response(exc)
     except (UnknownUserError, UnknownSourceLinkError, SourceDisabledError) as exc:
         _raise_http(exc)
         raise

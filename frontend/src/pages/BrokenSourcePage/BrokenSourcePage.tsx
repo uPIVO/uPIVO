@@ -141,7 +141,7 @@ export function BrokenSourcePage() {
       } else if (!result.meta.aborted) {
         dispatch(
           showToast({
-            message: result.payload ?? 'Не удалось обновить источник',
+            message: result.payload?.message ?? 'Не удалось обновить источник',
             tone: 'error',
           }),
         );
@@ -325,11 +325,20 @@ export function BrokenSourcePage() {
         sourceIdToReplace={source.source_id}
         initialUrl={source.canonical_url}
         initialName={source.name}
-        onSuccess={() => {
+        onSuccess={(updated, meta) => {
           if (isGuest) {
             dispatch(setSources(getGuestSourceLinks()));
           }
-          dispatch(showToast({ message: 'Ссылка обновлена', tone: 'success' }));
+          const isReenable = meta?.action === 'reenable';
+          dispatch(
+            showToast({
+              message: isReenable ? 'Источник включён' : 'Ссылка обновлена',
+              tone: 'success',
+            }),
+          );
+          if (!isReenable && updated.source_id !== source.source_id) {
+            navigate('/sources', { replace: true });
+          }
         }}
       />
     </MobileShell>

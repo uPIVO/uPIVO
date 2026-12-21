@@ -55,7 +55,6 @@ OTHER_ROUTES = [
         {"current_password": "OldPassword1", "new_password": "NewPassword2"},
     ),
     ("DELETE", "/api/auth/me", None),
-    ("POST", "/api/sources/preview", {"url": "https://t.me/habr_com"}),
     ("GET", "/api/favorites", None),
     ("POST", "/api/favorites", {"feed_item_id": 1}),
     ("PATCH", "/api/favorites/1", {"note": "test"}),
@@ -114,6 +113,35 @@ def test_private_routes_reject_identity_shortcuts(client, method, url, payload, 
     response = client.request(method, url, json=payload, headers=headers)
     assert response.status_code == 401, response.text
     assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_guest_source_preview_ignores_x_user_id_and_fails_closed_on_bad_bearer(client):
+    from app.core.rate_limit import reset_in_memory_rate_limits
+
+    reset_in_memory_rate_limits()
+    for guest_headers in [{}, {"X-User-Id": "2"}]:
+        resp = client.post(
+            "/api/sources/preview",
+            json={"url": "https://t.me/habr_com"},
+            headers=guest_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["platform"] == "telegram"
+        assert body["canonical_url"] == "https://t.me/habr_com"
+        assert body["existing_source_id"] is None
+
+    for bad_headers in [
+        {"Authorization": "Bearer 2"},
+        {"Authorization": "Bearer e30.eyJzdWIiOjJ9.fake"},
+    ]:
+        resp = client.post(
+            "/api/sources/preview",
+            json={"url": "https://t.me/habr_com"},
+            headers=bad_headers,
+        )
+        assert resp.status_code == 401, resp.text
+        assert resp.headers["www-authenticate"] == "Bearer"
 
 
 @pytest.mark.parametrize("method,url,payload", USER_ROUTES)

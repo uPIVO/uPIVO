@@ -866,19 +866,50 @@ def test_delete_topic_preserves_favorites_and_digests_and_filters_favorites(env)
 # --- 5. Sources: preview, health, PATCH url/name/enabled, check 429 ---
 
 
-def test_source_preview_update_and_manual_check_cooldown(env):
+def test_source_preview_update_and_manual_check_cooldown(env, monkeypatch):
+    import httpx
+
+    from app.core.rate_limit import reset_in_memory_rate_limits
+    from app.core.safe_http import SafeFetchResult
+
+    reset_in_memory_rate_limits()
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr("app.services.source_verification._write_cache", lambda _k, _v: None)
+    monkeypatch.setattr(
+        "app.services.source_verification.safe_fetch_bounded",
+        lambda url, **_kwargs: SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "application/rss+xml; charset=utf-8"}),
+            body=b'<?xml version="1.0"?><rss><channel><title>Habr</title></channel></rss>',
+        ),
+    )
+
     client, factory = env
     user_id, token = _register_and_login(client, "src@example.com")
     headers = _headers(token)
     client.cookies.clear()
 
-    # Без токена — 401
+    # Чистый гость -> 200 с existing_source_id=None; невалидный Bearer -> 401
+    guest_prev = client.post("/api/sources/preview", json={"url": "https://t.me/habr_com"})
+    assert guest_prev.status_code == 200
+    assert guest_prev.json() == {
+        "platform": "telegram",
+        "canonical_url": "https://t.me/habr_com",
+        "external_id": "habr_com",
+        "name": "@habr_com",
+        "existing_source_id": None,
+    }
     assert (
-        client.post("/api/sources/preview", json={"url": "https://t.me/habr_com"}).status_code
+        client.post(
+            "/api/sources/preview",
+            headers={"Authorization": "Bearer invalid-token"},
+            json={"url": "https://t.me/habr_com"},
+        ).status_code
         == 401
     )
 
-    # Предпросмотр нового Telegram-канала
+    # Предпросмотр нового Telegram-канала авторизованным пользователем
     tg_prev = client.post(
         "/api/sources/preview",
         headers=headers,
@@ -889,7 +920,7 @@ def test_source_preview_update_and_manual_check_cooldown(env):
         "platform": "telegram",
         "canonical_url": "https://t.me/habr_com",
         "external_id": "habr_com",
-        "name": "habr_com",
+        "name": "@habr_com",
         "existing_source_id": None,
     }
 
@@ -939,13 +970,16 @@ def test_source_preview_update_and_manual_check_cooldown(env):
     assert yt_prev.json()["platform"] == "youtube"
     assert yt_prev.json()["external_id"] == "UC_x5XG1OV2P6uZZ5FSM9Ttw"
 
-    # Неподдерживаемая/некорректная ссылка -> 422
+    # Неподдерживаемая/некорректная ссылка -> 422 с точным русским сообщением
     bad_prev = client.post(
         "/api/sources/preview",
         headers=headers,
         json={"url": "https://example.com/blog"},
     )
     assert bad_prev.status_code == 422
+    assert bad_prev.json()["detail"] == (
+        "Неподдерживаемая ссылка. Поддерживаются только Telegram, Habr, Reddit и YouTube."
+    )
 
     # Подключаем существующий сломанный источник и проверяем health-поля
     _link_user_source(factory, user_id, existing_id, enabled=True)
@@ -1006,7 +1040,7 @@ def test_source_preview_update_and_manual_check_cooldown(env):
     assert replaced.json()["canonical_url"] == "https://t.me/new_channel_xyz"
     assert replaced.json()["status"] == "syncing"
 
-    # Конфликт при замене URL на уже подключённый источник -> 409
+    # Конфликт при замене URL на уже подключённый активный источник -> 409
     _link_user_source(factory, user_id, existing_id, enabled=True)
     conflict = client.patch(
         f"/api/users/{user_id}/sources/{new_source_id}",
@@ -1014,6 +1048,31 @@ def test_source_preview_update_and_manual_check_cooldown(env):
         json={"url": "https://t.me/habr_com"},
     )
     assert conflict.status_code == 409
+    assert conflict.json() == {
+        "detail": "Вы уже подписаны на этот источник",
+        "code": "source_already_subscribed",
+        "existing_source_id": existing_id,
+        "existing_enabled": True,
+    }
+
+    # Конфликт при замене URL на уже добавленный, но отключённый источник -> 409 disabled
+    client.patch(
+        f"/api/users/{user_id}/sources/{existing_id}",
+        headers=headers,
+        json={"enabled": False},
+    )
+    disabled_conflict = client.patch(
+        f"/api/users/{user_id}/sources/{new_source_id}",
+        headers=headers,
+        json={"url": "@habr_com"},
+    )
+    assert disabled_conflict.status_code == 409
+    assert disabled_conflict.json() == {
+        "detail": "Этот источник уже добавлен, но отключён. Включите его повторно.",
+        "code": "source_already_exists_disabled",
+        "existing_source_id": existing_id,
+        "existing_enabled": False,
+    }
 
 
 # --- 6. Регрессионные тесты по замечаниям критического ревью ---
@@ -1117,7 +1176,7 @@ def test_source_rename_is_isolated_per_user(env):
     with factory() as session:
         assert (
             session.scalar(text("SELECT name FROM sources WHERE id = :sid"), {"sid": new_sid})
-            == "brand_new_ch"
+            == "@brand_new_ch"
         )
     preview_new = client.post(
         "/api/sources/preview",
@@ -1125,7 +1184,7 @@ def test_source_rename_is_isolated_per_user(env):
         json={"url": "https://t.me/brand_new_ch"},
     )
     assert preview_new.status_code == 200
-    assert preview_new.json()["name"] == "brand_new_ch"
+    assert preview_new.json()["name"] == "@brand_new_ch"
 
 
 def test_feed_search_escapes_like_wildcards_and_bounds_length(env):

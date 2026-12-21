@@ -3,12 +3,13 @@ import { Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/BottomSheet/BottomSheet';
 import { FormField } from '@/components/FormField/FormField';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
-import { PlatformPicker } from '@/components/PlatformPicker/PlatformPicker';
+import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
 import { Button } from '@/components/ui/button';
 import { ApiError, isAbortError } from '@/api/client';
 import { previewSource } from '@/api/sourcesApi';
 import {
   addGuestSourceLink,
+  findGuestSourceDuplicate,
   updateGuestSourceLink,
 } from '@/guest/guestSandboxHelpers';
 import { useAppDispatch } from '@/store';
@@ -16,8 +17,19 @@ import {
   addSourceThunk,
   updateSourceThunk,
 } from '@/store/sourcesSlice';
-import type { SourceLinkResponse, SupportedPlatform } from '@/types/api';
-import { parseLocalSourceUrl } from '@/utils/sourceUrl';
+import {
+  SOURCE_CONFLICT_CODES,
+  type SourceLinkResponse,
+  type SupportedPlatform,
+} from '@/types/api';
+import {
+  parseLocalSourceUrl,
+  SOURCE_ERROR_MESSAGES,
+} from '@/utils/sourceUrl';
+
+export interface AddSourceSuccessMeta {
+  action: 'add' | 'replace' | 'reenable';
+}
 
 export interface AddSourceSheetProps {
   open: boolean;
@@ -27,7 +39,7 @@ export interface AddSourceSheetProps {
   sourceIdToReplace?: number;
   initialUrl?: string;
   initialName?: string;
-  onSuccess?: (source: SourceLinkResponse) => void;
+  onSuccess?: (source: SourceLinkResponse, meta?: AddSourceSuccessMeta) => void;
 }
 
 type SheetStep = 'input' | 'checking' | 'preview';
@@ -52,6 +64,10 @@ export function AddSourceSheet({
   const [displayName, setDisplayName] = useState(initialName);
   const [nameError, setNameError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [disabledDuplicateId, setDisabledDuplicateId] = useState<number | null>(
+    null,
+  );
+  const [enablingDuplicate, setEnablingDuplicate] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const previewAbortRef = useRef<AbortController | null>(null);
@@ -65,6 +81,8 @@ export function AddSourceSheet({
       setDisplayName(initialName);
       setNameError(null);
       setFormError(null);
+      setDisabledDuplicateId(null);
+      setEnablingDuplicate(false);
       setSaving(false);
     } else {
       previewAbortRef.current?.abort();
@@ -83,25 +101,16 @@ export function AddSourceSheet({
     event.preventDefault();
     const trimmed = url.trim();
     if (!trimmed) {
-      setUrlError('Введите ссылку на источник');
+      setUrlError(SOURCE_ERROR_MESSAGES.EMPTY);
       return;
     }
     setUrlError(null);
+    setDisabledDuplicateId(null);
+    setFormError(null);
 
-    if (isGuest) {
-      const parsed = parseLocalSourceUrl(trimmed);
-      if (!parsed.ok) {
-        setUrlError(parsed.error);
-        return;
-      }
-      setPlatform(parsed.value.platform);
-      setCanonicalUrl(parsed.value.canonicalUrl);
-      setDisplayName(
-        mode === 'replace' && initialName.trim()
-          ? initialName.trim()
-          : parsed.value.name,
-      );
-      setStep('preview');
+    const parsed = parseLocalSourceUrl(trimmed);
+    if (!parsed.ok) {
+      setUrlError(parsed.error);
       return;
     }
 
@@ -138,9 +147,43 @@ export function AddSourceSheet({
   };
 
   const isUrlRelatedError = (message: string): boolean =>
-    /url|ссылк|уже существует|уже добавлен|already exists|не поддержива/i.test(
-      message,
-    );
+    /url|ссылк|не поддержива/i.test(message);
+
+  const handleEnableDuplicate = async () => {
+    if (disabledDuplicateId === null) {
+      return;
+    }
+
+    if (isGuest) {
+      const updated = updateGuestSourceLink(disabledDuplicateId, {
+        enabled: true,
+      });
+      if (updated) {
+        onSuccess?.(updated, { action: 'reenable' });
+      }
+      onClose();
+      return;
+    }
+
+    setEnablingDuplicate(true);
+    try {
+      const result = await dispatch(
+        updateSourceThunk({
+          sourceId: disabledDuplicateId,
+          payload: { enabled: true },
+        }),
+      );
+      if (updateSourceThunk.fulfilled.match(result)) {
+        onSuccess?.(result.payload, { action: 'reenable' });
+        onClose();
+      } else if (!result.meta.aborted) {
+        setFormError(result.payload?.message ?? 'Не удалось включить источник');
+        setDisabledDuplicateId(null);
+      }
+    } finally {
+      setEnablingDuplicate(false);
+    }
+  };
 
   const handleConfirmSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -151,19 +194,37 @@ export function AddSourceSheet({
     }
     setNameError(null);
     setFormError(null);
+    setDisabledDuplicateId(null);
 
     if (isGuest) {
+      const duplicate = findGuestSourceDuplicate(platform, canonicalUrl);
+      if (
+        duplicate &&
+        (mode !== 'replace' || duplicate.source_id !== sourceIdToReplace)
+      ) {
+        if (duplicate.enabled) {
+          setFormError('Вы уже подписаны на этот источник');
+        } else {
+          setFormError(
+            'Этот источник уже добавлен, но отключён. Включите его повторно.',
+          );
+          setDisabledDuplicateId(duplicate.source_id);
+        }
+        return;
+      }
+
       if (mode === 'replace' && sourceIdToReplace !== undefined) {
         const updated = updateGuestSourceLink(sourceIdToReplace, {
+          type: platform,
           url: canonicalUrl,
           name: trimmedName,
         });
         if (updated) {
-          onSuccess?.(updated);
+          onSuccess?.(updated, { action: 'replace' });
         }
       } else {
         const created = addGuestSourceLink(platform, canonicalUrl, trimmedName);
-        onSuccess?.(created);
+        onSuccess?.(created, { action: 'add' });
       }
       onClose();
       return;
@@ -179,11 +240,22 @@ export function AddSourceSheet({
           }),
         );
         if (updateSourceThunk.fulfilled.match(result)) {
-          onSuccess?.(result.payload);
+          onSuccess?.(result.payload, { action: 'replace' });
           onClose();
         } else if (!result.meta.aborted) {
-          const message = result.payload ?? 'Не удалось обновить источник';
-          if (isUrlRelatedError(message)) {
+          const payload = result.payload;
+          const message = payload?.message ?? 'Не удалось обновить источник';
+          if (payload?.status === 409) {
+            setFormError(message);
+            if (
+              (payload.existingEnabled === false ||
+                payload.code ===
+                  SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED) &&
+              payload.existingSourceId !== undefined
+            ) {
+              setDisabledDuplicateId(payload.existingSourceId);
+            }
+          } else if (isUrlRelatedError(message)) {
             setUrlError(message);
             setStep('input');
           } else {
@@ -201,11 +273,22 @@ export function AddSourceSheet({
         }),
       );
       if (addSourceThunk.fulfilled.match(result)) {
-        onSuccess?.(result.payload);
+        onSuccess?.(result.payload, { action: 'add' });
         onClose();
       } else if (!result.meta.aborted) {
-        const message = result.payload ?? 'Не удалось добавить источник';
-        if (isUrlRelatedError(message)) {
+        const payload = result.payload;
+        const message = payload?.message ?? 'Не удалось добавить источник';
+        if (payload?.status === 409) {
+          setFormError(message);
+          if (
+            (payload.existingEnabled === false ||
+              payload.code ===
+                SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED) &&
+            payload.existingSourceId !== undefined
+          ) {
+            setDisabledDuplicateId(payload.existingSourceId);
+          }
+        } else if (isUrlRelatedError(message)) {
           setUrlError(message);
           setStep('input');
         } else {
@@ -261,11 +344,12 @@ export function AddSourceSheet({
             <Button
               type="button"
               variant="outline"
-              disabled={saving}
+              disabled={saving || enablingDuplicate}
               className="h-11 min-h-11 w-full rounded-button border-border-default bg-surface-elevated text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
               onClick={() => {
                 setNameError(null);
                 setFormError(null);
+                setDisabledDuplicateId(null);
                 setStep('input');
               }}
             >
@@ -286,15 +370,18 @@ export function AddSourceSheet({
         >
           <FormField
             label="Ссылка на канал или блог"
-            type="url"
+            type="text"
             inputMode="url"
             autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={url}
             onChange={(event) => {
               setUrl(event.target.value);
               if (urlError) setUrlError(null);
             }}
-            placeholder="https://t.me/channel"
+            placeholder="@channel, t.me/..., habr.com/..., r/..., youtube.com/@..."
+            hint="Telegram (@channel), Habr, Reddit (r/name) или YouTube (@handle)"
             error={urlError}
             autoFocus
           />
@@ -327,15 +414,11 @@ export function AddSourceSheet({
           className="flex flex-col gap-4"
           noValidate
         >
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             <span className="text-body-medium text-text-primary">
               Платформа
             </span>
-            <PlatformPicker
-              value={platform}
-              onChange={setPlatform}
-              ariaLabel="Платформа источника"
-            />
+            <SourceBadge sourceType={platform} className="w-fit" />
           </div>
 
           <div className="flex flex-col gap-1 rounded-card border border-border-default bg-surface-card px-3.5 py-2.5">
@@ -359,7 +442,28 @@ export function AddSourceSheet({
             error={nameError}
           />
 
-          {formError && <InfoBanner tone="danger" description={formError} />}
+          {formError && (
+            <InfoBanner
+              tone="danger"
+              description={formError}
+              action={
+                disabledDuplicateId !== null ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={enablingDuplicate}
+                    onClick={() => {
+                      void handleEnableDuplicate();
+                    }}
+                    className="mt-1 h-11 min-h-11 rounded-button border-border-danger bg-surface-elevated px-4 text-ui-medium text-status-danger shadow-none hover:bg-surface-danger"
+                  >
+                    {enablingDuplicate ? 'Включаем…' : 'Включить снова'}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
         </form>
       )}
     </BottomSheet>
