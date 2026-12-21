@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { FormField } from '@/components/FormField/FormField';
@@ -18,7 +18,12 @@ import {
   deleteInterestThunk,
   loadInterestsThunk,
 } from '@/store/interestsSlice';
-import { selectAuthSession, selectInterestsItems } from '@/store/selectors';
+import { completeOnboardingThunk } from '@/store/onboardingSlice';
+import {
+  selectAuthSession,
+  selectInterestsItems,
+  selectOnboardingCompleting,
+} from '@/store/selectors';
 
 interface DisplayInterestItem {
   id: number;
@@ -30,6 +35,7 @@ export function OnboardingInterestsPage() {
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
   const authInterests = useAppSelector(selectInterestsItems);
+  const completing = useAppSelector(selectOnboardingCompleting);
   const isGuest = !session;
 
   const [guestInterests, setGuestInterests] = useState<GuestInterest[]>(() =>
@@ -38,6 +44,16 @@ export function OnboardingInterestsPage() {
   const [inputValue, setInputValue] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const finishingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (isGuest) {
@@ -119,15 +135,32 @@ export function OnboardingInterestsPage() {
     }
   };
 
-  const finishOnboarding = () => {
+  const isFinishing = finishing || completing;
+
+  const finishOnboarding = async () => {
+    if (finishingRef.current || isFinishing) {
+      return;
+    }
+    finishingRef.current = true;
+
     if (isGuest) {
       updateGuestState((current) => ({
         ...current,
         onboarded: true,
       }));
       dispatch(enterGuestMode());
+      navigate('/feed', { replace: true });
+      return;
     }
-    navigate('/feed', { replace: true });
+
+    setFinishing(true);
+    try {
+      await dispatch(completeOnboardingThunk());
+    } finally {
+      if (mountedRef.current) {
+        navigate('/feed', { replace: true });
+      }
+    }
   };
 
   return (
@@ -231,16 +264,22 @@ export function OnboardingInterestsPage() {
         <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
           <Button
             type="button"
-            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
-            onClick={finishOnboarding}
+            disabled={isFinishing}
+            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed disabled:opacity-50"
+            onClick={() => {
+              void finishOnboarding();
+            }}
           >
             Перейти в ленту
           </Button>
           <Button
             type="button"
             variant="ghost"
-            className="h-11 min-h-11 w-full rounded-button bg-transparent px-6 text-body-semibold text-accent-secondary shadow-none hover:bg-surface-subtle hover:text-accent-secondary"
-            onClick={finishOnboarding}
+            disabled={isFinishing}
+            className="h-11 min-h-11 w-full rounded-button bg-transparent px-6 text-body-semibold text-accent-secondary shadow-none hover:bg-surface-subtle hover:text-accent-secondary disabled:opacity-50"
+            onClick={() => {
+              void finishOnboarding();
+            }}
           >
             Пропустить
           </Button>

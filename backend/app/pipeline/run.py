@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -492,9 +493,13 @@ def _normalize_and_cluster(
     *,
     limit: int | None,
     dry_run: bool,
+    source_ids: Collection[int] | None = None,
 ) -> tuple[NormalizeStats, list[ClusterView], int]:
     with session_factory() as session:
-        stats = normalize_pending(session, limit=limit)
+        if source_ids is None:
+            stats = normalize_pending(session, limit=limit)
+        else:
+            stats = normalize_pending(session, limit=limit, source_ids=source_ids)
         _extract_entities(session)
         views, unclustered = cluster_feed(session, write=not dry_run)
         if dry_run:

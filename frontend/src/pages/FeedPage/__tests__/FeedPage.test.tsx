@@ -1,24 +1,85 @@
 import { StrictMode } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '../../../api/client';
 import { Toast } from '../../../components/Toast/Toast';
+import { createAppStore } from '../../../store';
 import {
   enterGuestMode,
   loginThunk,
   registerThunk,
 } from '../../../store/authSlice';
-import { createAppStore } from '../../../store';
+import { setFeedFilters, setFeedQuery } from '../../../store/feedSlice';
+import {
+  INITIAL_RUN_DISMISSED_STORAGE_KEY,
+  buildInitialRunDismissKey,
+} from '../../../store/onboardingSlice';
 import { axiosCanceledError, axiosResponse } from '../../../test/httpMock';
+import type { InitialRunStatusResponse } from '../../../types/api';
 import { FeedPage } from '../FeedPage';
+
+function makeInitialRun(
+  overrides: Partial<InitialRunStatusResponse> = {},
+): InitialRunStatusResponse {
+  return {
+    status: 'not_started',
+    is_active: false,
+    generation: 0,
+    sources_total: 0,
+    sources_processed: 0,
+    sources_failed: 0,
+    items_collected: 0,
+    items_analyzed: 0,
+    items_reused: 0,
+    reason_code: null,
+    message: null,
+    can_retry: false,
+    manual_retries_used: 0,
+    manual_retries_remaining: 2,
+    queued_at: null,
+    started_at: null,
+    completed_at: null,
+    updated_at: null,
+    ...overrides,
+  };
+}
+
+function makeFeedItem(id: number, title: string) {
+  return {
+    id,
+    title,
+    summary: 'Краткая сводка',
+    published_at: '2026-12-11T10:00:00Z',
+    source: { id: 1, name: 'Habr', type: 'habr' as const },
+    original_url: `https://habr.com/ru/articles/${id}/`,
+    is_cluster: false,
+    cluster_id: null,
+    items_count: 1,
+    related_sources: [],
+    preview_image: null,
+  };
+}
+
+function setDocumentVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => state,
+  });
+}
 
 describe('FeedPage', () => {
   beforeEach(() => {
     localStorage.clear();
+    setDocumentVisibility('visible');
     vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setDocumentVisibility('visible');
   });
 
   it('completes initial feed load under React StrictMode without stalling', async () => {
@@ -40,6 +101,9 @@ describe('FeedPage', () => {
       if (signal?.aborted) {
         return Promise.reject(axiosCanceledError());
       }
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        return Promise.resolve(axiosResponse(makeInitialRun()));
+      }
       if (url.startsWith('/api/feed')) {
         return new Promise((resolve, reject) => {
           signal?.addEventListener('abort', () => {
@@ -49,21 +113,7 @@ describe('FeedPage', () => {
             if (!signal?.aborted) {
               resolve(
                 axiosResponse({
-                  items: [
-                    {
-                      id: 101,
-                      title: 'Новость в StrictMode',
-                      summary: 'Краткая сводка',
-                      published_at: '2026-12-11T10:00:00Z',
-                      source: { id: 1, name: 'Habr', type: 'habr' },
-                      original_url: 'https://habr.com/ru/articles/101/',
-                      is_cluster: false,
-                      cluster_id: null,
-                      items_count: 1,
-                      related_sources: [],
-                      preview_image: null,
-                    },
-                  ],
+                  items: [makeFeedItem(101, 'Новость в StrictMode')],
                   total: 1,
                   limit: 20,
                   offset: 0,
@@ -97,30 +147,45 @@ describe('FeedPage', () => {
     expect(await screen.findByText('Новость в StrictMode')).toBeInTheDocument();
     expect(store.getState().feed.status).toBe('succeeded');
     expect(store.getState().feed.error).toBeNull();
+    expect(store.getState().onboarding.fetchStatus).toBe('succeeded');
   });
 
-  it('aborts in-flight feed request on unmount and resets status cleanly', async () => {
-    let capturedSignal: AbortSignal | undefined;
+  it('aborts in-flight feed and initial-run requests on unmount and resets status cleanly', async () => {
+    let capturedFeedSignal: AbortSignal | undefined;
+    let capturedOnboardingSignal: AbortSignal | undefined;
     const requestMock = vi.spyOn(httpClient, 'request');
-    requestMock
-      .mockResolvedValueOnce(
-        axiosResponse({
-          token: 'tok-1',
-          token_type: 'bearer',
-          user_id: 1,
-          email: 'u@e.ru',
-        }),
-      )
-      .mockImplementationOnce((config) => {
-        const signal =
-          config.signal instanceof AbortSignal ? config.signal : undefined;
-        capturedSignal = signal;
+    requestMock.mockImplementation((config) => {
+      const url = config.url ?? '';
+      const signal =
+        config.signal instanceof AbortSignal ? config.signal : undefined;
+      if (url.includes('/api/auth/login')) {
+        return Promise.resolve(
+          axiosResponse({
+            token: 'tok-1',
+            token_type: 'bearer',
+            user_id: 1,
+            email: 'u@e.ru',
+          }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        capturedFeedSignal = signal;
         return new Promise((_resolve, reject) => {
           signal?.addEventListener('abort', () => {
             reject(axiosCanceledError());
           });
         });
-      });
+      }
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        capturedOnboardingSignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(axiosCanceledError());
+          });
+        });
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
 
     const store = createAppStore();
     await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
@@ -134,13 +199,17 @@ describe('FeedPage', () => {
     );
 
     expect(store.getState().feed.status).toBe('loading');
+    expect(store.getState().onboarding.fetchStatus).toBe('loading');
     unmount();
 
-    expect(capturedSignal?.aborted).toBe(true);
+    expect(capturedFeedSignal?.aborted).toBe(true);
+    expect(capturedOnboardingSignal?.aborted).toBe(true);
     await waitFor(() => {
       expect(store.getState().feed.status).toBe('idle');
+      expect(store.getState().onboarding.fetchStatus).toBe('idle');
     });
     expect(store.getState().feed.error).toBeNull();
+    expect(store.getState().onboarding.error).toBeNull();
   });
 
   it('supports guest sandbox mode with zero API calls, search, empty search, and filter chips reset', async () => {
@@ -283,6 +352,9 @@ describe('FeedPage', () => {
           }),
         );
       }
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        return Promise.resolve(axiosResponse(makeInitialRun()));
+      }
       if (url.startsWith('/api/feed')) {
         return Promise.resolve(
           axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
@@ -324,6 +396,9 @@ describe('FeedPage', () => {
             email: 'u@e.ru',
           }),
         );
+      }
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        return Promise.resolve(axiosResponse(makeInitialRun()));
       }
       if (url.startsWith('/api/feed')) {
         const err = new Error('Server error') as Error & {
@@ -391,6 +466,647 @@ describe('FeedPage', () => {
     ).toBeInTheDocument();
   });
 
+  describe('initial run lifecycle (US2, US3, US4)', () => {
+    it('shows active banner and 4 skeletons instead of empty state when queued/running with 0 items', async () => {
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'queued',
+                is_active: true,
+                generation: 1,
+                reason_code: 'waiting_for_lock',
+                message:
+                  'Сейчас выполняется другое обновление — ваша синхронизация начнётся сразу после него.',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Первичная синхронизация'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          'Сейчас выполняется другое обновление — ваша синхронизация начнётся сразу после него.',
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByLabelText('Загрузка ленты').children,
+      ).toHaveLength(4);
+      expect(screen.queryByText('В ленте пока пусто')).not.toBeInTheDocument();
+    });
+
+    it('shows non-blocking active banner above existing shared cards without replacing them with skeletons', async () => {
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'running',
+                is_active: true,
+                generation: 1,
+                message:
+                  'Собираем свежие публикации и готовим короткие выжимки по вашим источникам.',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({
+              items: [makeFeedItem(201, 'Готовая карточка из общего каталога')],
+              total: 1,
+              limit: 20,
+              offset: 0,
+            }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Первичная синхронизация'),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByText('Готовая карточка из общего каталога'),
+      ).toBeInTheDocument();
+      expect(screen.queryByLabelText('Загрузка ленты')).not.toBeInTheDocument();
+    });
+
+    it('polls every 3s, pauses when tab is hidden, resumes immediately on visible, stops on completion, and reloads feed preserving filters', async () => {
+      vi.useFakeTimers();
+
+      let onboardingCalls = 0;
+      const feedUrls: string[] = [];
+      let currentRun = makeInitialRun({
+        status: 'running',
+        is_active: true,
+        generation: 1,
+        message: 'Собираем публикации.',
+      });
+
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          onboardingCalls += 1;
+          return Promise.resolve(axiosResponse(currentRun));
+        }
+        if (url.startsWith('/api/feed?')) {
+          feedUrls.push(url);
+          return Promise.resolve(
+            axiosResponse({
+              items:
+                currentRun.status === 'completed'
+                  ? [makeFeedItem(301, 'Обновлённая карточка после синка')]
+                  : [],
+              total: currentRun.status === 'completed' ? 1 : 0,
+              limit: 20,
+              offset: 0,
+            }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+      store.dispatch(setFeedQuery('postgres'));
+      store.dispatch(setFeedFilters({ sourceTypes: ['habr'], sourceIds: [7] }));
+
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(onboardingCalls).toBe(1);
+      expect(feedUrls).toHaveLength(1);
+
+      // Pause while document is hidden
+      setDocumentVisibility('hidden');
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(onboardingCalls).toBe(1);
+
+      // Resume immediately when tab becomes visible
+      setDocumentVisibility('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(onboardingCalls).toBe(2);
+
+      // Transition to completed on next 3s tick
+      currentRun = makeInitialRun({
+        status: 'completed',
+        is_active: false,
+        generation: 1,
+        message: 'Первичная синхронизация завершена — лента обновлена по вашим источникам.',
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+        await Promise.resolve();
+      });
+      expect(onboardingCalls).toBe(3);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Feed automatically reloaded with preserved query and filters
+      expect(feedUrls).toHaveLength(2);
+      const reloadParams = new URLSearchParams(feedUrls[1].split('?')[1] ?? '');
+      expect(reloadParams.get('q')).toBe('postgres');
+      expect(reloadParams.getAll('source_type')).toEqual(['habr']);
+      expect(reloadParams.getAll('source_id')).toEqual(['7']);
+      expect(
+        screen.getByText('Первичная синхронизация завершена'),
+      ).toBeInTheDocument();
+
+      // Polling stops immediately after terminal state
+      await act(async () => {
+        vi.advanceTimersByTime(9000);
+        await Promise.resolve();
+      });
+      expect(onboardingCalls).toBe(3);
+    });
+
+    it('shows empty-result copy after completed run with 0 items and persists banner dismissal in localStorage', async () => {
+      const completedRun = makeInitialRun({
+        status: 'completed',
+        is_active: false,
+        generation: 1,
+        message: 'Первичная синхронизация завершена — лента обновлена по вашим источникам.',
+      });
+
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(axiosResponse(completedRun));
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+      const user = userEvent.setup();
+
+      const { unmount } = render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Первичная синхронизация завершена'),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByText('Свежих публикаций пока нет'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          'Мы проверили подключённые источники, но подходящих материалов пока не нашлось. Добавьте ещё источники или загляните позже.',
+        ),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Скрыть' }));
+      expect(
+        screen.queryByText('Первичная синхронизация завершена'),
+      ).not.toBeInTheDocument();
+      expect(localStorage.getItem(INITIAL_RUN_DISMISSED_STORAGE_KEY)).toBe(
+        buildInitialRunDismissKey(42, completedRun),
+      );
+      unmount();
+
+      // Remount with same persisted session state keeps banner hidden
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Свежих публикаций пока нет'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText('Первичная синхронизация завершена'),
+      ).not.toBeInTheDocument();
+    });
+
+    it('renders warning banner over ready cards for completed_with_warnings without forbidden glossary terms', async () => {
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'completed_with_warnings',
+                is_active: false,
+                generation: 1,
+                reason_code: 'partial_source_failure',
+                message:
+                  'Материалы из доступных источников уже в ленте, но часть источников не удалось обновить.',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({
+              items: [makeFeedItem(401, 'Доступный материал')],
+              total: 1,
+              limit: 20,
+              offset: 0,
+            }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+
+      const { container } = render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Часть данных обновить не удалось'),
+      ).toBeInTheDocument();
+      expect(await screen.findByText('Доступный материал')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Скрыть' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument();
+      expect(container.textContent?.toLowerCase()).not.toContain('кластер');
+      expect(container.textContent?.toLowerCase()).not.toContain('ранжирование');
+    });
+
+    it('renders failed banner with retry when can_retry is true and hides retry when exhausted', async () => {
+      let retryCalls = 0;
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run/retry')) {
+          retryCalls += 1;
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'queued',
+                is_active: true,
+                generation: 2,
+                manual_retries_used: 1,
+                manual_retries_remaining: 1,
+                message:
+                  'Ставим первичную синхронизацию в очередь — скоро в ленте появятся материалы.',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'failed',
+                is_active: false,
+                generation: 1,
+                reason_code: 'all_sources_failed',
+                can_retry: true,
+                manual_retries_used: 0,
+                manual_retries_remaining: 2,
+                message:
+                  'Не удалось получить публикации ни из одного подключённого источника.',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+      const user = userEvent.setup();
+
+      const { unmount } = render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Не удалось завершить первичную синхронизацию'),
+      ).toBeInTheDocument();
+      const retryButton = screen.getByRole('button', { name: 'Повторить' });
+      await user.click(retryButton);
+
+      await waitFor(() => {
+        expect(retryCalls).toBe(1);
+      });
+      expect(
+        await screen.findByText('Первичная синхронизация'),
+      ).toBeInTheDocument();
+      unmount();
+
+      // Exhausted retries (can_retry: false)
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'failed',
+                is_active: false,
+                generation: 3,
+                reason_code: 'internal_error',
+                can_retry: false,
+                manual_retries_used: 2,
+                manual_retries_remaining: 0,
+                message:
+                  'Во время первичной синхронизации произошла ошибка. Попробуйте ещё раз.',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store2 = createAppStore();
+      await store2.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+      render(
+        <Provider store={store2}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(
+        await screen.findByText('Не удалось завершить первичную синхронизацию'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Повторить' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Скрыть' })).toBeInTheDocument();
+    });
+
+    it('renders standard empty feed without initial-run banner for skipped status', async () => {
+      const requestMock = vi.spyOn(httpClient, 'request');
+      requestMock.mockImplementation((config) => {
+        const url = config.url ?? '';
+        if (url.includes('/api/auth/login')) {
+          return Promise.resolve(
+            axiosResponse({
+              token: 't',
+              token_type: 'bearer',
+              user_id: 42,
+              email: 'u@e.ru',
+            }),
+          );
+        }
+        if (url.startsWith('/api/onboarding/initial-run')) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'skipped',
+                is_active: false,
+                generation: 1,
+                reason_code: 'no_active_sources',
+              }),
+            ),
+          );
+        }
+        if (url.startsWith('/api/feed?')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+          );
+        }
+        if (url.startsWith('/api/favorites')) {
+          return Promise.resolve(
+            axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'u@e.ru', password: '123' }));
+
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      expect(await screen.findByText('В ленте пока пусто')).toBeInTheDocument();
+      expect(
+        screen.queryByText(/первичн/i),
+      ).not.toBeInTheDocument();
+    });
+
+    it('keeps guest mode strictly isolated with 0 onboarding requests and no polling or banners', async () => {
+      vi.useFakeTimers();
+      const requestMock = vi.spyOn(httpClient, 'request');
+      const store = createAppStore();
+      store.dispatch(enterGuestMode());
+
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/feed']}>
+            <FeedPage />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(10000);
+        await Promise.resolve();
+      });
+
+      const calledUrls = requestMock.mock.calls.map(([config]) =>
+        String(config.url ?? ''),
+      );
+      expect(calledUrls.filter((u) => u.includes('/api/onboarding/'))).toHaveLength(0);
+      expect(requestMock).not.toHaveBeenCalled();
+      expect(screen.queryByText(/Первичная синхронизация/)).not.toBeInTheDocument();
+    });
+  });
+
   it('clears guest demo feed and fetches real /api/feed after register and login', async () => {
     const requestMock = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
@@ -434,6 +1150,9 @@ describe('FeedPage', () => {
             email: 'new@e.ru',
           }),
         );
+      }
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        return Promise.resolve(axiosResponse(makeInitialRun()));
       }
       if (url.startsWith('/api/feed')) {
         return Promise.resolve(

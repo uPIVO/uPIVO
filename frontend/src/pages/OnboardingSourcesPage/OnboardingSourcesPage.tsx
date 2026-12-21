@@ -348,8 +348,8 @@ export function OnboardingSourcesPage() {
 
           {items.length === 0 ? (
             <p className="m-0 rounded-card border border-border-default bg-surface-card p-4 text-ui text-text-secondary">
-              Пока ничего не добавлено. Можно добавить ссылки сейчас или сделать
-              это позже в разделе «Источники».
+              Пока ничего не добавлено. Добавьте хотя бы один источник, чтобы
+              продолжить настройку ленты.
             </p>
           ) : (
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -396,7 +396,9 @@ export function OnboardingSourcesPage() {
         <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
           <Button
             type="button"
-            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
+            disabled={items.length === 0 || submitting}
+            aria-disabled={items.length === 0 || submitting}
+            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed disabled:opacity-50"
             onClick={() => navigate('/onboarding/interests')}
           >
             Продолжить

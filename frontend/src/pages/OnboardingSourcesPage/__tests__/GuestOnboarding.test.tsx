@@ -66,6 +66,14 @@ describe('Guest onboarding flow', () => {
 
     await user.click(screen.getByRole('button', { name: 'Начать настройку' }));
     expect(screen.getByText('Шаг 1 из 2')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Пока ничего не добавлено. Добавьте хотя бы один источник, чтобы продолжить настройку ленты.',
+      ),
+    ).toBeInTheDocument();
+    const continueButton = screen.getByRole('button', { name: 'Продолжить' });
+    expect(continueButton).toBeDisabled();
+    expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     const urlInput = screen.getByLabelText('Ссылка на источник');
     expect(urlInput).toHaveAttribute('type', 'text');
@@ -77,6 +85,7 @@ describe('Guest onboarding flow', () => {
       SOURCE_ERROR_MESSAGES.UNSUPPORTED_DOMAIN,
     );
     expect(requestSpy).not.toHaveBeenCalled();
+    expect(continueButton).toBeDisabled();
 
     await user.clear(urlInput);
     await user.type(urlInput, 'https://t.me/pg_news');
@@ -89,8 +98,9 @@ describe('Guest onboarding flow', () => {
         data: { url: 'https://t.me/pg_news' },
       }),
     );
+    expect(continueButton).toBeEnabled();
 
-    await user.click(screen.getByRole('button', { name: 'Продолжить' }));
+    await user.click(continueButton);
     expect(screen.getByText('Шаг 2 из 2')).toBeInTheDocument();
 
     const interestInput = screen.getByLabelText('Новая тема');

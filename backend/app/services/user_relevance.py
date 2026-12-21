@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -226,11 +226,19 @@ class UserRelevanceService:
                 )
             return await self._score_locked(user_id, ref)
 
-    def score_content_unit_for_eligible_users(self, kind: str, unit_id: int) -> list[int]:
+    def score_content_unit_for_eligible_users(
+        self,
+        kind: str,
+        unit_id: int,
+        *,
+        exclude_user_ids: Collection[int] | None = None,
+    ) -> list[int]:
         """Поставить фоновые оценки для пользователей с доступом и интересами.
 
         Возвращает id пользователей, для которых задачи уже поставлены; AI здесь
         не вызывается. Точка входа ITD-85 после готовности общей выжимки.
+        ``exclude_user_ids`` исключает пользователей, которые уже оцениваются
+        синхронно в текущем проходе.
         """
         ref = self._catalog.resolve_unit(kind, unit_id)
         if ref is None:
@@ -239,6 +247,9 @@ class UserRelevanceService:
         if not source_ids:
             return []
         user_ids = self._catalog.eligible_user_ids(source_ids)
+        if exclude_user_ids:
+            excluded = frozenset(exclude_user_ids)
+            user_ids = [uid for uid in user_ids if uid not in excluded]
         for user_id in user_ids:
             self._scheduler.schedule_content_unit(
                 user_id=user_id, kind=ref.kind, unit_id=ref.unit_id

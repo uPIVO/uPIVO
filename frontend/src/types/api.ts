@@ -365,6 +365,50 @@ export interface UserSession {
   email: string;
 }
 
+export type InitialRunStatus =
+  | 'not_started'
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'completed_with_warnings'
+  | 'skipped'
+  | 'failed';
+
+export type InitialRunReasonCode =
+  | 'no_active_sources'
+  | 'waiting_for_lock'
+  | 'partial_source_failure'
+  | 'partial_ai_failure'
+  | 'partial_enrichment_failure'
+  | 'all_sources_failed'
+  | 'ai_provider_failed'
+  | 'lock_busy_exhausted'
+  | 'lock_lost'
+  | 'stalled_timeout'
+  | 'dispatch_failed'
+  | 'internal_error';
+
+export interface InitialRunStatusResponse {
+  status: InitialRunStatus;
+  is_active: boolean;
+  generation: number;
+  sources_total: number;
+  sources_processed: number;
+  sources_failed: number;
+  items_collected: number;
+  items_analyzed: number;
+  items_reused: number;
+  reason_code: InitialRunReasonCode | null;
+  message: string | null;
+  can_retry: boolean;
+  manual_retries_used: number;
+  manual_retries_remaining: number;
+  queued_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string | null;
+}
+
 export function getTargetRef(item: {
   id: number;
   is_cluster: boolean;
