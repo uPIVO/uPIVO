@@ -508,7 +508,7 @@ def _patch_stages(
             outcomes=list(collect_outcomes or []),
         )
 
-    def fake_normalize(session_factory, *, limit=None, dry_run=False):
+    def fake_normalize(session_factory, *, limit=None, dry_run=False, source_ids=None):
         if on_normalize is not None:
             on_normalize(limit, dry_run)
         return (normalize_stats or NormalizeStats(processed=0, failed=0, skipped=0), [], 0)
@@ -1200,6 +1200,104 @@ def test_partial_normalize_failure_and_opinion_exception_warn(
     assert res_exc.status == "completed_with_warnings"
     assert res_exc.reason_code == "partial_enrichment_failure"
     assert res_exc.opinion_failed == 1
+
+
+def test_onboarding_run_normalizes_user_items_despite_foreign_pending_backlog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Чужой PENDING-backlog (включая битую запись) не вытесняет и не ломает прогон пользователя."""
+    factory = _make_factory()
+    user_id = _seed_user(factory, email="scoped-norm@example.com", source_ids=[200], interests=[])
+    _seed_source(factory, 999)
+
+    foreign_ids: list[int] = []
+    with factory() as session:
+        for idx in range(10):
+            bad = idx == 0
+            foreign = FeedItem(
+                source_id=999,
+                external_id=f"foreign-pending-{idx}",
+                title=f"Foreign {idx}",
+                body_text="" if bad else f"foreign body {idx}",
+                original_url="" if bad else f"https://foreign.example/{idx}",
+                raw_payload=["not-a-dict"]
+                if bad
+                else {
+                    "title": f"Foreign {idx}",
+                    "body": f"foreign body {idx}",
+                    "url": f"https://foreign.example/{idx}",
+                },
+                processing_status=ProcessingStatus.PENDING,
+            )
+            session.add(foreign)
+            session.flush()
+            foreign_ids.append(foreign.id)
+
+        own = FeedItem(
+            source_id=200,
+            external_id="own-pending-1",
+            title="Raw own title",
+            body_text="raw own body",
+            original_url="https://own.example/1",
+            raw_payload={
+                "title": "Normalized own title",
+                "body": "Normalized own body text",
+                "url": "https://own.example/1",
+            },
+            processing_status=ProcessingStatus.PENDING,
+        )
+        session.add(own)
+        session.commit()
+        own_id = own.id
+
+    async def fake_collect(identifier: str, *, session_factory=None, limit=None):
+        return UserCollectResult(
+            user_id=int(identifier),
+            email="scoped-norm@example.com",
+            outcomes=[SourceSyncResult(200, "telegram", "collected", fetched=1, saved=1)],
+        )
+
+    # Мокаем только сбор и внешние AI-провайдеры; _normalize_and_cluster работает реально.
+    monkeypatch.setattr(onboarding_run, "collect_for_user", fake_collect)
+    summarizer = _FakeSummarizer()
+    importance = _FakeImportance()
+    opinion = _FakeOpinionService()
+    relevance = _FakeRelevanceService(interests=[])
+
+    result = asyncio.run(
+        run_onboarding_initial_run(
+            user_id,
+            1,
+            session_factory=factory,
+            settings=Settings(),
+            lock=FakeRunLock(),
+            summarization_service=summarizer,  # type: ignore[arg-type]
+            importance_service=importance,  # type: ignore[arg-type]
+            opinion_service=opinion,  # type: ignore[arg-type]
+            relevance_service=relevance,  # type: ignore[arg-type]
+            dispatch=lambda _k, _u: None,
+        )
+    )
+
+    assert result.status == "completed"
+    assert result.reason_code is None
+    assert result.items_analyzed == 1
+    assert summarizer.calls == [f"feed_item:{own_id}"]
+    assert opinion.calls == [("feed_item", own_id)]
+
+    with factory() as session:
+        own_row = session.get(FeedItem, own_id)
+        assert own_row is not None
+        assert own_row.processing_status is ProcessingStatus.PROCESSED
+        assert own_row.title == "Normalized own title"
+        assert own_row.body_text == "Normalized own body text"
+        assert own_row.content_hash is not None
+
+        foreign_statuses = {
+            fid: session.get(FeedItem, fid).processing_status  # type: ignore[union-attr]
+            for fid in foreign_ids
+        }
+        assert all(status is ProcessingStatus.PENDING for status in foreign_statuses.values())
 
 
 def test_score_eligible_users_task_forwards_exclude_user_ids(

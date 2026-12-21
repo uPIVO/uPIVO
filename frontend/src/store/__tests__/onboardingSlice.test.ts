@@ -351,4 +351,114 @@ describe('onboardingSlice', () => {
     expect(selectInitialRunDismissedKey(store.getState())).toBeNull();
     expect(localStorage.getItem(INITIAL_RUN_DISMISSED_STORAGE_KEY)).toBeNull();
   });
+
+  it('ignores late GET initial-run response after retryInitialRunThunk advances generation', async () => {
+    let resolveFetch!: (value: unknown) => void;
+    let resolveRetry!: (value: unknown) => void;
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.url === '/api/onboarding/initial-run') {
+        return new Promise((resolve) => {
+          resolveFetch = resolve;
+        }) as ReturnType<typeof httpClient.request>;
+      }
+      if (config.url === '/api/onboarding/initial-run/retry') {
+        return new Promise((resolve) => {
+          resolveRetry = resolve;
+        }) as ReturnType<typeof httpClient.request>;
+      }
+      throw new Error(`Unexpected url: ${config.url}`);
+    });
+
+    const store = createAppStore();
+    const fetchPromise = store.dispatch(fetchInitialRunStatusThunk());
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('loading');
+
+    const retryPromise = store.dispatch(retryInitialRunThunk());
+    resolveRetry(
+      axiosResponse(
+        makeRun({
+          status: 'queued',
+          is_active: true,
+          generation: 2,
+          manual_retries_used: 1,
+          manual_retries_remaining: 1,
+        }),
+      ),
+    );
+    await retryPromise;
+
+    expect(selectInitialRun(store.getState())?.status).toBe('queued');
+    expect(selectInitialRun(store.getState())?.generation).toBe(2);
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('succeeded');
+
+    // Запоздалый ответ GET со старым generation=1 не должен перезаписывать queued/gen=2.
+    resolveFetch(
+      axiosResponse(
+        makeRun({
+          status: 'failed',
+          is_active: false,
+          generation: 1,
+          can_retry: true,
+        }),
+      ),
+    );
+    await fetchPromise;
+
+    expect(selectInitialRun(store.getState())?.status).toBe('queued');
+    expect(selectInitialRun(store.getState())?.generation).toBe(2);
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('succeeded');
+    expect(selectOnboardingError(store.getState())).toBeNull();
+  });
+
+  it('ignores late rejected GET after completeOnboardingThunk and guards against older generation', async () => {
+    let rejectFetch!: (reason: unknown) => void;
+    let resolveComplete!: (value: unknown) => void;
+
+    vi.spyOn(httpClient, 'request')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFetch = reject;
+          }) as ReturnType<typeof httpClient.request>,
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveComplete = resolve;
+          }) as ReturnType<typeof httpClient.request>,
+      )
+      .mockResolvedValueOnce(
+        axiosResponse(
+          makeRun({
+            status: 'failed',
+            is_active: false,
+            generation: 1,
+            can_retry: true,
+          }),
+        ),
+      );
+
+    const store = createAppStore();
+    const fetchPromise = store.dispatch(fetchInitialRunStatusThunk());
+    const completePromise = store.dispatch(completeOnboardingThunk());
+
+    resolveComplete(
+      axiosResponse(makeRun({ status: 'queued', is_active: true, generation: 2 })),
+    );
+    await completePromise;
+
+    rejectFetch(axiosHttpError({ detail: 'Network glitch' }, 500));
+    await fetchPromise;
+
+    expect(selectInitialRun(store.getState())?.status).toBe('queued');
+    expect(selectInitialRun(store.getState())?.generation).toBe(2);
+    expect(selectOnboardingFetchStatus(store.getState())).toBe('succeeded');
+    expect(selectOnboardingError(store.getState())).toBeNull();
+
+    // Даже новый GET, если сервер/прокси вернул старое generation=1, не перезаписывает gen=2.
+    await store.dispatch(fetchInitialRunStatusThunk());
+    expect(selectInitialRun(store.getState())?.status).toBe('queued');
+    expect(selectInitialRun(store.getState())?.generation).toBe(2);
+  });
 });

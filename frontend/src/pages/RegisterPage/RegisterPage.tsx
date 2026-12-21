@@ -17,6 +17,7 @@ import {
   selectAuthMode,
   selectAuthPartialSignup,
   selectAuthStatus,
+  selectOnboardingCompleting,
 } from '@/store/selectors';
 import { showToast } from '@/store/uiSlice';
 import {
@@ -34,6 +35,7 @@ export function RegisterPage() {
   const serverError = useAppSelector(selectAuthError);
   const serverErrorField = useAppSelector(selectAuthErrorField);
   const partialSignup = useAppSelector(selectAuthPartialSignup);
+  const onboardingCompleting = useAppSelector(selectOnboardingCompleting);
 
   // Capture at mount so switching auth.mode -> 'authenticated' during submit
   // doesn't flicker "Шаг 1 из 3" before navigation completes.
@@ -47,8 +49,9 @@ export function RegisterPage() {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<RegisterFieldErrors>({});
+  const [submitting, setSubmitting] = useState(false);
 
-  const isLoading = status === 'loading';
+  const isLoading = status === 'loading' || onboardingCompleting || submitting;
   const emailError =
     fieldErrors.email ??
     (serverErrorField === 'email' ? serverError : null) ??
@@ -61,6 +64,9 @@ export function RegisterPage() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isLoading) {
+      return;
+    }
     const errors = validateRegisterForm({
       email,
       password,
@@ -83,52 +89,62 @@ export function RegisterPage() {
       return;
     }
 
-    const result = await dispatch(
-      registerThunk({
-        email: email.trim(),
-        password,
-        migrateGuest: isFromGuest,
-      }),
-    );
+    setSubmitting(true);
+    let navigated = false;
+    try {
+      const result = await dispatch(
+        registerThunk({
+          email: email.trim(),
+          password,
+          migrateGuest: isFromGuest,
+        }),
+      );
 
-    if (registerThunk.fulfilled.match(result)) {
-      if (result.payload.migratedFromGuest) {
-        const migration = result.payload.migrationResult;
-        const migratedSources = migration?.migratedSources ?? 0;
-        const failedSources = migration?.failedSources ?? 0;
-        const failedInterests = migration?.failedInterests ?? 0;
-        if (failedSources > 0 || failedInterests > 0) {
-          const parts: string[] = [];
-          if (failedSources > 0) {
-            parts.push(`источники: ${failedSources}`);
+      if (registerThunk.fulfilled.match(result)) {
+        if (result.payload.migratedFromGuest) {
+          const migration = result.payload.migrationResult;
+          const migratedSources = migration?.migratedSources ?? 0;
+          const failedSources = migration?.failedSources ?? 0;
+          const failedInterests = migration?.failedInterests ?? 0;
+          if (failedSources > 0 || failedInterests > 0) {
+            const parts: string[] = [];
+            if (failedSources > 0) {
+              parts.push(`источники: ${failedSources}`);
+            }
+            if (failedInterests > 0) {
+              parts.push(`интересы: ${failedInterests}`);
+            }
+            dispatch(
+              showToast({
+                message: `Аккаунт создан, но часть настроек не перенеслась (${parts.join(', ')}). Неперенесённые данные сохранены на устройстве.`,
+                tone: 'error',
+              }),
+            );
+          } else {
+            dispatch(
+              showToast({
+                message: 'Аккаунт создан, настройки перенесены',
+                tone: 'success',
+              }),
+            );
           }
-          if (failedInterests > 0) {
-            parts.push(`интересы: ${failedInterests}`);
+          if (migratedSources >= 1) {
+            try {
+              await dispatch(completeOnboardingThunk());
+            } catch {
+              // Ошибка запуска первичной синхронизации не блокирует переход в ленту.
+            }
           }
-          dispatch(
-            showToast({
-              message: `Аккаунт создан, но часть настроек не перенеслась (${parts.join(', ')}). Неперенесённые данные сохранены на устройстве.`,
-              tone: 'error',
-            }),
-          );
+          navigated = true;
+          navigate('/feed', { replace: true });
         } else {
-          dispatch(
-            showToast({
-              message: 'Аккаунт создан, настройки перенесены',
-              tone: 'success',
-            }),
-          );
+          navigated = true;
+          navigate('/onboarding/sources', { replace: true });
         }
-        if (migratedSources >= 1) {
-          try {
-            await dispatch(completeOnboardingThunk());
-          } catch {
-            // Ошибка запуска первичной синхронизации не блокирует переход в ленту.
-          }
-        }
-        navigate('/feed', { replace: true });
-      } else {
-        navigate('/onboarding/sources', { replace: true });
+      }
+    } finally {
+      if (!navigated) {
+        setSubmitting(false);
       }
     }
   };

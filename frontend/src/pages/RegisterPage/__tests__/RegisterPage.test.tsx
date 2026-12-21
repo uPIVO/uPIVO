@@ -271,4 +271,106 @@ describe('RegisterPage', () => {
       expect.objectContaining({ url: '/api/onboarding/complete' }),
     );
   });
+
+  it('keeps submit button disabled while POST /api/onboarding/complete is in-flight after guest migration', async () => {
+    const user = userEvent.setup();
+    const guest = createDefaultGuestState();
+    guest.onboarded = true;
+    guest.sources = [
+      {
+        id: -1,
+        type: 'telegram',
+        url: 'https://t.me/dev_news',
+        name: '@dev_news',
+        enabled: true,
+        status: 'active',
+        createdAt: '2026-12-20T00:00:00Z',
+      },
+    ];
+    saveGuestState(guest);
+
+    let resolveComplete!: (value: unknown) => void;
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.url === '/api/auth/register') {
+          return Promise.resolve(
+            axiosResponse({
+              id: 5,
+              email: 'guest@example.com',
+              created_at: '2026-12-20T00:00:00Z',
+            }),
+          );
+        }
+        if (config.url === '/api/auth/login') {
+          return Promise.resolve(
+            axiosResponse({
+              token: 'tok',
+              token_type: 'bearer',
+              user_id: 5,
+              email: 'guest@example.com',
+            }),
+          );
+        }
+        if (config.url === '/api/users/5/sources') {
+          return Promise.resolve(axiosResponse({ id: 10, source_id: 10 }));
+        }
+        if (config.url === '/api/onboarding/complete') {
+          return new Promise((resolve) => {
+            resolveComplete = resolve;
+          }) as ReturnType<typeof httpClient.request>;
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
+
+    const store = createAppStore();
+    store.dispatch(enterGuestMode());
+    renderRegister(store);
+
+    await user.type(screen.getByLabelText('Электронная почта'), 'guest@example.com');
+    await user.type(screen.getByLabelText('Пароль'), 'strongpass1');
+    await user.type(screen.getByLabelText('Повторите пароль'), 'strongpass1');
+    await user.click(screen.getByRole('checkbox', { name: /условия сервиса/i }));
+    await user.click(screen.getByRole('checkbox', { name: /персональных данных/i }));
+    await user.click(screen.getByRole('button', { name: 'Создать аккаунт' }));
+
+    const pendingButton = await screen.findByRole('button', {
+      name: 'Создаём аккаунт…',
+    });
+    expect(pendingButton).toBeDisabled();
+    expect(screen.queryByText('FEED_HOME')).toBeNull();
+
+    await user.click(pendingButton);
+    const completeCalls = requestSpy.mock.calls.filter(
+      ([config]) => config.url === '/api/onboarding/complete',
+    );
+    expect(completeCalls).toHaveLength(1);
+
+    resolveComplete(
+      axiosResponse(
+        {
+          status: 'queued',
+          is_active: true,
+          generation: 1,
+          sources_total: 1,
+          sources_processed: 0,
+          sources_failed: 0,
+          items_collected: 0,
+          items_analyzed: 0,
+          items_reused: 0,
+          reason_code: null,
+          message: 'Ставим первичную синхронизацию в очередь.',
+          can_retry: false,
+          manual_retries_used: 0,
+          manual_retries_remaining: 2,
+          queued_at: '2026-12-21T17:00:00Z',
+          started_at: null,
+          completed_at: null,
+          updated_at: '2026-12-21T17:00:00Z',
+        },
+        202,
+      ),
+    );
+    expect(await screen.findByText('FEED_HOME')).toBeInTheDocument();
+  });
 });

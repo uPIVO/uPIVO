@@ -235,12 +235,13 @@ async def run_onboarding_initial_run(
 
         effective_source_ids = frozenset(row.source_id for row in collected.outcomes)
 
-        # 2. Нормализация, сущности и кластеризация общей БД.
+        # 2. Нормализация публикаций активных источников пользователя, сущности и кластеризация.
         ensure_lock(run_lock)
         normalize_stats, _views, _unclustered = _normalize_and_cluster(
             factory,
             limit=_normalize_limit(source_limit, counters.sources_total),
             dry_run=False,
+            source_ids=effective_source_ids,
         )
         if not _touch(factory, user_id, generation, counters):
             return _stale_result(user_id, generation, counters)

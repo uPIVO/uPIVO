@@ -87,6 +87,13 @@ function isFetchRequestInFlight(requestId: string | null | undefined): boolean {
   return true;
 }
 
+function isOlderGeneration(
+  current: InitialRunStatusResponse | null,
+  incoming: InitialRunStatusResponse,
+): boolean {
+  return current !== null && incoming.generation < current.generation;
+}
+
 function resetInMemoryState(state: OnboardingState): void {
   state.run = null;
   state.fetchStatus = 'idle';
@@ -201,11 +208,18 @@ const onboardingSlice = createSlice({
     builder
       .addCase(completeOnboardingThunk.pending, (state) => {
         state.completing = true;
+        state.activeFetchRequestId = null;
+        if (state.fetchStatus === 'loading') {
+          state.fetchStatus = 'idle';
+        }
         state.error = null;
       })
       .addCase(completeOnboardingThunk.fulfilled, (state, action) => {
         state.completing = false;
-        state.run = action.payload;
+        state.activeFetchRequestId = null;
+        if (!isOlderGeneration(state.run, action.payload)) {
+          state.run = action.payload;
+        }
         state.fetchStatus = 'succeeded';
         state.error = null;
       })
@@ -228,6 +242,9 @@ const onboardingSlice = createSlice({
         }
         state.activeFetchRequestId = null;
         state.fetchStatus = 'succeeded';
+        if (isOlderGeneration(state.run, action.payload)) {
+          return;
+        }
         state.run = action.payload;
         state.error = null;
       })
@@ -247,11 +264,18 @@ const onboardingSlice = createSlice({
       })
       .addCase(retryInitialRunThunk.pending, (state) => {
         state.retrying = true;
+        state.activeFetchRequestId = null;
+        if (state.fetchStatus === 'loading') {
+          state.fetchStatus = 'idle';
+        }
         state.error = null;
       })
       .addCase(retryInitialRunThunk.fulfilled, (state, action) => {
         state.retrying = false;
-        state.run = action.payload;
+        state.activeFetchRequestId = null;
+        if (!isOlderGeneration(state.run, action.payload)) {
+          state.run = action.payload;
+        }
         state.fetchStatus = 'succeeded';
         state.error = null;
       })

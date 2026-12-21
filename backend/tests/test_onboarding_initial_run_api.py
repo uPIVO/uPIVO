@@ -851,6 +851,40 @@ def test_messages_avoid_forbidden_glossary_terms():
         assert "ранжирован" not in low
 
 
+def test_dispatcher_called_without_open_db_transaction_on_complete_and_retry(env):
+    client, factory, dispatched = env
+    active_sessions: list[Session] = []
+    tx_states: list[tuple[int, int, bool]] = []
+
+    def tracking_db():
+        with factory() as db:
+            active_sessions.append(db)
+            yield db
+
+    def checking_dispatcher(user_id: int, generation: int) -> str:
+        assert active_sessions, "session must be created by get_db"
+        tx_states.append((user_id, generation, active_sessions[-1].in_transaction()))
+        dispatched.append((user_id, generation))
+        return f"task-{user_id}-gen-{generation}"
+
+    app.dependency_overrides[get_db] = tracking_db
+    app.dependency_overrides[get_task_dispatcher] = lambda: checking_dispatcher
+
+    complete_resp = client.post("/api/onboarding/complete", headers=auth_headers(1))
+    assert complete_resp.status_code == 202, complete_resp.text
+
+    with factory() as session:
+        assert finalize_initial_run(
+            session, 1, 1, status="failed", reason_code="all_sources_failed"
+        )
+
+    retry_resp = client.post("/api/onboarding/initial-run/retry", headers=auth_headers(1))
+    assert retry_resp.status_code == 202, retry_resp.text
+
+    assert dispatched == [(1, 1), (1, 2)]
+    assert tx_states == [(1, 1, False), (1, 2, False)]
+
+
 def test_migration_0019_metadata_and_model_registered():
     assert "user_initial_runs" in Base.metadata.tables
     spec = importlib.util.spec_from_file_location("migration_0019", MIGRATION_PATH)

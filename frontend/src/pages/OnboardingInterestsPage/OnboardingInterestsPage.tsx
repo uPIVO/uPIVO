@@ -46,6 +46,14 @@ export function OnboardingInterestsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const finishingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (isGuest) {
@@ -149,7 +157,9 @@ export function OnboardingInterestsPage() {
     try {
       await dispatch(completeOnboardingThunk());
     } finally {
-      navigate('/feed', { replace: true });
+      if (mountedRef.current) {
+        navigate('/feed', { replace: true });
+      }
     }
   };
 

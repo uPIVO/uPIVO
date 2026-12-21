@@ -165,17 +165,18 @@ def complete_onboarding(
         created_at=current_time,
         updated_at=current_time,
     )
+    generation = row.generation
     session.add(row)
     try:
         session.commit()
     except IntegrityError:
         session.rollback()
         return _recover_after_integrity_error(session, user_id, settings=conf, now=current_time)
-    session.refresh(row)
 
     return _dispatch_committed_run(
         session,
-        row,
+        user_id=user_id,
+        generation=generation,
         settings=conf,
         dispatcher=dispatcher or default_task_dispatcher,
         now=now,
@@ -283,13 +284,11 @@ def retry_initial_run(
             _retry_conflict_detail(refreshed, conf.onboarding_initial_run_max_manual_retries)
         )
     session.commit()
-    refreshed = _load_run(session, user_id, for_update=False)
-    if refreshed is None:
-        raise InitialRunRetryConflictError("Повторный запуск недоступен для текущего статуса")
 
     return _dispatch_committed_run(
         session,
-        refreshed,
+        user_id=user_id,
+        generation=next_generation,
         settings=conf,
         dispatcher=dispatcher or default_task_dispatcher,
         now=now,
@@ -467,15 +466,14 @@ def finalize_initial_run(
 
 def _dispatch_committed_run(
     session: Session,
-    row: UserInitialRun,
     *,
+    user_id: int,
+    generation: int,
     settings: Settings,
     dispatcher: TaskDispatcher,
     now: datetime | None,
 ) -> InitialRunActionResult:
     """Отправляет уже зафиксированную задачу в брокер вне транзакции БД."""
-    user_id = row.user_id
-    generation = row.generation
     try:
         task_id = dispatcher(user_id, generation)
     except Exception as exc:

@@ -57,6 +57,10 @@ function renderPage(authenticated: boolean) {
             path="/onboarding/interests"
             element={<OnboardingInterestsPage />}
           />
+          <Route
+            path="/onboarding/sources"
+            element={<div>ONBOARDING_SOURCES</div>}
+          />
           <Route path="/feed" element={<div>FEED_HOME</div>} />
         </Routes>
       </MemoryRouter>
@@ -217,5 +221,35 @@ describe('OnboardingInterestsPage', () => {
     expect(loadGuestState().onboarded).toBe(true);
     expect(store.getState().auth.mode).toBe('guest');
     expect(requestSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not redirect back to /feed when user navigates back during in-flight complete', async () => {
+    const user = userEvent.setup();
+    let resolveComplete!: (value: unknown) => void;
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.url === '/api/users/7/interests') {
+        return Promise.resolve(axiosResponse([]));
+      }
+      if (config.url === '/api/onboarding/complete') {
+        return new Promise((resolve) => {
+          resolveComplete = resolve;
+        }) as ReturnType<typeof httpClient.request>;
+      }
+      return Promise.resolve(axiosResponse({}));
+    });
+
+    const store = renderPage(true);
+
+    await user.click(screen.getByRole('button', { name: 'Перейти в ленту' }));
+    await user.click(screen.getByRole('button', { name: 'Назад' }));
+    expect(await screen.findByText('ONBOARDING_SOURCES')).toBeInTheDocument();
+
+    resolveComplete(axiosResponse(makeQueuedRun(), 202));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.getByText('ONBOARDING_SOURCES')).toBeInTheDocument();
+    expect(screen.queryByText('FEED_HOME')).toBeNull();
+    expect(store.getState().onboarding.run?.status).toBe('queued');
   });
 });
