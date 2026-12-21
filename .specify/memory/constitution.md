@@ -41,8 +41,13 @@ MUST support dual-mode transport: an `HttpOnly; SameSite=Lax` session cookie (wi
 enabled by default outside `development`) is primary and MUST fail closed with 401 when
 present and invalid/expired without falling back to `Authorization: Bearer`; `Authorization:
 Bearer` fallback is permitted only when no session cookie is present. Only registration
-(`/api/auth/register`), login (`/api/auth/login`), stateless logout (`/api/auth/logout`), and
-health endpoints may remain public. Cross-origin browser access MUST use explicit
+(`/api/auth/register`), login (`/api/auth/login`), stateless logout (`/api/auth/logout`),
+health endpoints, and the narrow guest-onboarding preview endpoint (`POST /api/sources/preview`)
+may remain public. Public access to `POST /api/sources/preview` MUST enforce strict SSRF
+protections (host/scheme allowlist, manual validated redirects, non-public IP blocking, proxy
+isolation, bounded timeout and response size), Redis caching of verified lookups, strict per-IP
+rate limiting (`429` with `Retry-After`), and MUST NOT expose `existing_source_id` or any
+user/internal state to unauthenticated callers. Cross-origin browser access MUST use explicit
 `CORS_ALLOW_ORIGINS` with `allow_credentials=true` and MUST fail fast at startup if `*` is
 configured. Secrets, API keys, passwords, tokens, and Telegram `.session` files MUST NEVER be
 committed, logged, or exposed in API error responses. Database and internal infrastructure
@@ -133,4 +138,4 @@ and strict scope keep the codebase maintainable and defensible.
 - Every implementation plan and PR review MUST verify compliance with these principles;
   any intentional exception MUST be documented with explicit justification in the plan or PR.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-13
+**Version**: 1.3.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-21
