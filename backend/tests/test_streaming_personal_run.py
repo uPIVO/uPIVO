@@ -1121,3 +1121,123 @@ def test_reconcile_deferred_duplicates_dissolves_unsummarized_pair_cluster(
         assert [(link.cluster_id, link.feed_item_id) for link in links] == [
             (existing_cluster_id, existing_item)
         ]
+
+
+def test_normalize_and_cluster_source_batch_skips_cluster_feed_when_zero_normalized(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Если в батче источника normalized == 0, cluster_feed не должен вызываться."""
+    factory = _make_factory()
+    _seed_user(factory, source_ids=[10])
+
+    cluster_calls: list[bool] = []
+
+    def _forbid_cluster_feed(*_args: Any, **_kwargs: Any) -> Any:
+        cluster_calls.append(True)
+        raise AssertionError("cluster_feed не должен вызываться при normalized == 0")
+
+    monkeypatch.setattr("app.pipeline.run.cluster_feed", _forbid_cluster_feed)
+    caplog.set_level(logging.INFO, logger="app.pipeline.run")
+
+    batch = normalize_and_cluster_source_batch(factory, source_id=10, limit=5)
+
+    assert batch.normalize.processed == 0
+    assert batch.clusters == []
+    assert batch.unclustered == 0
+    assert cluster_calls == []
+    assert any("cluster_ms=0.0" in rec.getMessage() for rec in caplog.records)
+
+
+def test_streaming_normalize_and_cluster_runs_off_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """normalize_and_cluster_source_batch выполняется в to_thread и не блокирует AI-воркеры."""
+    import threading
+
+    factory = _make_factory()
+    user_id = _seed_user(factory, source_ids=[1, 2], interests=["python"])
+    _seed_pending_item(
+        factory,
+        source_id=1,
+        external_id="offloop-1",
+        title="Первая новость",
+        body="Содержимое первой новости для AI-воркера",
+    )
+    _seed_pending_item(
+        factory,
+        source_id=2,
+        external_id="offloop-2",
+        title="Вторая новость",
+        body="Содержимое второй новости для медленной кластеризации",
+    )
+    fake_redis = _FakeRedis()
+    set_async_redis_client_override(fake_redis)
+
+    main_thread_id = threading.get_ident()
+    batch_thread_ids: list[int] = []
+    source2_in_batch = threading.Event()
+    ai_completed_during_source2 = threading.Event()
+    real_batch = normalize_and_cluster_source_batch
+
+    def _wrapped_batch(session_factory: sessionmaker[Session], *, source_id: int, **kwargs: Any):
+        batch_thread_ids.append(threading.get_ident())
+        if source_id == 2:
+            source2_in_batch.set()
+            # Ждём, пока AI-корутина на event loop завершит обработку карточки источника 1.
+            # Если бы вызов блокировал event loop, ожидание протухло бы по таймауту.
+            ai_completed_during_source2.wait(timeout=2.0)
+        return real_batch(session_factory, source_id=source_id, **kwargs)
+
+    async def _fake_parallel_sync(
+        source_ids: Any, *, session_factory: Any = None, limit: int | None = None
+    ):
+        assert list(sorted(source_ids)) == [1, 2]
+        yield SourceSyncResult(1, "telegram", "collected", fetched=1, saved=1)
+        yield SourceSyncResult(2, "telegram", "collected", fetched=1, saved=1)
+
+    async def _on_summarize(_unit_id: int) -> None:
+        # Дожидаемся, пока источник 2 войдёт в блокирующий batch в отдельном потоке,
+        # и подтверждаем, что event loop при этом свободен.
+        for _ in range(40):
+            if source2_in_batch.is_set():
+                ai_completed_during_source2.set()
+                return
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(
+        "app.pipeline.personal_run.sync_sources_parallel_text_only",
+        _fake_parallel_sync,
+    )
+    monkeypatch.setattr(
+        "app.pipeline.personal_run.normalize_and_cluster_source_batch",
+        _wrapped_batch,
+    )
+
+    try:
+        result = asyncio.run(
+            run_personal_pipeline(
+                user_id,
+                adapter=_OnboardingRunStateAdapter(user_id, 1),
+                source_limit=5,
+                ai_limit=10,
+                enrichment_concurrency=2,
+                empty_sources_status="skipped",
+                stale_status="stale_generation",
+                session_factory=factory,
+                lock=FakeRunLock(),
+                summarization_service=_FakeSummarizer(on_call=_on_summarize),  # type: ignore[arg-type]
+                importance_service=_FakeImportance(delay=0.0),  # type: ignore[arg-type]
+                direct_relevance_service=_FakeDirectRelevance(delay=0.0),  # type: ignore[arg-type]
+                opinion_service=_SlowOpinionMustNotRun(),  # type: ignore[arg-type]
+                dispatch=lambda _k, _u: None,
+                on_unit_ready=lambda _k, _u: None,
+            )
+        )
+    finally:
+        set_async_redis_client_override(None)
+
+    assert result.status == "completed"
+    assert len(batch_thread_ids) == 2
+    assert all(tid != main_thread_id for tid in batch_thread_ids)
+    assert ai_completed_during_source2.is_set()

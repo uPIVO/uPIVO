@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from app.clustering.similarity import BLOCK_TOKEN_MAX_DOCS, texts_match, token_set
+from app.clustering.similarity import BLOCK_TOKEN_MAX_DOCS, token_set_from_clean, tokens_match
 from app.processing.normalize import content_hash
 from app.processing.text import clean_oneline, clean_text
 
@@ -67,6 +67,37 @@ class ClusterView:
     members: tuple[MemberView, ...]
 
 
+@dataclass(frozen=True)
+class _PreparedItem:
+    """Предвычисленные очищенные тексты и токены элемента для кластеризации."""
+
+    item: StoryItem
+    clean_title: str | None
+    clean_body_len: int
+    has_content: bool
+    text_digest: str
+    title_tokens: frozenset[str]
+    body_tokens: frozenset[str]
+    naive_published_at: datetime | None
+
+
+def _prepare_item(item: StoryItem) -> _PreparedItem:
+    cleaned_title = clean_oneline(item.title)
+    cleaned_body = clean_text(item.body_text)
+    has_content = bool(cleaned_title or cleaned_body)
+    digest = content_hash(cleaned_title, cleaned_body) if has_content else ""
+    return _PreparedItem(
+        item=item,
+        clean_title=cleaned_title,
+        clean_body_len=len(cleaned_body),
+        has_content=has_content,
+        text_digest=digest,
+        title_tokens=frozenset(token_set_from_clean(cleaned_title or "")),
+        body_tokens=frozenset(token_set_from_clean(cleaned_body)),
+        naive_published_at=_naive_utc(item.published_at) if item.published_at is not None else None,
+    )
+
+
 def build_plans(items: list[StoryItem]) -> list[ClusterPlan]:
     """Cluster exact hashes and similar title/body pairs.
 
@@ -98,16 +129,17 @@ def build_plans(items: list[StoryItem]) -> list[ClusterPlan]:
             parent[left_root] = right_root
             members[right_root].update(members.pop(left_root))
 
-    by_id = {item.id: item for item in items}
+    prepared = {item.id: _prepare_item(item) for item in items}
     stored_buckets: dict[str, list[int]] = defaultdict(list)
     text_buckets: dict[str, list[int]] = defaultdict(list)
     for item in items:
-        if not _has_content(item):
+        prep = prepared[item.id]
+        if not prep.has_content:
             continue
         stored = (item.content_hash or "").strip()
         if stored:
             stored_buckets[stored].append(item.id)
-        text_buckets[_text_digest(item)].append(item.id)
+        text_buckets[prep.text_digest].append(item.id)
     for bucket in list(stored_buckets.values()) + list(text_buckets.values()):
         if len(bucket) < 2:
             continue
@@ -115,19 +147,19 @@ def build_plans(items: list[StoryItem]) -> list[ClusterPlan]:
         for other in bucket[1:]:
             union(head, other)
 
-    for left_id, right_id in sorted(_candidate_pairs(items)):
+    for left_id, right_id in sorted(_candidate_pairs(prepared)):
         if find(left_id) == find(right_id):
             continue
-        left = by_id[left_id]
-        right = by_id[right_id]
+        left = prepared[left_id]
+        right = prepared[right_id]
         if _lexically_compatible(left, right) and _groups_compatible(
-            left_id, right_id, find, members, by_id
+            left_id, right_id, find, members, prepared
         ):
             union(left_id, right_id)
 
-    grouped: dict[int, list[StoryItem]] = defaultdict(list)
+    grouped: dict[int, list[_PreparedItem]] = defaultdict(list)
     for item in items:
-        grouped[find(item.id)].append(item)
+        grouped[find(item.id)].append(prepared[item.id])
 
     plans: list[ClusterPlan] = []
     for group in grouped.values():
@@ -136,10 +168,10 @@ def build_plans(items: list[StoryItem]) -> list[ClusterPlan]:
         primary = _choose_primary(group)
         plans.append(
             ClusterPlan(
-                member_ids=tuple(sorted(item.id for item in group)),
-                primary_id=primary.id,
+                member_ids=tuple(sorted(entry.item.id for entry in group)),
+                primary_id=primary.item.id,
                 exact_ids=_exact_ids(group),
-                title=clean_oneline(primary.title),
+                title=primary.clean_title,
             )
         )
     plans.sort(key=lambda plan: plan.member_ids)
@@ -248,28 +280,28 @@ def format_report(views: list[ClusterView], *, unclustered: int, dry_run: bool) 
     return "\n".join(lines)
 
 
-def _choose_primary(group: list[StoryItem]) -> StoryItem:
+def _choose_primary(group: list[_PreparedItem]) -> _PreparedItem:
     """Longest cleaned body, then newest published_at, then smallest id."""
 
-    def sort_key(item: StoryItem) -> tuple[int, datetime, int]:
-        published = item.published_at or datetime.min
+    def sort_key(entry: _PreparedItem) -> tuple[int, datetime, int]:
+        published = entry.item.published_at or datetime.min
         if published.tzinfo is not None:
             published = published.replace(tzinfo=None)
-        return (len(clean_text(item.body_text)), published, -item.id)
+        return (entry.clean_body_len, published, -entry.item.id)
 
     return max(group, key=sort_key)
 
 
-def _exact_ids(group: list[StoryItem]) -> frozenset[int]:
+def _exact_ids(group: list[_PreparedItem]) -> frozenset[int]:
     stored: dict[str, list[int]] = defaultdict(list)
     texts: dict[str, list[int]] = defaultdict(list)
-    for item in group:
-        if not _has_content(item):
+    for entry in group:
+        if not entry.has_content:
             continue
-        key = (item.content_hash or "").strip()
+        key = (entry.item.content_hash or "").strip()
         if key:
-            stored[key].append(item.id)
-        texts[_text_digest(item)].append(item.id)
+            stored[key].append(entry.item.id)
+        texts[entry.text_digest].append(entry.item.id)
     exact: list[int] = []
     for bucket in list(stored.values()) + list(texts.values()):
         if len(bucket) > 1:
@@ -277,21 +309,16 @@ def _exact_ids(group: list[StoryItem]) -> frozenset[int]:
     return frozenset(exact)
 
 
-def _text_digest(item: StoryItem) -> str:
-    return content_hash(clean_oneline(item.title), clean_text(item.body_text))
-
-
-def _has_content(item: StoryItem) -> bool:
-    return bool(clean_oneline(item.title) or clean_text(item.body_text))
-
-
-def _lexically_compatible(left: StoryItem, right: StoryItem) -> bool:
-    if left.published_at is not None and right.published_at is not None:
-        left_date = _naive_utc(left.published_at)
-        right_date = _naive_utc(right.published_at)
-        if abs(left_date - right_date) > MAX_LEXICAL_GAP:
+def _lexically_compatible(left: _PreparedItem, right: _PreparedItem) -> bool:
+    if left.naive_published_at is not None and right.naive_published_at is not None:
+        if abs(left.naive_published_at - right.naive_published_at) > MAX_LEXICAL_GAP:
             return False
-    return texts_match(left.title, left.body_text, right.title, right.body_text)
+    return tokens_match(
+        left.title_tokens,
+        left.body_tokens,
+        right.title_tokens,
+        right.body_tokens,
+    )
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -303,30 +330,30 @@ def _groups_compatible(
     right_id: int,
     find,
     members: dict[int, set[int]],
-    by_id: dict[int, StoryItem],
+    prepared: dict[int, _PreparedItem],
 ) -> bool:
     """Avoid a lexical bridge between two otherwise unrelated groups."""
     left_root, right_root = find(left_id), find(right_id)
     return all(
-        _exact_match(by_id[left], by_id[right])
-        or _lexically_compatible(by_id[left], by_id[right])
+        _exact_match(prepared[left], prepared[right])
+        or _lexically_compatible(prepared[left], prepared[right])
         for left in members[left_root]
         for right in members[right_root]
     )
 
 
-def _exact_match(left: StoryItem, right: StoryItem) -> bool:
-    return _has_content(left) and _has_content(right) and bool(
-        (left.content_hash and left.content_hash == right.content_hash)
-        or _text_digest(left) == _text_digest(right)
+def _exact_match(left: _PreparedItem, right: _PreparedItem) -> bool:
+    return left.has_content and right.has_content and bool(
+        (left.item.content_hash and left.item.content_hash == right.item.content_hash)
+        or left.text_digest == right.text_digest
     )
 
 
-def _candidate_pairs(items: list[StoryItem]) -> set[tuple[int, int]]:
+def _candidate_pairs(prepared: dict[int, _PreparedItem]) -> set[tuple[int, int]]:
     postings: dict[str, list[int]] = defaultdict(list)
-    for item in items:
-        for token in token_set(item.title) | token_set(item.body_text):
-            postings[token].append(item.id)
+    for item_id, entry in prepared.items():
+        for token in entry.title_tokens | entry.body_tokens:
+            postings[token].append(item_id)
     pairs: set[tuple[int, int]] = set()
     for ids in postings.values():
         unique = sorted(set(ids))

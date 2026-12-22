@@ -350,3 +350,40 @@ def test_primary_is_demoted_before_another_member_is_promoted():
     ])[0]
     _sync_members(FakeSession(), 4, plan)
     assert [(link.feed_item_id, link.is_primary) for link in links] == [(1, False), (2, True)]
+
+
+def test_build_plans_precomputes_tokens_linearly(monkeypatch):
+    """Очистка текста при кластеризации должна выполняться O(N), а не O(N^2) по парам."""
+    import app.clustering.cluster as cluster_mod
+    import app.clustering.similarity as similarity_mod
+    from app.processing.text import clean_text as real_clean_text
+
+    calls = 0
+
+    def counting_clean_text(value):
+        nonlocal calls
+        calls += 1
+        return real_clean_text(value)
+
+    monkeypatch.setattr(cluster_mod, "clean_text", counting_clean_text)
+    monkeypatch.setattr(similarity_mod, "clean_text", counting_clean_text)
+    # clean_oneline внутри cluster.py вызывает clean_text из app.processing.text.
+    monkeypatch.setattr("app.processing.text.clean_text", counting_clean_text)
+
+    items = [
+        _story(
+            item_id=i,
+            title=f"Технология выпуск альфа{i} бета{i} гамма{i}",
+            body=(
+                f"Подробный текст про технология и уникальная тема{i} "
+                f"раздел{i} материал{i} абзац{i}"
+            ),
+            content_hash=f"hash-{i}",
+        )
+        for i in range(1, 26)
+    ]
+
+    plans = build_plans(items)
+    assert plans == []
+    # 25 элементов × (title + body) = 50 вызовов clean_text, а не O(N^2) по 300 парам.
+    assert calls <= len(items) * 2

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Set as AbstractSet
 
 from app.processing.text import clean_text
 
@@ -97,15 +98,38 @@ _STOPWORDS = frozenset(
 )
 
 
-def token_set(value: str | None) -> set[str]:
-    """Content words from cleaned text. Digits and stopwords are dropped."""
-    text = clean_text(value or "")
+def token_set_from_clean(text: str) -> set[str]:
+    """Извлечь значимые токены из уже очищенного текста (без цифр и стоп-слов)."""
     found: set[str] = set()
     for token in _TOKEN.findall(text.lower()):
         if token in _STOPWORDS or token.isdigit():
             continue
         found.add(token)
     return found
+
+
+def token_set(value: str | None) -> set[str]:
+    """Content words from cleaned text. Digits and stopwords are dropped."""
+    return token_set_from_clean(clean_text(value or ""))
+
+
+def tokens_match(
+    titles_a: AbstractSet[str],
+    bodies_a: AbstractSet[str],
+    titles_b: AbstractSet[str],
+    bodies_b: AbstractSet[str],
+) -> bool:
+    """Проверить совпадение двух публикаций по предвычисленным наборам токенов."""
+    shared_title = len(titles_a & titles_b)
+    shared_body = len(bodies_a & bodies_b)
+    title_score = _cosine_from_shared(shared_title, len(titles_a), len(titles_b))
+    body_score = _cosine_from_shared(shared_body, len(bodies_a), len(bodies_b))
+    if titles_a and titles_b:
+        score = TITLE_WEIGHT * title_score + BODY_WEIGHT * body_score
+        if shared_title >= MIN_SHARED_TITLE_TOKENS and score >= SIMILARITY_THRESHOLD:
+            return True
+        return body_score >= COPY_BODY_THRESHOLD and shared_body >= COPY_BODY_MIN_SHARED
+    return shared_body >= MIN_SHARED_BODY_TOKENS and body_score >= SIMILARITY_THRESHOLD
 
 
 def texts_match(
@@ -125,23 +149,15 @@ def texts_match(
 
     A missing title falls back to body cosine >= 0.55 with at least 4 shared words.
     """
-    titles_a = token_set(title_a)
-    titles_b = token_set(title_b)
-    bodies_a = token_set(body_a)
-    bodies_b = token_set(body_b)
-    shared_title = len(titles_a & titles_b)
-    shared_body = len(bodies_a & bodies_b)
-    title_score = _cosine(titles_a, titles_b)
-    body_score = _cosine(bodies_a, bodies_b)
-    if titles_a and titles_b:
-        score = TITLE_WEIGHT * title_score + BODY_WEIGHT * body_score
-        if shared_title >= MIN_SHARED_TITLE_TOKENS and score >= SIMILARITY_THRESHOLD:
-            return True
-        return body_score >= COPY_BODY_THRESHOLD and shared_body >= COPY_BODY_MIN_SHARED
-    return shared_body >= MIN_SHARED_BODY_TOKENS and body_score >= SIMILARITY_THRESHOLD
+    return tokens_match(
+        token_set(title_a),
+        token_set(body_a),
+        token_set(title_b),
+        token_set(body_b),
+    )
 
 
-def _cosine(left: set[str], right: set[str]) -> float:
-    if not left or not right:
+def _cosine_from_shared(shared: int, left_len: int, right_len: int) -> float:
+    if not shared or not left_len or not right_len:
         return 0.0
-    return len(left & right) / math.sqrt(len(left) * len(right))
+    return shared / math.sqrt(left_len * right_len)
