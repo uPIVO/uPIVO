@@ -13,6 +13,7 @@ from app.connectors.telegram.errors import (
     TelegramChannelAccessError,
     TelegramConfigurationError,
     TelegramConnectorError,
+    TelegramNonChannelError,
 )
 from app.connectors.telegram.models import (
     ResolvedTelegramChannel,
@@ -260,9 +261,10 @@ class TelegramConnector:
                 raise _channel_access_error() from None
 
         channel_id = getattr(entity, "id", None)
-        is_channel = hasattr(entity, "broadcast") or hasattr(entity, "megagroup")
-        if not isinstance(channel_id, int) or not is_channel:
-            raise TelegramChannelAccessError("The resolved Telegram target is not a channel.")
+        if not isinstance(channel_id, int) or not _is_broadcast_channel(entity):
+            raise TelegramNonChannelError(
+                "The resolved Telegram target is not a broadcast channel."
+            )
         return ResolvedTelegramChannel(
             channel_id=channel_id,
             title=str(getattr(entity, "title", "") or ""),
@@ -437,8 +439,7 @@ class TelegramConnector:
         async for dialog in self._client.iter_dialogs():
             entity = getattr(dialog, "entity", None)
             channel_id = getattr(entity, "id", None)
-            is_channel = hasattr(entity, "broadcast") or hasattr(entity, "megagroup")
-            if not isinstance(channel_id, int) or not is_channel:
+            if not isinstance(channel_id, int) or not _is_broadcast_channel(entity):
                 continue
             dialog_id = getattr(dialog, "id", None)
             marked_id = -(_CHANNEL_ID_OFFSET + channel_id)
@@ -575,6 +576,10 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def _is_broadcast_channel(entity: Any) -> bool:
+    return getattr(entity, "broadcast", False) is True
 
 
 def _is_channel_access_error(exc: Exception) -> bool:

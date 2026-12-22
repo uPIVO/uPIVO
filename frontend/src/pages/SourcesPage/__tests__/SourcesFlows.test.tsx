@@ -707,4 +707,92 @@ describe('Sources and BrokenSource flows', () => {
     expect(items).toHaveLength(2);
     expect(items.find((i) => i.source_id === 303)?.enabled).toBe(true);
   });
+
+  it('displays server 422 and 503 messages verbatim when preview rejects a Telegram source', async () => {
+    const user = userEvent.setup();
+    const personalDetail =
+      'Личные аккаунты Telegram не поддерживаются. Укажите ссылку на публичный Telegram-канал.';
+    const unavailableDetail =
+      'Не удалось проверить источник прямо сейчас. Попробуйте повторить через минуту.';
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'GET' && config.url === '/api/users/3/sources') {
+          return Promise.resolve(axiosResponse([ACTIVE_SOURCE]));
+        }
+        if (config.method === 'POST' && config.url === '/api/sources/preview') {
+          const data = config.data as { url: string };
+          const reqConfig = { headers: new AxiosHeaders() };
+          if (data.url === '@alice_personal') {
+            return Promise.reject(
+              new AxiosError(
+                'Unprocessable Entity',
+                AxiosError.ERR_BAD_REQUEST,
+                reqConfig,
+                undefined,
+                {
+                  data: { detail: personalDetail },
+                  status: 422,
+                  statusText: 'Unprocessable Entity',
+                  headers: {},
+                  config: reqConfig,
+                },
+              ),
+            );
+          }
+          return Promise.reject(
+            new AxiosError(
+              'Service Unavailable',
+              AxiosError.ERR_BAD_RESPONSE,
+              reqConfig,
+              undefined,
+              {
+                data: { detail: unavailableDetail },
+                status: 503,
+                statusText: 'Service Unavailable',
+                headers: {},
+                config: reqConfig,
+              },
+            ),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+    const store = createAuthedStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('AI Newz')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    const dialog = screen.getByRole('dialog');
+    const urlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+
+    await user.type(urlInput, '@alice_personal');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    expect(await within(dialog).findByText(personalDetail)).toBeInTheDocument();
+
+    const retryUrlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(retryUrlInput);
+    await user.type(retryUrlInput, '@flaky_channel');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    expect(await within(dialog).findByText(unavailableDetail)).toBeInTheDocument();
+
+    expect(
+      requestSpy.mock.calls.filter(
+        ([cfg]) => cfg.method === 'POST' && cfg.url === '/api/users/3/sources',
+      ),
+    ).toHaveLength(0);
+    expect(store.getState().sources.items).toHaveLength(1);
+  });
 });

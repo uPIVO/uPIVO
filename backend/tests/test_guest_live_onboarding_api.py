@@ -1061,3 +1061,76 @@ def test_guest_upgrade_in_place_preserves_personal_layer_and_initial_run(env):
         "is_guest": False,
     }
     assert existing_reg_id != g2_id
+
+
+@pytest.mark.parametrize(
+    ("page_html", "expected_status", "expected_detail"),
+    [
+        (
+            '<html><body><div class="tgme_page_wrap">'
+            '<div class="tgme_page_title">Alex</div>'
+            '<div class="tgme_page_extra">@alex_personal</div>'
+            '<a class="tgme_action_button_new" href="tg://resolve?domain=alex_personal">'
+            "Send Message</a></div></body></html>",
+            422,
+            "Личные аккаунты Telegram не поддерживаются. "
+            "Укажите ссылку на публичный Telegram-канал.",
+        ),
+        (
+            '<html><body><div class="tgme_page_wrap">'
+            '<div class="tgme_page_title">Group Chat</div>'
+            '<div class="tgme_page_extra">500 members, 12 online</div>'
+            "</div></body></html>",
+            422,
+            "Группы и супергруппы Telegram не поддерживаются. "
+            "Укажите ссылку на публичный Telegram-канал.",
+        ),
+        (
+            "<html><body></body></html>",
+            503,
+            "Не удалось проверить источник прямо сейчас. Попробуйте повторить через минуту.",
+        ),
+    ],
+)
+def test_guest_complete_direct_telegram_verification_rejects_non_channel_and_503_with_zero_writes(
+    env, monkeypatch, page_html: str, expected_status: int, expected_detail: str
+):
+    import httpx
+
+    from app.core.safe_http import SafeFetchResult
+    from app.services import source_verification as sv
+
+    client, factory, dispatched, _verified = env
+    monkeypatch.setattr(
+        onboarding_service, "verify_and_resolve_source", sv.verify_and_resolve_source
+    )
+    monkeypatch.setattr(sv, "_read_cache", lambda _key: None)
+    monkeypatch.setattr(sv, "_write_cache", lambda _k, _v, **_kw: None)
+    monkeypatch.setattr(sv, "_enforce_verify_rate_limit", lambda _a: None)
+    monkeypatch.setattr(
+        sv,
+        "safe_fetch_bounded",
+        lambda url, **_kwargs: SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+            body=page_html.encode(),
+        ),
+    )
+
+    resp = client.post(
+        "/api/onboarding/guest-complete",
+        json=_guest_payload(
+            sources=[{"type": "telegram", "url": "https://t.me/alex_personal"}],
+        ),
+    )
+
+    assert resp.status_code == expected_status
+    assert resp.json() == {"detail": expected_detail}
+    assert "set-cookie" not in resp.headers
+    assert dispatched == []
+    with factory() as session:
+        assert session.scalar(text("SELECT COUNT(*) FROM users")) == 0
+        assert session.scalar(text("SELECT COUNT(*) FROM sources")) == 0
+        assert session.scalar(text("SELECT COUNT(*) FROM user_sources")) == 0
+        assert session.scalar(text("SELECT COUNT(*) FROM user_initial_runs")) == 0

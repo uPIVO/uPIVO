@@ -154,6 +154,7 @@ class Settings(BaseSettings):
     source_verify_max_bytes: int = Field(default=2 * 1024 * 1024, gt=0, le=10 * 1024 * 1024)
     source_verify_max_redirects: int = Field(default=5, ge=0, le=10)
     source_verify_cache_ttl_seconds: int = Field(default=24 * 60 * 60, gt=0)
+    source_verify_negative_cache_ttl_seconds: int = Field(default=15 * 60, gt=0)
     source_verify_user_rate_limit_per_min: int = Field(default=15, gt=0)
     source_verify_guest_ip_rate_limit_per_min: int = Field(default=8, gt=0)
     source_preview_guest_ip_rate_limit_per_min: int = Field(default=30, gt=0)

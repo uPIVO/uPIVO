@@ -13,7 +13,7 @@ class TelegramSyncState(Base):
     )
 
     source_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("sources.id"), primary_key=True
+        BigInteger, ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True
     )
     last_message_id: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")

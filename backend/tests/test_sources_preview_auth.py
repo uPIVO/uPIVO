@@ -6,6 +6,7 @@ from ipaddress import ip_network
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
@@ -14,14 +15,76 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth.tokens import issue_token
 from app.core.config import get_settings
+from app.core.safe_http import SafeFetchResult
 from app.db.introspect import clear_introspection_cache
 from app.db.session import get_db
 from app.main import app
 
 
+class _InMemoryRedis:
+    """Минимальный in-memory Redis для изоляции кэша и rate-limit в тестах preview."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.counters: dict[str, int] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.store[key] = value
+        return True
+
+    def eval(self, _script: str, numkeys: int, *args: Any) -> list[int]:
+        assert numkeys == 1
+        key = str(args[0])
+        window = int(args[2]) if len(args) >= 3 else int(args[1])
+        count = self.counters.get(key, 0) + 1
+        self.counters[key] = count
+        return [count, window]
+
+    def delete(self, *keys: str) -> int:
+        deleted = 0
+        for key in keys:
+            if key in self.store:
+                del self.store[key]
+                deleted += 1
+            if key in self.counters:
+                del self.counters[key]
+                deleted += 1
+        return deleted
+
+
+def _tg_channel_html(title: str = "Existing Channel") -> bytes:
+    return (
+        '<html><body><div class="tgme_page_wrap">'
+        f'<div class="tgme_page_title">{title}</div>'
+        '<div class="tgme_page_extra">5 000 subscribers</div>'
+        '<a class="tgme_action_button_new" href="tg://resolve?domain=ch">View in Telegram</a>'
+        "</div></body></html>"
+    ).encode()
+
+
 @pytest.fixture
-def preview_env():
+def preview_env(monkeypatch: pytest.MonkeyPatch):
     """Изолированная SQLite БД с таблицами users, sources, user_sources и счётчиком SQL."""
+    from app.core.rate_limit import reset_in_memory_rate_limits
+    from app.core.redis import set_redis_client_override
+    from app.services import source_verification as sv
+
+    fake_redis = _InMemoryRedis()
+    set_redis_client_override(fake_redis)
+    reset_in_memory_rate_limits()
+
+    def _fake_fetch(url: str, **_kwargs: Any) -> SafeFetchResult:
+        return SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"Content-Type": "text/html; charset=utf-8"}),
+            body=_tg_channel_html(),
+        )
+
+    monkeypatch.setattr(sv, "safe_fetch_bounded", _fake_fetch)
     engine = create_engine(
         "sqlite://",
         poolclass=StaticPool,
@@ -79,6 +142,8 @@ def preview_env():
         event.remove(engine, "before_cursor_execute", _record_sql)
         app.dependency_overrides.clear()
         clear_introspection_cache(engine)
+        set_redis_client_override(None)
+        reset_in_memory_rate_limits()
         engine.dispose()
 
 
@@ -345,42 +410,59 @@ def test_settings_rejects_invalid_trusted_proxy_cidrs_immediately() -> None:
 def test_preview_guest_xff_spoofing_cannot_bypass_coarse_30_per_min_limit(
     preview_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from redis.exceptions import RedisError
-
     from app.core.rate_limit import reset_in_memory_rate_limits
-    from app.core.redis import get_redis_client, set_redis_client_override
+    from app.core.redis import set_redis_client_override
 
     client, _factory, _sql_log = preview_env
     monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "")
     get_settings.cache_clear()
     reset_in_memory_rate_limits()
-    set_redis_client_override(None)
-    rl_key = "upivo:rl:src_preview:ip:testclient"
-    try:
-        get_redis_client().delete(rl_key)
-    except RedisError:
-        pass
+    set_redis_client_override(_InMemoryRedis())
 
-    try:
-        for i in range(30):
-            resp = client.post(
-                "/api/sources/preview",
-                headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
-                json={"url": "https://t.me/some_channel"},
-            )
-            assert resp.status_code == 200, f"Запрос #{i + 1}: {resp.status_code} {resp.text}"
-
-        blocked = client.post(
+    for i in range(30):
+        resp = client.post(
             "/api/sources/preview",
-            headers={"X-Forwarded-For": "203.0.113.250"},
+            headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
             json={"url": "https://t.me/some_channel"},
         )
-        assert blocked.status_code == 429
-        assert int(blocked.headers["Retry-After"]) >= 1
-        assert blocked.json()["retry_after_seconds"] == int(blocked.headers["Retry-After"])
-    finally:
-        reset_in_memory_rate_limits()
-        try:
-            get_redis_client().delete(rl_key)
-        except RedisError:
-            pass
+        assert resp.status_code == 200, f"Запрос #{i + 1}: {resp.status_code} {resp.text}"
+
+    blocked = client.post(
+        "/api/sources/preview",
+        headers={"X-Forwarded-For": "203.0.113.250"},
+        json={"url": "https://t.me/some_channel"},
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) >= 1
+    assert blocked.json()["retry_after_seconds"] == int(blocked.headers["Retry-After"])
+
+
+def test_preview_guest_uncached_telegram_rate_limit_8_per_min_returns_429(
+    preview_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.rate_limit import reset_in_memory_rate_limits
+    from app.core.redis import set_redis_client_override
+
+    client, _factory, sql_log = preview_env
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "")
+    get_settings.cache_clear()
+    reset_in_memory_rate_limits()
+    set_redis_client_override(_InMemoryRedis())
+
+    sql_log.clear()
+    for i in range(8):
+        resp = client.post(
+            "/api/sources/preview",
+            json={"url": f"https://t.me/channel_{i}"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["existing_source_id"] is None
+
+    limited = client.post(
+        "/api/sources/preview",
+        json={"url": "https://t.me/channel_8"},
+    )
+    assert limited.status_code == 429
+    assert int(limited.headers["Retry-After"]) >= 1
+    assert limited.json()["retry_after_seconds"] == int(limited.headers["Retry-After"])
+    assert sql_log == []

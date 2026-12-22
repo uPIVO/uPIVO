@@ -45,6 +45,26 @@ CHANNEL_ID = "UC_x5XG1OV2P6uZZ5FSM9Ttw"
         ("https://www.telegram.me/s/Durov/12345?single", "https://t.me/durov", "durov", "@durov"),
         ("t.me/Durov/99?comment=12#frag", "https://t.me/durov", "durov", "@durov"),
         ("https://t.me/s/Durov/777", "https://t.me/durov", "durov", "@durov"),
+        ("https://t.me:443/Durov", "https://t.me/durov", "durov", "@durov"),
+        ("http://t.me:80/Durov", "https://t.me/durov", "durov", "@durov"),
+    ],
+)
+def test_parse_telegram_public_variants_require_verification(
+    raw, canonical_url, external_id, default_name
+):
+    parsed = parse_source_input(raw)
+    assert parsed.platform is SourceType.TELEGRAM
+    assert parsed.canonical_url == canonical_url
+    assert parsed.external_id == external_id
+    assert parsed.default_name == default_name
+    assert parsed.verification_kind == "telegram_channel"
+    assert parsed.lookup_url == canonical_url
+    assert parsed.cache_key == f"upivo:src:tg:v1:{external_id}"
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical_url", "external_id", "default_name"),
+    [
         ("-1001234567890", "-1001234567890", "-1001234567890", "-1001234567890"),
         ("-1000123456789", "-1000123456789", "-1000123456789", "-1000123456789"),
         ("https://t.me/c/123456789", "-1000123456789", "-1000123456789", "-1000123456789"),
@@ -55,18 +75,31 @@ CHANNEL_ID = "UC_x5XG1OV2P6uZZ5FSM9Ttw"
             "-1000123456789",
         ),
         ("t.me/c/234567890/55", "-1000234567890", "-1000234567890", "-1000234567890"),
-        ("https://t.me:443/Durov", "https://t.me/durov", "durov", "@durov"),
-        ("http://t.me:80/Durov", "https://t.me/durov", "durov", "@durov"),
     ],
 )
-def test_parse_telegram_valid_variants(raw, canonical_url, external_id, default_name):
+def test_parse_telegram_private_ids_skip_public_verification(
+    raw, canonical_url, external_id, default_name
+):
     parsed = parse_source_input(raw)
     assert parsed.platform is SourceType.TELEGRAM
     assert parsed.canonical_url == canonical_url
     assert parsed.external_id == external_id
     assert parsed.default_name == default_name
     assert parsed.verification_kind == "none"
+    assert parsed.lookup_url is None
     assert parsed.cache_key is None
+
+
+def test_parse_telegram_variants_share_canonical_cache_key():
+    variants = [
+        "@ChannelName",
+        "https://t.me/channelname",
+        "https://t.me/s/channelname/123",
+        "https://telegram.me/ChannelName",
+    ]
+    parsed_items = [parse_source_input(item) for item in variants]
+    assert {item.cache_key for item in parsed_items} == {"upivo:src:tg:v1:channelname"}
+    assert {item.lookup_url for item in parsed_items} == {"https://t.me/channelname"}
 
 
 @pytest.mark.parametrize(

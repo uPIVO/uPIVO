@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.connectors.habr.client import HabrClient
+from app.connectors.telegram.errors import TelegramNonChannelError
 from app.models.enums import SourceType
 from app.models.source import Source
 from app.services import source_sync
@@ -518,3 +519,119 @@ def test_collect_media_skips_textless_telegram_items():
     assert downloaded == [[101]]
     assert comments_fetched == [101]
     assert items[0].last_comments_synced_at is not None
+
+
+def _create_sources_health_db(*, sync_status: str = "active", last_error: str | None = None):
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE sources (id INTEGER PRIMARY KEY, type TEXT NOT NULL, "
+                "name TEXT NOT NULL, canonical_url TEXT NOT NULL, external_id TEXT, "
+                "sync_status TEXT NOT NULL, last_error TEXT, "
+                "last_synced_at DATETIME, created_at DATETIME)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO sources (id, type, name, canonical_url, external_id, "
+                "sync_status, last_error) VALUES "
+                "(90, 'telegram', 'Target', 'https://t.me/not_a_channel', "
+                "'not_a_channel', :sync_status, :last_error)"
+            ),
+            {"sync_status": sync_status, "last_error": last_error},
+        )
+    return engine
+
+
+def test_sync_source_marks_non_channel_telegram_error_fail_fast(monkeypatch):
+    engine = _create_sources_health_db()
+    factory = sessionmaker(bind=engine)
+    sync_called = False
+
+    class FakeTelegramConnector:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def resolve_channel(self, _url):
+            raise TelegramNonChannelError(
+                "The resolved Telegram target is not a broadcast channel."
+            )
+
+    async def unexpected_sync(*_args, **_kwargs):
+        nonlocal sync_called
+        sync_called = True
+        return 1, 1
+
+    monkeypatch.setattr(source_sync, "TelegramConnector", FakeTelegramConnector)
+    monkeypatch.setattr(source_sync, "sync_telegram_channel", unexpected_sync)
+
+    result = asyncio.run(source_sync.sync_source(90, session_factory=factory))
+
+    assert result == SourceSyncResult(90, "telegram", "failed", reason="non_channel")
+    assert sync_called is False
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT sync_status, last_error FROM sources WHERE id = 90")
+        ).one()
+    assert row.sync_status == "error"
+    assert row.last_error == source_sync._NON_CHANNEL_ERROR_MESSAGE
+    engine.dispose()
+
+
+def test_sync_source_records_generic_error_and_resets_health_on_success(monkeypatch):
+    engine = _create_sources_health_db()
+    factory = sessionmaker(bind=engine)
+
+    class FailingTelegramConnector:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def resolve_channel(self, _url):
+            raise RuntimeError("secret-internal-detail")
+
+    monkeypatch.setattr(source_sync, "TelegramConnector", FailingTelegramConnector)
+    failed = asyncio.run(source_sync.sync_source(90, session_factory=factory))
+    assert failed == SourceSyncResult(90, "telegram", "failed", reason="RuntimeError")
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT sync_status, last_error FROM sources WHERE id = 90")
+        ).one()
+    assert row.sync_status == "error"
+    assert row.last_error == "RuntimeError"
+
+    class OkTelegramConnector:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def resolve_channel(self, _url):
+            return object()
+
+    async def fake_sync(_channel, _connector, _factory, *, limit):
+        return 1, 5
+
+    monkeypatch.setattr(source_sync, "TelegramConnector", OkTelegramConnector)
+    monkeypatch.setattr(source_sync, "map_channel", lambda _: {"external_id": "not_a_channel"})
+    monkeypatch.setattr(source_sync, "sync_telegram_channel", fake_sync)
+    monkeypatch.setattr(
+        source_sync, "_collect_media_and_comments_for_source", lambda *_a, **_kw: asyncio.sleep(0)
+    )
+
+    recovered = asyncio.run(source_sync.sync_source(90, session_factory=factory))
+    assert recovered.status == "collected"
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT sync_status, last_error FROM sources WHERE id = 90")
+        ).one()
+    assert row.sync_status == "active"
+    assert row.last_error is None
+    engine.dispose()

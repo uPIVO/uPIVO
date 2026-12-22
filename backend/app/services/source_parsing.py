@@ -111,7 +111,7 @@ MSG_YOUTUBE_CHANNELS_ONLY = (
     "(например, youtube.com/@handle или youtube.com/channel/UC...)."
 )
 
-VerificationKind = Literal["none", "youtube_channel", "habr_rss"]
+VerificationKind = Literal["none", "youtube_channel", "habr_rss", "telegram_channel"]
 
 
 class SourceParsingError(ValueError):
@@ -413,12 +413,15 @@ def parse_telegram_source(raw_url: str) -> ParsedSource:
         )
 
     username_lower = normalized.lower()
+    canonical_url = f"https://t.me/{username_lower}"
     return ParsedSource(
         platform=SourceType.TELEGRAM,
-        canonical_url=f"https://t.me/{username_lower}",
+        canonical_url=canonical_url,
         external_id=username_lower,
         default_name=f"@{username_lower}",
-        verification_kind="none",
+        verification_kind="telegram_channel",
+        lookup_url=canonical_url,
+        cache_key=f"upivo:src:tg:v1:{username_lower}",
     )
 
 
