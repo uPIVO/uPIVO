@@ -456,6 +456,7 @@ describe('RegisterPage', () => {
       userId: 42,
       email: 'upgraded@example.com',
       isGuest: false,
+      guestUnrestrictedMode: false,
     });
     expect(store.getState().onboarding.run?.status).toBe('running');
     expect(store.getState().ui.toast?.message).toBe(

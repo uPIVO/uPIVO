@@ -152,6 +152,7 @@ describe('LoginPage', () => {
         userId: 7,
         email: 'test@example.com',
         isGuest: false,
+        guestUnrestrictedMode: false,
       });
     });
     expect(localStorage.length).toBe(0);

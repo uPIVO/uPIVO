@@ -119,7 +119,7 @@ export interface ManualRunTriggerError {
   dailyRunsUsed?: number;
   dailyRunsLimit?: number;
   dailyRunsRemaining?: number;
-  dailyQuotaResetsAt?: string;
+  dailyQuotaResetsAt?: string | null;
   retryAfterSeconds?: number;
 }
 
@@ -208,7 +208,9 @@ function syncStatusFromTriggerError(
       daily_runs_remaining:
         payload.dailyRunsRemaining ?? state.status.daily_runs_remaining,
       daily_quota_resets_at:
-        payload.dailyQuotaResetsAt ?? state.status.daily_quota_resets_at,
+        payload.dailyQuotaResetsAt !== undefined
+          ? payload.dailyQuotaResetsAt
+          : state.status.daily_quota_resets_at,
     };
     return;
   }
@@ -448,8 +450,18 @@ const manualRunSlice = createSlice({
         }
       })
       .addCase(checkSessionThunk.fulfilled, (state, action) => {
-        if (action.payload && !action.payload.isGuest) {
-          state.activeUserId = action.payload.userId;
+        const session = action.payload;
+        const canUseManualRun =
+          session !== null &&
+          (!session.isGuest || session.guestUnrestrictedMode === true);
+        if (canUseManualRun) {
+          if (
+            state.activeUserId !== null &&
+            state.activeUserId !== session.userId
+          ) {
+            resetInMemoryState(state);
+          }
+          state.activeUserId = session.userId;
           state.lastSeenRunIdByUser = readManualRunLastSeenMap();
         } else {
           resetInMemoryState(state);
@@ -470,8 +482,12 @@ const manualRunSlice = createSlice({
       .addCase(exitDemoMode, (state) => {
         resetInMemoryState(state);
       })
-      .addCase(completeGuestOnboardingThunk.fulfilled, (state) => {
+      .addCase(completeGuestOnboardingThunk.fulfilled, (state, action) => {
         resetInMemoryState(state);
+        if (action.payload.session.guestUnrestrictedMode === true) {
+          state.activeUserId = action.payload.session.userId;
+          state.lastSeenRunIdByUser = readManualRunLastSeenMap();
+        }
       })
       .addCase(upgradeGuestThunk.fulfilled, (state, action) => {
         resetInMemoryState(state);

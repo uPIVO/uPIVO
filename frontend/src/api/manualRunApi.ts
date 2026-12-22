@@ -59,7 +59,7 @@ export interface ManualRunStatusResponse {
   daily_runs_used: number;
   daily_runs_limit: number;
   daily_runs_remaining: number;
-  daily_quota_resets_at: string;
+  daily_quota_resets_at: string | null;
   last_run: ManualRunSummary | null;
 }
 

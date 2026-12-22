@@ -377,4 +377,68 @@ describe('manualRunSlice', () => {
     await store.dispatch(registerThunk({ email: 'c@d.ru', password: 'pw' }));
     expect(selectManualRunStatus(store.getState())).toBeNull();
   });
+
+  it('preserves state on checkSession for unrestricted guest and resets on userId change or restricted guest', async () => {
+    const store = createAppStore();
+    const requestSpy = vi.spyOn(httpClient, 'request');
+
+    // Unrestricted guest checkSession sets activeUserId without wiping status
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse({
+        user_id: 77,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: true,
+      }),
+    );
+    await store.dispatch(checkSessionThunk());
+    expect(store.getState().manualRun.activeUserId).toBe(77);
+
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse(makeStatus({ cooldown_seconds: 0, daily_quota_resets_at: null })),
+    );
+    await store.dispatch(fetchManualRunStatusThunk());
+    expect(selectManualRunStatus(store.getState())?.daily_quota_resets_at).toBeNull();
+
+    // Same unrestricted guest re-check keeps status intact
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse({
+        user_id: 77,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: true,
+      }),
+    );
+    await store.dispatch(checkSessionThunk());
+    expect(selectManualRunStatus(store.getState())).not.toBeNull();
+    expect(store.getState().manualRun.activeUserId).toBe(77);
+
+    // Different unrestricted guest userId resets status
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse({
+        user_id: 78,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: true,
+      }),
+    );
+    await store.dispatch(checkSessionThunk());
+    expect(selectManualRunStatus(store.getState())).toBeNull();
+    expect(store.getState().manualRun.activeUserId).toBe(78);
+
+    // Restricted guest wipes status and activeUserId
+    requestSpy.mockResolvedValueOnce(axiosResponse(makeStatus()));
+    await store.dispatch(fetchManualRunStatusThunk());
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse({
+        user_id: 78,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: false,
+      }),
+    );
+    await store.dispatch(checkSessionThunk());
+    expect(selectManualRunStatus(store.getState())).toBeNull();
+    expect(store.getState().manualRun.activeUserId).toBeNull();
+  });
 });
