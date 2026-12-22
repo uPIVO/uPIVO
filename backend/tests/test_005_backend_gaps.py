@@ -193,8 +193,40 @@ def env(monkeypatch):
         for stmt in ddl:
             conn.execute(text(stmt))
 
-    # Не запускаем реальный фоновый пересчёт релевантности в юнит-тестах.
+    # Не запускаем реальный фоновый пересчёт релевантности и внешние HTTP-проверки в юнит-тестах.
+    import httpx
+
+    from app.core.safe_http import SafeFetchResult
+
     monkeypatch.setattr("app.services.user_sources._notify_source_activated", lambda *_: None)
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr(
+        "app.services.source_verification._write_cache", lambda _k, _v, **_kw: None
+    )
+
+    def _default_fake_fetch(url: str, **_kwargs):
+        if "t.me/" in url or "telegram.me/" in url:
+            username = url.rstrip("/").rsplit("/", 1)[-1]
+            body = (
+                '<html><body><div class="tgme_page_wrap">'
+                f'<div class="tgme_page_title">@{username}</div>'
+                '<div class="tgme_page_extra">1 000 subscribers</div>'
+                "</div></body></html>"
+            ).encode()
+            return SafeFetchResult(
+                status_code=200,
+                final_url=url,
+                headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+                body=body,
+            )
+        return SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "application/rss+xml; charset=utf-8"}),
+            body=b'<?xml version="1.0"?><rss><channel><title>Habr</title></channel></rss>',
+        )
+
+    monkeypatch.setattr("app.services.source_verification.safe_fetch_bounded", _default_fake_fetch)
 
     factory = sessionmaker(bind=engine)
 
@@ -870,23 +902,9 @@ def test_delete_topic_preserves_favorites_and_digests_and_filters_favorites(env)
 
 
 def test_source_preview_update_and_manual_check_cooldown(env, monkeypatch):
-    import httpx
-
     from app.core.rate_limit import reset_in_memory_rate_limits
-    from app.core.safe_http import SafeFetchResult
 
     reset_in_memory_rate_limits()
-    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
-    monkeypatch.setattr("app.services.source_verification._write_cache", lambda _k, _v: None)
-    monkeypatch.setattr(
-        "app.services.source_verification.safe_fetch_bounded",
-        lambda url, **_kwargs: SafeFetchResult(
-            status_code=200,
-            final_url=url,
-            headers=httpx.Headers({"content-type": "application/rss+xml; charset=utf-8"}),
-            body=b'<?xml version="1.0"?><rss><channel><title>Habr</title></channel></rss>',
-        ),
-    )
 
     client, factory = env
     user_id, token = _register_and_login(client, "src@example.com")

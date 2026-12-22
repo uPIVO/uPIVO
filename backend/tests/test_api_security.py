@@ -117,10 +117,33 @@ def test_private_routes_reject_identity_shortcuts(client, method, url, payload, 
     assert response.headers["www-authenticate"] == "Bearer"
 
 
-def test_guest_source_preview_ignores_x_user_id_and_fails_closed_on_bad_bearer(client):
+def test_guest_source_preview_ignores_x_user_id_and_fails_closed_on_bad_bearer(
+    client, monkeypatch
+):
+    import httpx
+
     from app.core.rate_limit import reset_in_memory_rate_limits
+    from app.core.safe_http import SafeFetchResult
 
     reset_in_memory_rate_limits()
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr(
+        "app.services.source_verification._write_cache", lambda _k, _v, **_kw: None
+    )
+    monkeypatch.setattr(
+        "app.services.source_verification.safe_fetch_bounded",
+        lambda url, **_kwargs: SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+            body=(
+                b'<html><body><div class="tgme_page_wrap">'
+                b'<div class="tgme_page_title">@habr_com</div>'
+                b'<div class="tgme_page_extra">10 000 subscribers</div>'
+                b"</div></body></html>"
+            ),
+        ),
+    )
     for guest_headers in [{}, {"X-User-Id": "2"}]:
         resp = client.post(
             "/api/sources/preview",

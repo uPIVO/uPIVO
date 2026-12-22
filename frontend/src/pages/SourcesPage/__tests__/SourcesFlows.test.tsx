@@ -782,8 +782,9 @@ describe('Sources and BrokenSource flows', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
     expect(await within(dialog).findByText(personalDetail)).toBeInTheDocument();
 
-    await user.clear(urlInput);
-    await user.type(urlInput, '@flaky_channel');
+    const retryUrlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.clear(retryUrlInput);
+    await user.type(retryUrlInput, '@flaky_channel');
     await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
     expect(await within(dialog).findByText(unavailableDetail)).toBeInTheDocument();
 
