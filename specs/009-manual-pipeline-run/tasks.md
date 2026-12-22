@@ -96,7 +96,7 @@
 **Purpose**: Synchronize Russian UI documentation (`docs/DESIGN.md`) and run all required quality, migration, and responsive UI checks from `quickstart.md`.
 
 - [x] T020 [P] Update `docs/DESIGN.md` (in Russian, aligned with glossary and design tokens) to document `/feed` manual refresh control («Обновить ленту»), progress/empty-feed states, cooldown and `00:00 UTC` daily-limit local-time copy, zero-updates/warning/failure/no-sources states, one-time return notice behavior, and coordination with the onboarding initial-run banner
-- [ ] T021 Run backend verification suite from `backend/`: `uv run ruff check app tests` ✅ and `uv run pytest -q` (1478 passed, 35 skipped) ✅ done; live PostgreSQL `uv run alembic upgrade head` and `uv run alembic check` pending (`localhost:5432` was unreachable — SQLite migration + offline PostgreSQL DDL verified)
+- [x] T021 Run backend verification suite from `backend/`: `uv run ruff check app tests` ✅, `uv run pytest -q` (1478 passed, 35 skipped) ✅, and live PostgreSQL 16 (`upivo_009_check` on `localhost:5434`): `alembic upgrade head`, `alembic check` (`No new upgrade operations detected.`), `alembic downgrade 0019_user_initial_runs`, re-upgrade, constraints, `ON DELETE CASCADE`, and 6-thread `SELECT ... FOR UPDATE` concurrency check ✅
 - [x] T022 [P] Run frontend verification suite from `frontend/`: `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build`, resolving any failures
 - [ ] T023 Verify responsive mobile ergonomics (`320px` and `390px` viewports, `0` horizontal overflow, `>= 44x44px` tap targets, clean browser console) and validate end-to-end flows from `specs/009-manual-pipeline-run/quickstart.md`
 
