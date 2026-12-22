@@ -38,11 +38,13 @@ class LoginResponse(BaseModel):
     token_type: str = "bearer"
     user_id: int
     email: str
+    is_guest: bool = False
 
 
 class CurrentUserResponse(BaseModel):
     user_id: int
-    email: str
+    email: str | None
+    is_guest: bool = False
 
 
 class ChangePasswordRequest(BaseModel):

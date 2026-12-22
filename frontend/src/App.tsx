@@ -5,7 +5,7 @@ import { MobileShell } from './components/MobileShell/MobileShell';
 import { Toast } from './components/Toast/Toast';
 import { Button } from './components/ui/button';
 import { Card } from './components/ui/card';
-import { isGuestOnboarded } from './guest/guestStorage';
+import { isDemoModeActive } from './guest/guestStorage';
 import { AboutPage } from './pages/AboutPage/AboutPage';
 import { AppSettingsPage } from './pages/AppSettingsPage/AppSettingsPage';
 import { BreakdownPage } from './pages/BreakdownPage/BreakdownPage';
@@ -81,7 +81,7 @@ function BootErrorView({
   );
 }
 
-function RequireSessionOrGuest({
+function RequireSessionOrDemo({
   children,
   onRetrySession,
 }: {
@@ -94,19 +94,19 @@ function RequireSessionOrGuest({
   const initError = useAppSelector(selectAuthInitError);
   const sessionExpiredFlag = useAppSelector(selectSessionExpiredFlag);
 
-  if (!session && mode !== 'guest') {
+  if (!session && mode !== 'demo') {
     if (sessionExpiredFlag) {
       return <Navigate to="/session-expired" replace />;
     }
     if (initStatus === 'error') {
       return <BootErrorView initError={initError} onRetry={onRetrySession} />;
     }
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/" replace />;
   }
   return children;
 }
 
-function RequireAuthOnly({ children }: { children: ReactElement }) {
+function RequireRegisteredOnly({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
   const sessionExpiredFlag = useAppSelector(selectSessionExpiredFlag);
   if (!session) {
@@ -115,13 +115,16 @@ function RequireAuthOnly({ children }: { children: ReactElement }) {
     }
     return <Navigate to="/login" replace />;
   }
+  if (session.isGuest) {
+    return <Navigate to="/profile" replace />;
+  }
   return children;
 }
 
 function WelcomeGuard({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
   const mode = useAppSelector(selectAuthMode);
-  if (session || mode === 'guest' || isGuestOnboarded()) {
+  if (session || mode === 'demo' || isDemoModeActive()) {
     return <Navigate to="/feed" replace />;
   }
   return children;
@@ -129,7 +132,7 @@ function WelcomeGuard({ children }: { children: ReactElement }) {
 
 function UnauthenticatedOnly({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
-  if (session) {
+  if (session && !session.isGuest) {
     return <Navigate to="/feed" replace />;
   }
   return children;
@@ -137,8 +140,10 @@ function UnauthenticatedOnly({ children }: { children: ReactElement }) {
 
 function RegisterRouteGuard({ children }: { children: ReactElement }) {
   const session = useAppSelector(selectAuthSession);
-  const [enteredAuthenticated] = useState(() => session !== null);
-  if (enteredAuthenticated && session) {
+  const [enteredRegistered] = useState(
+    () => session !== null && !session.isGuest,
+  );
+  if (enteredRegistered && session && !session.isGuest) {
     return <Navigate to="/feed" replace />;
   }
   return children;
@@ -242,142 +247,142 @@ export function App() {
         <Route
           path="/feed"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <FeedPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/item/:id"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <BreakdownPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/item/:id/source_reader"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <ReaderPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
 
         <Route
           path="/digests"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <DigestsPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/digests/settings"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <DigestSettingsPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/digests/create"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <CreateDigestPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/digests/generating"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <DigestGeneratingPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/digests/:id"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <DigestDetailPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
 
         <Route
           path="/favorites"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <FavoritesPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/favorites/folders/:folderId"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <FolderDetailPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
 
         <Route
           path="/sources"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <SourcesPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/sources/:sourceId/broken"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <BrokenSourcePage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
 
         <Route
           path="/interests"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <InterestsPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/interests/edit"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <EditInterestsPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
 
         <Route
           path="/profile"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <ProfilePage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/settings"
           element={
-            <RequireSessionOrGuest onRetrySession={runSessionCheck}>
+            <RequireSessionOrDemo onRetrySession={runSessionCheck}>
               <AppSettingsPage />
-            </RequireSessionOrGuest>
+            </RequireSessionOrDemo>
           }
         />
         <Route
           path="/settings/password"
           element={
-            <RequireAuthOnly>
+            <RequireRegisteredOnly>
               <ChangePasswordPage />
-            </RequireAuthOnly>
+            </RequireRegisteredOnly>
           }
         />
         <Route path="/about" element={<AboutPage />} />

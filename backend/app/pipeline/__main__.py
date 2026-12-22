@@ -137,7 +137,8 @@ def _run_user(identifier: str, *, limit: int | None, ai_limit: int, dry_run: boo
 
 
 def _print_result(result: PipelineResult) -> None:
-    print(f"user_id={result.user_id} email={result.email}")
+    email_label = result.email or f"guest#{result.user_id}"
+    print(f"user_id={result.user_id} email={email_label}")
     if not result.collect.outcomes:
         print("sources=0")
     for row in result.collect.outcomes:

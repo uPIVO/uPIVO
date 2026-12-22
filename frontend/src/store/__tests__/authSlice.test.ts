@@ -49,6 +49,7 @@ describe('authSlice, cookie session hydration, logout, and 401 handling', () => 
     expect(store.getState().auth.session).toEqual({
       userId: 7,
       email: 'user@example.com',
+      isGuest: false,
     });
     expect(store.getState().auth.initStatus).toBe('ready');
     expect(localStorage.length).toBe(0);
@@ -79,6 +80,7 @@ describe('authSlice, cookie session hydration, logout, and 401 handling', () => 
     expect(store.getState().auth.session).toEqual({
       userId: 7,
       email: 'user@example.com',
+      isGuest: false,
     });
     expect(store.getState().auth.initStatus).toBe('ready');
     expect(store.getState().auth.initError).toBeNull();

@@ -1,15 +1,16 @@
 """Create a user and check email plus password. Does not guard other APIs."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.email import normalize_email
 from app.auth.passwords import hash_password, verify_password
 from app.auth.tokens import issue_token
+from app.core.config import get_settings
 from app.db.introspect import has_table
 from app.models.digest import Digest, DigestItem
 from app.models.digest_setting import UserDigestSetting
@@ -44,6 +45,18 @@ class SamePasswordError(ValueError):
     """Новый пароль совпадает с текущим."""
 
 
+class GuestPasswordChangeError(PermissionError):
+    """Смена пароля недоступна для гостевого воркспейса."""
+
+
+class GuestUpgradeConflictError(Exception):
+    """Пользователь уже является зарегистрированным аккаунтом."""
+
+
+class GuestUpgradeNotFoundError(LookupError):
+    """Гостевой воркспейс не найден (например, был удалён конкурентно)."""
+
+
 @dataclass(frozen=True)
 class LoginResult:
     token: str
@@ -68,6 +81,43 @@ def register_user(session: Session, email: str, password: str) -> User:
     return user
 
 
+def upgrade_guest_account(
+    session: Session,
+    user_id: int,
+    email: str,
+    password: str,
+) -> User:
+    """Переводит активного живого гостя в зарегистрированный аккаунт с сохранением users.id."""
+    normalized = _email(email)
+    if not 8 <= len(password) <= 128:
+        raise InvalidRegistrationError("Password must be 8 to 128 characters")
+    password_hash = hash_password(password)
+
+    user = session.scalar(select(User).where(User.id == user_id).with_for_update())
+    if user is None:
+        session.rollback()
+        raise GuestUpgradeNotFoundError(str(user_id))
+    if not user.is_guest:
+        session.rollback()
+        raise GuestUpgradeConflictError("Аккаунт уже зарегистрирован")
+    if session.scalar(select(User.id).where(User.email == normalized)) is not None:
+        session.rollback()
+        raise DuplicateEmailError(normalized)
+
+    user.email = normalized
+    user.password_hash = password_hash
+    user.is_guest = False
+    user.guest_client_key_hash = None
+    user.updated_at = _now()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise DuplicateEmailError(normalized) from None
+    session.refresh(user)
+    return user
+
+
 def login_user(
     session: Session,
     email: str,
@@ -79,7 +129,7 @@ def login_user(
     """Check the password and return a signed token for this user."""
     normalized = _email(email)
     user = session.scalar(select(User).where(User.email == normalized))
-    if user is None:
+    if user is None or user.is_guest or not user.password_hash:
         raise UnknownLoginError(normalized)
     if not verify_password(password, user.password_hash):
         raise WrongPasswordError(normalized)
@@ -94,8 +144,12 @@ def change_password(
     new_password: str,
 ) -> None:
     """Проверяет текущий пароль и сохраняет новый scrypt-хеш."""
+    if user.is_guest or not user.password_hash:
+        raise GuestPasswordChangeError(
+            "Смена пароля недоступна в гостевом режиме. Сначала создайте аккаунт."
+        )
     if not verify_password(current_password, user.password_hash):
-        raise WrongPasswordError(user.email)
+        raise WrongPasswordError(user.email or str(user.id))
     if not 8 <= len(new_password) <= 128:
         raise InvalidRegistrationError("Пароль должен содержать от 8 до 128 символов")
     if new_password == current_password:
@@ -106,6 +160,53 @@ def change_password(
     except Exception:
         session.rollback()
         raise
+
+
+def cleanup_expired_guests(
+    session: Session,
+    *,
+    retention_days: int | None = None,
+    batch_size: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, int | str]:
+    """Удаляет истёкших невостребованных гостей ограниченным батчем без касания каталога."""
+    settings = get_settings()
+    days = settings.guest_retention_days if retention_days is None else retention_days
+    limit = settings.guest_cleanup_batch_size if batch_size is None else batch_size
+    current_time = _normalize_utc_naive(now) if now is not None else _now()
+    cutoff = current_time - timedelta(days=days)
+
+    anchor = func.coalesce(User.last_active_at, User.created_at)
+    candidate_ids = list(
+        session.scalars(
+            select(User.id)
+            .where(User.is_guest.is_(True), anchor < cutoff)
+            .order_by(User.last_active_at.asc(), User.id.asc())
+            .limit(limit)
+        ).all()
+    )
+    if not candidate_ids:
+        return {"status": "completed", "checked": 0, "deleted": 0}
+
+    is_postgres = session.get_bind().dialect.name == "postgresql"
+    deleted = 0
+    for uid in candidate_ids:
+        lock_stmt = select(User.id).where(
+            User.id == uid,
+            User.is_guest.is_(True),
+            anchor < cutoff,
+        )
+        if is_postgres:
+            # Не конкурируем с параллельным POST /api/auth/guest/upgrade.
+            lock_stmt = lock_stmt.with_for_update(skip_locked=True)
+        locked_id = session.scalar(lock_stmt)
+        if locked_id is None:
+            session.rollback()
+            continue
+        delete_user_account(session, locked_id)
+        deleted += 1
+
+    return {"status": "completed", "checked": len(candidate_ids), "deleted": deleted}
 
 
 def delete_user_account(session: Session, user_id: int) -> None:
@@ -180,3 +281,9 @@ def _email(value: str) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _normalize_utc_naive(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)

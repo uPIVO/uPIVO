@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { FormField } from '@/components/FormField/FormField';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import {
   loadGuestState,
   nextGuestNegativeId,
@@ -12,7 +14,10 @@ import {
   type GuestInterest,
 } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
-import { enterGuestMode } from '@/store/authSlice';
+import {
+  completeGuestOnboardingThunk,
+  enterDemoMode,
+} from '@/store/authSlice';
 import {
   addInterestThunk,
   deleteInterestThunk,
@@ -24,6 +29,12 @@ import {
   selectInterestsItems,
   selectOnboardingCompleting,
 } from '@/store/selectors';
+
+interface BlockedNoticeState {
+  status: number;
+  message: string;
+  retryAfterSeconds?: number;
+}
 
 interface DisplayInterestItem {
   id: number;
@@ -45,6 +56,10 @@ export function OnboardingInterestsPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [blockedNotice, setBlockedNotice] = useState<BlockedNoticeState | null>(
+    null,
+  );
+  const [completionError, setCompletionError] = useState<string | null>(null);
   const finishingRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -142,14 +157,61 @@ export function OnboardingInterestsPage() {
       return;
     }
     finishingRef.current = true;
+    setBlockedNotice(null);
+    setCompletionError(null);
 
     if (isGuest) {
-      updateGuestState((current) => ({
-        ...current,
-        onboarded: true,
-      }));
-      dispatch(enterGuestMode());
-      navigate('/feed', { replace: true });
+      const draft = loadGuestState();
+      setFinishing(true);
+      try {
+        const result = await dispatch(
+          completeGuestOnboardingThunk({
+            client_key: draft.draftClientKey,
+            sources: draft.sources
+              .filter((source) => source.enabled)
+              .map((source) => ({
+                type: source.type,
+                url: source.url,
+                name: source.name,
+              })),
+            interests: draft.interests.map((interest) => ({
+              text: interest.text,
+            })),
+          }),
+        );
+
+        if (completeGuestOnboardingThunk.fulfilled.match(result)) {
+          if (mountedRef.current) {
+            navigate('/feed', { replace: true });
+          }
+          return;
+        }
+
+        if (!result.meta.aborted && mountedRef.current) {
+          const payload = result.payload;
+          if (payload?.status === 429 || payload?.status === 503) {
+            const fallback =
+              payload.status === 503
+                ? 'Живой гостевой запуск временно приостановлен. Создайте аккаунт, войдите или откройте демо.'
+                : 'Превышен лимит гостевых запусков с вашей сети. Создайте аккаунт, войдите или откройте демо.';
+            setBlockedNotice({
+              status: payload.status,
+              message: payload.message || fallback,
+              retryAfterSeconds: payload.retryAfterSeconds,
+            });
+          } else {
+            setCompletionError(
+              payload?.message ??
+                'Не удалось запустить живой гостевой режим. Попробуйте ещё раз.',
+            );
+          }
+        }
+      } finally {
+        finishingRef.current = false;
+        if (mountedRef.current) {
+          setFinishing(false);
+        }
+      }
       return;
     }
 
@@ -157,6 +219,7 @@ export function OnboardingInterestsPage() {
     try {
       await dispatch(completeOnboardingThunk());
     } finally {
+      finishingRef.current = false;
       if (mountedRef.current) {
         navigate('/feed', { replace: true });
       }
@@ -260,6 +323,62 @@ export function OnboardingInterestsPage() {
             </ul>
           )}
         </section>
+
+        {blockedNotice && (
+          <Card className="gap-3 rounded-card border-border-warning bg-surface-warning p-4 shadow-none">
+            <div className="flex flex-col gap-1">
+              <p className="m-0 text-body-semibold text-text-primary">
+                {blockedNotice.status === 503
+                  ? 'Живой гостевой запуск временно недоступен'
+                  : 'Слишком много запусков'}
+              </p>
+              <p className="m-0 text-ui text-text-secondary">
+                {blockedNotice.message}
+              </p>
+              {blockedNotice.retryAfterSeconds !== undefined &&
+                blockedNotice.retryAfterSeconds > 0 && (
+                  <p className="m-0 text-caption text-text-muted">
+                    Повторить можно примерно через{' '}
+                    {blockedNotice.retryAfterSeconds} сек.
+                  </p>
+                )}
+            </div>
+            <div className="flex flex-col gap-2">
+              <Button
+                type="button"
+                className="h-12 min-h-11 w-full rounded-button bg-action-primary px-4 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
+                onClick={() =>
+                  navigate('/register', { state: { fromBlockedDraft: true } })
+                }
+              >
+                Создать аккаунт
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-12 min-h-11 w-full rounded-button border-border-default bg-surface-elevated px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
+                onClick={() => navigate('/login')}
+              >
+                Войти
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-12 min-h-11 w-full rounded-button border-border-default bg-surface-elevated px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
+                onClick={() => {
+                  dispatch(enterDemoMode());
+                  navigate('/feed', { replace: true });
+                }}
+              >
+                Открыть демо
+              </Button>
+            </div>
+          </Card>
+        )}
+
+        {completionError && !blockedNotice && (
+          <InfoBanner tone="danger" description={completionError} />
+        )}
 
         <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
           <Button

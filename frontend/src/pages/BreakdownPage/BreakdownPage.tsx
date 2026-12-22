@@ -36,7 +36,7 @@ import {
   selectFeedItemDetail,
   selectFeedItemDetailError,
   selectFeedItemDetailStatus,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectIsItemBookmarked,
   selectItemReaction,
 } from '@/store/selectors';
@@ -263,7 +263,7 @@ export function BreakdownPage() {
   const location = useLocation();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const storeDetail = useAppSelector((state) =>
     selectFeedItemDetail(state, itemId),
   );

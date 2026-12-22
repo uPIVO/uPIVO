@@ -64,7 +64,7 @@ import {
   selectFeedTotal,
   selectInitialRun,
   selectInitialRunDismissKey,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectIsInitialRunActive,
   selectIsInitialRunBannerDismissed,
   selectOnboardingError,
@@ -121,7 +121,7 @@ export function FeedPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const authSession = useAppSelector(selectAuthSession);
   const cardItems = useAppSelector(selectFeedCardItems);
   const total = useAppSelector(selectFeedTotal);
@@ -767,6 +767,37 @@ export function FeedPage() {
             tone="warning"
             icon={<WifiOff className="size-[18px]" strokeWidth={1.9} />}
             description="Нет подключения к сети. Показаны сохранённые на устройстве новости."
+          />
+        )}
+
+        {isGuest && (
+          <InfoBanner
+            tone="primary"
+            title="Демо-режим"
+            description="Показаны примеры публикаций. Добавьте свои источники, чтобы собрать живую ленту."
+            action={
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11 bg-action-primary px-4 text-text-on-action hover:bg-action-primary-pressed"
+                  onClick={() => {
+                    navigate('/onboarding/sources');
+                  }}
+                >
+                  Настроить источники
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 border-border-default bg-surface-elevated px-4 text-text-primary hover:bg-surface-subtle"
+                  onClick={() => navigate('/register')}
+                >
+                  Создать аккаунт
+                </Button>
+              </div>
+            }
           />
         )}
 

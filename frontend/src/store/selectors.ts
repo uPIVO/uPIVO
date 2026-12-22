@@ -18,8 +18,18 @@ export interface FeedCardViewItem {
 /* --- Auth --- */
 export const selectAuthSession = (state: RootState) => state.auth.session;
 export const selectAuthMode = (state: RootState) => state.auth.mode;
-export const selectIsGuestMode = (state: RootState) =>
-  state.auth.mode === 'guest' && !state.auth.session;
+export const selectIsDemoMode = (state: RootState) =>
+  state.auth.mode === 'demo' && !state.auth.session;
+export const selectIsLiveGuest = (state: RootState) =>
+  state.auth.mode === 'guest_live' && state.auth.session?.isGuest === true;
+export const selectIsRegisteredUser = (state: RootState) =>
+  state.auth.mode === 'authenticated' &&
+  state.auth.session !== null &&
+  !state.auth.session.isGuest;
+export const selectHasServerSession = (state: RootState) =>
+  state.auth.session !== null;
+export const selectGuestExpiredNotice = (state: RootState) =>
+  state.auth.guestExpiredNotice;
 export const selectAuthInitStatus = (state: RootState) => state.auth.initStatus;
 export const selectAuthInitError = (state: RootState) => state.auth.initError;
 export const selectAuthStatus = (state: RootState) => state.auth.status;

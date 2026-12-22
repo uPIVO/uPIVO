@@ -14,7 +14,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectSourcesError,
   selectSourcesItems,
   selectSourcesLoading,
@@ -69,7 +69,7 @@ export function SourcesPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const sources = useAppSelector(selectSourcesItems);
   const loading = useAppSelector(selectSourcesLoading);
   const error = useAppSelector(selectSourcesError);

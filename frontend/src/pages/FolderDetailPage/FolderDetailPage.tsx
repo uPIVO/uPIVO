@@ -62,7 +62,7 @@ import {
   selectFoldersError,
   selectFoldersLoaded,
   selectFoldersLoading,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectReactionsByKey,
 } from '@/store/selectors';
 import { registerUndoCallback, showToast } from '@/store/uiSlice';
@@ -98,7 +98,7 @@ export function FolderDetailPage() {
       Number.isInteger(parsedFolderId) &&
       parsedFolderId !== 0);
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const folders = useAppSelector(selectFavoritesFolders);
   const foldersLoading = useAppSelector(selectFoldersLoading);
   const foldersError = useAppSelector(selectFoldersError);

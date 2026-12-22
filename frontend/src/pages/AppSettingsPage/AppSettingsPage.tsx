@@ -13,9 +13,9 @@ import {
 import { useAppDispatch, useAppSelector } from '@/store';
 import { loadDigestSettingsThunk } from '@/store/digestsSlice';
 import {
-  selectAuthSession,
   selectDigestSettings,
   selectFontSizePx,
+  selectIsDemoMode,
 } from '@/store/selectors';
 import { setFontSizePx } from '@/store/uiSlice';
 
@@ -27,10 +27,9 @@ function formatScheduleLabel(periodHours: number, scheduleTime: string): string 
 export function AppSettingsPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
-  const session = useAppSelector(selectAuthSession);
   const fontSizePx = useAppSelector(selectFontSizePx);
   const authDigestSettings = useAppSelector(selectDigestSettings);
-  const isGuest = !session;
+  const isGuest = useAppSelector(selectIsDemoMode);
 
   useEffect(() => {
     if (isGuest || authDigestSettings) {

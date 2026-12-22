@@ -19,7 +19,7 @@ import {
   selectFeedItemDetail,
   selectFeedItemDetailError,
   selectFeedItemDetailStatus,
-  selectIsGuestMode,
+  selectIsDemoMode,
 } from '@/store/selectors';
 import {
   formatDomain,
@@ -45,7 +45,7 @@ export function ReaderPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const storeDetail = useAppSelector((state) =>
     selectFeedItemDetail(state, itemId),
   );

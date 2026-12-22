@@ -7,7 +7,7 @@ import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
 import { useAppDispatch, useAppSelector } from '@/store';
 import { generateDigestThunk } from '@/store/digestsSlice';
-import { selectIsGuestMode } from '@/store/selectors';
+import { selectIsDemoMode } from '@/store/selectors';
 import type { DigestType } from '@/types/api';
 
 interface GenerationParams {
@@ -46,7 +46,7 @@ export function DigestGeneratingPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const dispatch = useAppDispatch();
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
 
   const [params, setParams] = useState<GenerationParams>(() =>
     parseLocationParams(location.state),

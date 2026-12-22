@@ -24,7 +24,10 @@ import type {
   FolderUpdateRequest,
 } from '../types/api';
 import {
+  completeGuestOnboardingThunk,
   deleteAccountThunk,
+  enterDemoMode,
+  exitDemoMode,
   loginThunk,
   logout,
   logoutThunk,
@@ -307,6 +310,9 @@ const favoritesSlice = createSlice({
       })
       .addCase(sessionExpired, () => initialState)
       .addCase(logout, () => initialState)
+      .addCase(enterDemoMode, () => initialState)
+      .addCase(exitDemoMode, () => initialState)
+      .addCase(completeGuestOnboardingThunk.fulfilled, () => initialState)
       .addCase(deleteAccountThunk.fulfilled, () => initialState)
       .addCase(logoutThunk.fulfilled, () => initialState)
       .addCase(loginThunk.fulfilled, () => initialState)

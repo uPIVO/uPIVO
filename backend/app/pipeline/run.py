@@ -63,7 +63,7 @@ SKIP_PAID_AI_DISABLED = "paid_ai_disabled"
 @dataclass
 class PipelineResult:
     user_id: int
-    email: str
+    email: str | None
     collect: UserCollectResult
     normalize: NormalizeStats
     clusters: list[ClusterView]

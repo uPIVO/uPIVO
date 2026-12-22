@@ -280,7 +280,7 @@ describe('ReaderPage', () => {
   it('renders comments section when comments exist and works in guest mode with zero API calls', async () => {
     const requestMock = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch({ type: 'auth/enterGuestMode' });
+    store.dispatch({ type: 'auth/enterDemoMode' });
 
     render(
       <Provider store={store}>
@@ -310,7 +310,7 @@ describe('ReaderPage', () => {
     });
 
     const store = createAppStore();
-    store.dispatch({ type: 'auth/enterGuestMode' });
+    store.dispatch({ type: 'auth/enterDemoMode' });
 
     render(
       <Provider store={store}>
@@ -335,7 +335,7 @@ describe('ReaderPage', () => {
   it('navigates /feed -> /item/:id -> /item/:id/source_reader -> back -> /item/:id -> back -> /feed without loop', async () => {
     const user = userEvent.setup();
     const store = createAppStore();
-    store.dispatch({ type: 'auth/enterGuestMode' });
+    store.dispatch({ type: 'auth/enterDemoMode' });
 
     render(
       <Provider store={store}>
@@ -372,7 +372,7 @@ describe('ReaderPage', () => {
   it('navigates Back to /item/:id with replace on direct URL load (default location key)', async () => {
     const user = userEvent.setup();
     const store = createAppStore();
-    store.dispatch({ type: 'auth/enterGuestMode' });
+    store.dispatch({ type: 'auth/enterDemoMode' });
 
     function FallbackView() {
       const navType = useNavigationType();

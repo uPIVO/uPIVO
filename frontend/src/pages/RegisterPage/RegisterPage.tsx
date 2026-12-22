@@ -1,21 +1,25 @@
 import { useState, type FormEvent } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CheckboxRow } from '@/components/CheckboxRow/CheckboxRow';
 import { FormField, PasswordField } from '@/components/FormField/FormField';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
-import { isGuestOnboarded } from '@/guest/guestStorage';
+import { loadGuestState } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
-import { clearAuthError, registerThunk } from '@/store/authSlice';
+import {
+  clearAuthError,
+  registerThunk,
+  upgradeGuestThunk,
+} from '@/store/authSlice';
 import { completeOnboardingThunk } from '@/store/onboardingSlice';
 import {
   selectAuthError,
   selectAuthErrorField,
-  selectAuthMode,
   selectAuthPartialSignup,
+  selectAuthSession,
   selectAuthStatus,
   selectOnboardingCompleting,
 } from '@/store/selectors';
@@ -27,10 +31,13 @@ import {
   type RegisterFieldErrors,
 } from '@/utils/authErrors';
 
+type RegisterOrigin = 'live_guest' | 'blocked_draft' | 'fresh_or_demo';
+
 export function RegisterPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const dispatch = useAppDispatch();
-  const authMode = useAppSelector(selectAuthMode);
+  const session = useAppSelector(selectAuthSession);
   const status = useAppSelector(selectAuthStatus);
   const serverError = useAppSelector(selectAuthError);
   const serverErrorField = useAppSelector(selectAuthErrorField);
@@ -38,10 +45,22 @@ export function RegisterPage() {
   const onboardingCompleting = useAppSelector(selectOnboardingCompleting);
 
   // Capture at mount so switching auth.mode -> 'authenticated' during submit
-  // doesn't flicker "Шаг 1 из 3" before navigation completes.
-  const [isFromGuest] = useState(
-    () => authMode === 'guest' || isGuestOnboarded(),
-  );
+  // doesn't flicker "Шаг 1 из 3" or back link before navigation completes.
+  const [origin] = useState<RegisterOrigin>(() => {
+    if (session?.isGuest === true) {
+      return 'live_guest';
+    }
+    const routeState = location.state as { fromBlockedDraft?: boolean } | null;
+    if (
+      !session &&
+      routeState?.fromBlockedDraft === true &&
+      loadGuestState().sources.length > 0
+    ) {
+      return 'blocked_draft';
+    }
+    return 'fresh_or_demo';
+  });
+  const isFreshOrDemo = origin === 'fresh_or_demo';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -92,11 +111,31 @@ export function RegisterPage() {
     setSubmitting(true);
     let navigated = false;
     try {
+      if (origin === 'live_guest') {
+        const upgradeResult = await dispatch(
+          upgradeGuestThunk({
+            email: email.trim(),
+            password,
+          }),
+        );
+        if (upgradeGuestThunk.fulfilled.match(upgradeResult)) {
+          dispatch(
+            showToast({
+              message: 'Аккаунт создан, ваши данные сохранены',
+              tone: 'success',
+            }),
+          );
+          navigated = true;
+          navigate('/feed', { replace: true });
+        }
+        return;
+      }
+
       const result = await dispatch(
         registerThunk({
           email: email.trim(),
           password,
-          migrateGuest: isFromGuest,
+          migrateGuest: origin === 'blocked_draft',
         }),
       );
 
@@ -162,11 +201,19 @@ export function RegisterPage() {
       <TopBar
         variant="back"
         title="Регистрация"
-        onBack={() => navigate(isFromGuest ? '/profile' : '/')}
+        onBack={() =>
+          navigate(
+            origin === 'live_guest'
+              ? '/profile'
+              : origin === 'blocked_draft'
+                ? '/onboarding/interests'
+                : '/',
+          )
+        }
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
-        {!isFromGuest && (
+        {isFreshOrDemo && (
           <div className="flex flex-col gap-2">
             <span className="text-caption-medium text-text-secondary">
               Шаг 1 из 3
@@ -359,9 +406,9 @@ export function RegisterPage() {
             >
               {isLoading
                 ? 'Создаём аккаунт…'
-                : isFromGuest
-                  ? 'Создать аккаунт'
-                  : 'Продолжить'}
+                : isFreshOrDemo
+                  ? 'Продолжить'
+                  : 'Создать аккаунт'}
             </Button>
 
             <p className="m-0 flex min-h-11 items-center justify-center text-center text-body text-text-secondary">

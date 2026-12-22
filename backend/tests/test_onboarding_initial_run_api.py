@@ -51,10 +51,20 @@ def _create_sqlite_schema(engine) -> None:
                 """
                 CREATE TABLE users (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    email TEXT NOT NULL UNIQUE,
-                    password_hash TEXT NOT NULL,
+                    email TEXT UNIQUE,
+                    password_hash TEXT,
+                    is_guest BOOLEAN NOT NULL DEFAULT 0,
+                    last_active_at DATETIME,
+                    guest_client_key_hash VARCHAR(64) UNIQUE,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME
+                    updated_at DATETIME,
+                    CONSTRAINT ck_users_guest_credentials CHECK (
+                        (is_guest = 1 AND email IS NULL AND password_hash IS NULL
+                            AND last_active_at IS NOT NULL)
+                        OR
+                        (is_guest = 0 AND email IS NOT NULL AND password_hash IS NOT NULL
+                            AND guest_client_key_hash IS NULL)
+                    )
                 )
                 """
             )

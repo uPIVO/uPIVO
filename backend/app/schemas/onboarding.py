@@ -5,6 +5,9 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.catalog import SourceAttachRequest
+from app.schemas.interest import InterestCreateRequest
+
 InitialRunStatus = Literal[
     "not_started",
     "queued",
@@ -149,3 +152,42 @@ class InitialRunStatusResponse(BaseModel):
         if value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
+
+
+class GuestOnboardingCompleteRequest(BaseModel):
+    """Запрос атомарного завершения гостевого онбординга и запуска первичной синхронизации."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_key: str = Field(min_length=16, max_length=128)
+    sources: list[SourceAttachRequest] = Field(default_factory=list, max_length=50)
+    interests: list[InterestCreateRequest] = Field(default_factory=list, max_length=50)
+
+    @field_validator("client_key", mode="before")
+    @classmethod
+    def _strip_client_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("client_key")
+    @classmethod
+    def _validate_client_key_ascii(cls, value: str) -> str:
+        has_bad_char = any(ch.isspace() or ord(ch) < 33 or ord(ch) == 127 for ch in value)
+        if not value.isascii() or has_bad_char:
+            raise ValueError(
+                "client_key должен быть ASCII-строкой без пробелов и управляющих символов"
+            )
+        return value
+
+
+class GuestOnboardingCompleteResponse(BaseModel):
+    """Ответ завершения гостевого онбординга с токеном сессии и статусом первичного запуска."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: int
+    is_guest: bool = True
+    token: str
+    token_type: str = "bearer"
+    initial_run: InitialRunStatusResponse

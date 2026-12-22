@@ -44,11 +44,13 @@ export interface LoginResponse {
   token_type: string;
   user_id: number;
   email: string;
+  is_guest?: boolean;
 }
 
 export interface CurrentUserResponse {
   user_id: number;
-  email: string;
+  email: string | null;
+  is_guest: boolean;
 }
 
 export interface ChangePasswordRequest {
@@ -362,7 +364,22 @@ export interface DigestToggleFavoriteResponse {
 
 export interface UserSession {
   userId: number;
-  email: string;
+  email: string | null;
+  isGuest: boolean;
+}
+
+export interface GuestOnboardingCompleteRequest {
+  client_key: string;
+  sources: SourceAttachRequest[];
+  interests: InterestCreateRequest[];
+}
+
+export interface GuestOnboardingCompleteResponse {
+  user_id: number;
+  is_guest: boolean;
+  token: string;
+  token_type: string;
+  initial_run: InitialRunStatusResponse;
 }
 
 export type InitialRunStatus =

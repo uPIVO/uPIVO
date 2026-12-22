@@ -9,7 +9,7 @@ import { CreateDigestPage } from '@/pages/CreateDigestPage/CreateDigestPage';
 import { DigestDetailPage } from '@/pages/DigestDetailPage/DigestDetailPage';
 import { DigestsPage } from '@/pages/DigestsPage/DigestsPage';
 import { createAppStore } from '@/store';
-import { enterGuestMode, loginThunk } from '@/store/authSlice';
+import { enterDemoMode, loginThunk } from '@/store/authSlice';
 import { axiosResponse } from '@/test/httpMock';
 import type { DigestDetailResponse } from '@/types/api';
 
@@ -72,7 +72,7 @@ describe('Digests flows', () => {
   it('renders guest digests sandbox with 2 demo digests and no backend requests', async () => {
     const requestSpy = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     render(
       <Provider store={store}>

@@ -6,19 +6,28 @@ import {
   login as loginRequest,
   logout as logoutRequest,
   register as registerRequest,
+  upgradeGuest as upgradeGuestRequest,
 } from '../api/authApi';
 import { ApiError, isAbortError } from '../api/client';
+import { completeGuestOnboarding as completeGuestOnboardingRequest } from '../api/onboardingApi';
 import {
   discardGuestDraft,
   migrateGuestDataToAccount,
   type GuestMigrationResult,
 } from '../guest/guestMigration';
 import {
+  clearGuestState,
+  clearLiveGuestHint,
   clearOfflineFeedCache,
-  isGuestOnboarded,
+  hasLiveGuestHint,
+  isDemoModeActive,
+  setLiveGuestHint,
+  updateGuestState,
 } from '../guest/guestStorage';
 import type {
   ChangePasswordRequest,
+  GuestOnboardingCompleteRequest,
+  InitialRunStatusResponse,
   LoginRequest,
   RegisterRequest,
   UserSession,
@@ -30,6 +39,8 @@ import {
 } from '../utils/authErrors';
 
 export const LEGACY_SESSION_STORAGE_KEY = 'upivo_session';
+export const GUEST_EXPIRED_NOTICE =
+  'Гостевая сессия истекла — настройте источники заново или войдите в аккаунт';
 
 export function clearLegacySessionStorage(): void {
   try {
@@ -44,7 +55,8 @@ export type AuthMode =
   | 'idle'
   | 'loading'
   | 'authenticated'
-  | 'guest'
+  | 'guest_live'
+  | 'demo'
   | 'unauthenticated';
 
 export interface AuthState {
@@ -59,6 +71,7 @@ export interface AuthState {
   partialSignup: boolean;
   sessionNotice: string | null;
   sessionExpiredFlag: boolean;
+  guestExpiredNotice: string | null;
 }
 
 const initialState: AuthState = {
@@ -73,6 +86,7 @@ const initialState: AuthState = {
   partialSignup: false,
   sessionNotice: null,
   sessionExpiredFlag: false,
+  guestExpiredNotice: null,
 };
 
 const activeInitSignals = new Map<string, AbortSignal>();
@@ -102,6 +116,7 @@ export const checkSessionThunk = createAsyncThunk<
       return {
         userId: user.user_id,
         email: user.email,
+        isGuest: Boolean(user.is_guest),
       };
     } catch (err: unknown) {
       if (isAbortError(err)) {
@@ -144,9 +159,11 @@ export const loginThunk = createAsyncThunk<
   try {
     const response = await loginRequest(credentials);
     discardGuestDraft();
+    clearLiveGuestHint();
     return {
       userId: response.user_id,
       email: response.email,
+      isGuest: Boolean(response.is_guest),
     };
   } catch (err: unknown) {
     return rejectWithValue(mapLoginError(err));
@@ -190,7 +207,9 @@ export const registerThunk = createAsyncThunk<
       const session: UserSession = {
         userId: loginRes.user_id,
         email: loginRes.email,
+        isGuest: Boolean(loginRes.is_guest),
       };
+      clearLiveGuestHint();
       let migrationResult: GuestMigrationResult | null = null;
       if (migrateGuest) {
         migrationResult = await migrateGuestDataToAccount(session.userId, signal);
@@ -222,6 +241,97 @@ export const registerThunk = createAsyncThunk<
   },
 );
 
+export interface CompleteGuestOnboardingReject {
+  message: string;
+  status?: number;
+  code?: string;
+  retryAfterSeconds?: number;
+}
+
+export const completeGuestOnboardingThunk = createAsyncThunk<
+  {
+    session: UserSession;
+    initialRun: InitialRunStatusResponse;
+  },
+  GuestOnboardingCompleteRequest,
+  { rejectValue: CompleteGuestOnboardingReject }
+>('auth/completeGuestOnboarding', async (payload, { rejectWithValue, signal }) => {
+  try {
+    const response = await completeGuestOnboardingRequest(payload, signal);
+    clearGuestState();
+    setLiveGuestHint();
+    return {
+      session: {
+        userId: response.user_id,
+        email: null,
+        isGuest: true,
+      },
+      initialRun: response.initial_run,
+    };
+  } catch (err: unknown) {
+    if (isAbortError(err)) {
+      throw err;
+    }
+    if (err instanceof ApiError) {
+      return rejectWithValue({
+        message: err.detail,
+        status: err.status,
+        code: err.code,
+        retryAfterSeconds: err.retryAfterSeconds,
+      });
+    }
+    return rejectWithValue({
+      message: 'Не удалось запустить гостевой режим. Попробуйте ещё раз.',
+    });
+  }
+});
+
+export interface UpgradeGuestReject {
+  field?: LoginField;
+  message: string;
+  status?: number;
+}
+
+export const upgradeGuestThunk = createAsyncThunk<
+  UserSession,
+  RegisterRequest,
+  { rejectValue: UpgradeGuestReject }
+>('auth/upgradeGuest', async (payload, { rejectWithValue, signal }) => {
+  try {
+    const response = await upgradeGuestRequest(payload, signal);
+    clearLiveGuestHint();
+    return {
+      userId: response.user_id,
+      email: response.email,
+      isGuest: Boolean(response.is_guest),
+    };
+  } catch (err: unknown) {
+    if (isAbortError(err)) {
+      throw err;
+    }
+    if (err instanceof ApiError) {
+      if (err.status === 409) {
+        const localizedMessage =
+          err.detail === 'Email already registered' || !err.detail
+            ? 'Аккаунт с такой почтой уже зарегистрирован'
+            : err.detail;
+        return rejectWithValue({
+          field: 'email',
+          status: 409,
+          message: localizedMessage,
+        });
+      }
+      return rejectWithValue({
+        status: err.status,
+        message: err.detail,
+      });
+    }
+    return rejectWithValue({
+      message: 'Не удалось создать аккаунт. Попробуйте ещё раз.',
+    });
+  }
+});
+
 export const changePasswordThunk = createAsyncThunk<
   void,
   ChangePasswordRequest,
@@ -249,6 +359,7 @@ export const deleteAccountThunk = createAsyncThunk<
     await deleteAccountRequest(signal);
     clearLegacySessionStorage();
     clearOfflineFeedCache();
+    clearLiveGuestHint();
     discardGuestDraft();
   } catch (err: unknown) {
     if (isAbortError(err)) {
@@ -268,6 +379,7 @@ export const logoutThunk = createAsyncThunk<
 >('auth/logout', async (_, { rejectWithValue }) => {
   clearLegacySessionStorage();
   clearOfflineFeedCache();
+  clearLiveGuestHint();
   try {
     await logoutRequest();
   } catch (err: unknown) {
@@ -282,19 +394,53 @@ const authSlice = createSlice({
   name: 'auth',
   initialState,
   reducers: {
-    enterGuestMode(state) {
+    enterDemoMode(state) {
+      updateGuestState((current) => ({ ...current, demoMode: true }));
       state.session = null;
-      state.mode = 'guest';
+      state.mode = 'demo';
       state.initStatus = 'ready';
+      state.initError = null;
       state.status = 'idle';
       state.error = null;
       state.errorField = null;
+      state.partialSignup = false;
       state.sessionNotice = null;
       state.sessionExpiredFlag = false;
+      state.guestExpiredNotice = null;
+    },
+    exitDemoMode(state) {
+      clearGuestState();
+      clearOfflineFeedCache();
+      state.session = null;
+      state.mode = 'unauthenticated';
+      state.initStatus = 'ready';
+      state.initError = null;
+      state.status = 'idle';
+      state.error = null;
+      state.errorField = null;
+      state.partialSignup = false;
+      state.sessionNotice = null;
+      state.sessionExpiredFlag = false;
+      state.guestExpiredNotice = null;
     },
     sessionExpired(state) {
+      const wasGuest = state.session?.isGuest === true;
       clearLegacySessionStorage();
       clearOfflineFeedCache();
+      if (wasGuest) {
+        clearLiveGuestHint();
+        clearGuestState();
+        state.session = null;
+        state.mode = 'unauthenticated';
+        state.status = 'idle';
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = GUEST_EXPIRED_NOTICE;
+        return;
+      }
       state.session = null;
       state.mode = 'unauthenticated';
       state.status = 'idle';
@@ -303,10 +449,12 @@ const authSlice = createSlice({
       state.partialSignup = false;
       state.sessionNotice = 'Сессия истекла, войдите снова';
       state.sessionExpiredFlag = true;
+      state.guestExpiredNotice = null;
     },
     logout(state) {
       clearLegacySessionStorage();
       clearOfflineFeedCache();
+      clearLiveGuestHint();
       state.session = null;
       state.mode = 'unauthenticated';
       state.status = 'idle';
@@ -315,6 +463,7 @@ const authSlice = createSlice({
       state.partialSignup = false;
       state.sessionNotice = null;
       state.sessionExpiredFlag = false;
+      state.guestExpiredNotice = null;
     },
     clearAuthError(state) {
       state.error = null;
@@ -324,6 +473,9 @@ const authSlice = createSlice({
     clearSessionNotice(state) {
       state.sessionNotice = null;
       state.sessionExpiredFlag = false;
+    },
+    clearGuestExpiredNotice(state) {
+      state.guestExpiredNotice = null;
     },
   },
   extraReducers: (builder) => {
@@ -340,11 +492,26 @@ const authSlice = createSlice({
         }
         state.activeInitRequestId = null;
         state.session = action.payload;
-        state.mode = action.payload
-          ? 'authenticated'
-          : isGuestOnboarded()
-            ? 'guest'
-            : 'unauthenticated';
+        if (action.payload) {
+          if (action.payload.isGuest) {
+            state.mode = 'guest_live';
+            setLiveGuestHint();
+          } else {
+            state.mode = 'authenticated';
+            clearLiveGuestHint();
+          }
+          state.guestExpiredNotice = null;
+        } else if (hasLiveGuestHint()) {
+          clearLiveGuestHint();
+          clearOfflineFeedCache();
+          clearGuestState();
+          state.mode = 'unauthenticated';
+          state.guestExpiredNotice = GUEST_EXPIRED_NOTICE;
+        } else if (isDemoModeActive()) {
+          state.mode = 'demo';
+        } else {
+          state.mode = 'unauthenticated';
+        }
         state.initStatus = 'ready';
         state.initError = null;
       })
@@ -359,7 +526,7 @@ const authSlice = createSlice({
           return;
         }
         state.initStatus = 'error';
-        state.mode = isGuestOnboarded() ? 'guest' : 'unauthenticated';
+        state.mode = isDemoModeActive() ? 'demo' : 'unauthenticated';
         state.initError =
           action.payload ??
           'Не удалось проверить сессию. Проверьте подключение.';
@@ -370,6 +537,7 @@ const authSlice = createSlice({
         state.errorField = null;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
       })
       .addCase(loginThunk.fulfilled, (state, action) => {
         state.status = 'idle';
@@ -381,6 +549,7 @@ const authSlice = createSlice({
         state.errorField = null;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
       })
       .addCase(loginThunk.rejected, (state, action) => {
         state.status = 'error';
@@ -395,6 +564,7 @@ const authSlice = createSlice({
         state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
       })
       .addCase(registerThunk.fulfilled, (state, action) => {
         state.status = 'idle';
@@ -407,6 +577,7 @@ const authSlice = createSlice({
         state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
       })
       .addCase(registerThunk.rejected, (state, action) => {
         if (action.meta.aborted) {
@@ -420,8 +591,74 @@ const authSlice = createSlice({
         state.errorField = action.payload?.field ?? null;
         state.partialSignup = Boolean(action.payload?.partialSignup);
       })
+      .addCase(completeGuestOnboardingThunk.pending, (state) => {
+        state.status = 'loading';
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
+      })
+      .addCase(completeGuestOnboardingThunk.fulfilled, (state, action) => {
+        state.status = 'idle';
+        state.session = action.payload.session;
+        state.mode = 'guest_live';
+        state.initStatus = 'ready';
+        state.initError = null;
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
+      })
+      .addCase(completeGuestOnboardingThunk.rejected, (state, action) => {
+        if (action.meta.aborted) {
+          state.status = 'idle';
+          return;
+        }
+        state.status = 'error';
+        state.error =
+          action.payload?.message ??
+          'Не удалось запустить гостевой режим. Попробуйте ещё раз.';
+      })
+      .addCase(upgradeGuestThunk.pending, (state) => {
+        state.status = 'loading';
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
+      })
+      .addCase(upgradeGuestThunk.fulfilled, (state, action) => {
+        state.status = 'idle';
+        state.session = action.payload;
+        state.mode = 'authenticated';
+        state.initStatus = 'ready';
+        state.initError = null;
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
+      })
+      .addCase(upgradeGuestThunk.rejected, (state, action) => {
+        if (action.meta.aborted) {
+          state.status = 'idle';
+          return;
+        }
+        state.status = 'error';
+        state.error =
+          action.payload?.message ??
+          'Не удалось создать аккаунт. Попробуйте ещё раз.';
+        state.errorField = action.payload?.field ?? null;
+      })
       .addCase(deleteAccountThunk.fulfilled, (state) => {
         clearOfflineFeedCache();
+        clearLiveGuestHint();
         state.session = null;
         state.mode = 'unauthenticated';
         state.status = 'idle';
@@ -430,9 +667,11 @@ const authSlice = createSlice({
         state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
       })
       .addCase(logoutThunk.fulfilled, (state) => {
         clearOfflineFeedCache();
+        clearLiveGuestHint();
         state.session = null;
         state.mode = 'unauthenticated';
         state.status = 'idle';
@@ -441,15 +680,18 @@ const authSlice = createSlice({
         state.partialSignup = false;
         state.sessionNotice = null;
         state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
       });
   },
 });
 
 export const {
-  enterGuestMode,
+  enterDemoMode,
+  exitDemoMode,
   sessionExpired,
   logout,
   clearAuthError,
   clearSessionNotice,
+  clearGuestExpiredNotice,
 } = authSlice.actions;
 export default authSlice.reducer;

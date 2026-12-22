@@ -34,8 +34,17 @@ def api():
         connection.execute(
             text(
                 "CREATE TABLE users ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, "
-                "password_hash TEXT NOT NULL, created_at DATETIME, updated_at DATETIME)"
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, "
+                "password_hash TEXT, "
+                "is_guest BOOLEAN NOT NULL DEFAULT 0, "
+                "last_active_at DATETIME, "
+                "guest_client_key_hash VARCHAR(64) UNIQUE, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME, "
+                "CONSTRAINT ck_users_guest_credentials CHECK ("
+                "(is_guest = 1 AND email IS NULL AND password_hash IS NULL "
+                "AND last_active_at IS NOT NULL) OR "
+                "(is_guest = 0 AND email IS NOT NULL AND password_hash IS NOT NULL "
+                "AND guest_client_key_hash IS NULL)))"
             )
         )
     factory = sessionmaker(bind=engine)
@@ -100,6 +109,7 @@ def test_login_ok_issues_jwt_and_sets_httponly_cookie(api):
     assert body["user_id"] == created.json()["id"]
     assert body["email"] == EMAIL
     assert body["token_type"] == "bearer"
+    assert body["is_guest"] is False
 
     token = body["token"]
     assert len(token.split(".")) == 3
@@ -188,13 +198,13 @@ def test_me_supports_cookie_and_bearer(api):
     # Аутентификация по HttpOnly cookie из TestClient jar.
     cookie_me = client.get("/api/auth/me")
     assert cookie_me.status_code == 200
-    assert cookie_me.json() == {"user_id": user_id, "email": EMAIL}
+    assert cookie_me.json() == {"user_id": user_id, "email": EMAIL, "is_guest": False}
 
     # Аутентификация по Bearer fallback без cookie.
     client.cookies.clear()
     bearer_me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert bearer_me.status_code == 200
-    assert bearer_me.json() == {"user_id": user_id, "email": EMAIL}
+    assert bearer_me.json() == {"user_id": user_id, "email": EMAIL, "is_guest": False}
 
 
 def test_logout_clears_cookie_and_is_idempotent(api, monkeypatch):
@@ -279,3 +289,128 @@ def test_jwt_validation_rejects_alg_none_wrong_alg_malformed_sub_and_legacy():
     )
     with pytest.raises(InvalidTokenError):
         read_user_id(f"{legacy_body}.{legacy_sig}", STRONG_SECRET, now=100)
+
+
+def test_guest_credentials_check_constraint_and_multiple_null_emails(api):
+    from datetime import UTC, datetime
+
+    from sqlalchemy.exc import IntegrityError
+
+    client, factory = api
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    # Несколько гостей с email=NULL допускаются; дубликат non-null email запрещён.
+    with factory() as session:
+        session.execute(
+            text(
+                "INSERT INTO users (is_guest, email, password_hash, last_active_at, "
+                "guest_client_key_hash) VALUES "
+                "(1, NULL, NULL, :now, 'hash-a'), (1, NULL, NULL, :now, 'hash-b')"
+            ),
+            {"now": now},
+        )
+        session.commit()
+
+    invalid_inserts = [
+        # гость с non-null email
+        ("INSERT INTO users (is_guest, email, password_hash, last_active_at) "
+         "VALUES (1, 'g@example.com', NULL, :now)"),
+        # гость с non-null password_hash
+        ("INSERT INTO users (is_guest, email, password_hash, last_active_at) "
+         "VALUES (1, NULL, 'hash', :now)"),
+        # гость без last_active_at
+        ("INSERT INTO users (is_guest, email, password_hash, last_active_at) "
+         "VALUES (1, NULL, NULL, NULL)"),
+        # зарегистрированный с NULL email
+        ("INSERT INTO users (is_guest, email, password_hash) VALUES (0, NULL, 'hash')"),
+        # зарегистрированный с NULL password_hash
+        ("INSERT INTO users (is_guest, email, password_hash) VALUES (0, 'r@example.com', NULL)"),
+        # зарегистрированный с guest_client_key_hash
+        ("INSERT INTO users (is_guest, email, password_hash, guest_client_key_hash) "
+         "VALUES (0, 'r@example.com', 'hash', 'key-hash')"),
+    ]
+    for sql in invalid_inserts:
+        with factory() as session:
+            with pytest.raises(IntegrityError):
+                session.execute(text(sql), {"now": now})
+                session.commit()
+            session.rollback()
+
+    # Запрет дубликата non-null email через регистрацию
+    first = client.post("/api/auth/register", json={"email": EMAIL, "password": PASSWORD})
+    assert first.status_code == 201
+    dup = client.post("/api/auth/register", json={"email": EMAIL, "password": PASSWORD})
+    assert dup.status_code == 409
+
+
+def test_guest_cannot_login_or_change_password_and_me_clears_stale_cookie(api):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from app.services.auth import UnknownLoginError, login_user
+
+    client, factory = api
+    now = datetime.now(UTC).replace(tzinfo=None)
+    settings = get_settings()
+    secret = settings.auth_token_secret.get_secret_value()
+
+    with factory() as session:
+        session.execute(
+            text(
+                "INSERT INTO users (id, is_guest, email, password_hash, last_active_at, "
+                "guest_client_key_hash) VALUES (50, 1, NULL, NULL, :now, 'hash-50')"
+            ),
+            {"now": now},
+        )
+        session.commit()
+
+    # Сервисный login_user обязан отвергать is_guest=True даже если email совпал бы.
+    class _FakeSession:
+        def scalar(self, _stmt):
+            return SimpleNamespace(
+                id=50, email="ghost@example.com", password_hash="scrypt$fake", is_guest=True
+            )
+
+    with pytest.raises(UnknownLoginError):
+        login_user(_FakeSession(), "ghost@example.com", PASSWORD, secret=secret, ttl_seconds=60)
+
+    # HTTP login с несуществующим email возвращает 401
+    assert (
+        client.post("/api/auth/login", json={"email": "ghost@example.com", "password": PASSWORD})
+        .status_code
+        == 401
+    )
+
+    # change-password для гостя -> 403 Forbidden
+    guest_token = issue_token(user_id=50, secret=secret, ttl_seconds=3600)
+    change_resp = client.post(
+        "/api/auth/change-password",
+        json={"current_password": PASSWORD, "new_password": "new-password-1"},
+        headers={"Authorization": f"Bearer {guest_token}"},
+    )
+    assert change_resp.status_code == 403
+
+    # GET /api/auth/me с невалидной cookie -> 401 + Set-Cookie очистки
+    client.cookies.set(settings.auth_cookie_name, "broken-token")
+    stale_resp = client.get("/api/auth/me")
+    assert stale_resp.status_code == 401
+    assert "Max-Age=0" in stale_resp.headers["set-cookie"]
+    assert f"{settings.auth_cookie_name}=" in stale_resp.headers["set-cookie"]
+
+    # GET /api/auth/me без cookie с битым Bearer -> 401 без Set-Cookie
+    client.cookies.clear()
+    bearer_fail = client.get("/api/auth/me", headers={"Authorization": "Bearer bad"})
+    assert bearer_fail.status_code == 401
+    assert "set-cookie" not in bearer_fail.headers
+
+    # GET /api/auth/me с валидным JWT, но просроченным last_active_at -> 401 + очистка cookie
+    with factory() as session:
+        session.execute(
+            text("UPDATE users SET last_active_at = :old WHERE id = 50"),
+            {"old": now - timedelta(days=settings.guest_retention_days + 1)},
+        )
+        session.commit()
+    client.cookies.set(settings.auth_cookie_name, guest_token)
+    expired_guest = client.get("/api/auth/me")
+    assert expired_guest.status_code == 401
+    assert "Max-Age=0" in expired_guest.headers["set-cookie"]

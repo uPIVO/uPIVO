@@ -33,7 +33,7 @@ interface PendingFolderTarget {
   selectedFolderId: number | null;
 }
 
-export function useBookmarkFlow(isGuest: boolean) {
+export function useBookmarkFlow(isDemo: boolean) {
   const dispatch = useAppDispatch();
   const authFolders = useAppSelector(selectFavoritesFolders);
   const authFavorites = useAppSelector(selectFavoritesItems);
@@ -60,7 +60,7 @@ export function useBookmarkFlow(isGuest: boolean) {
   }, []);
 
   const folders = useMemo<FolderPickerOption[]>(() => {
-    if (isGuest) {
+    if (isDemo) {
       return guestFolders;
     }
     return authFolders.map((folder) => ({
@@ -68,7 +68,7 @@ export function useBookmarkFlow(isGuest: boolean) {
       name: folder.name,
       count: folderCountsReady ? (folderCounts.get(folder.id) ?? 0) : undefined,
     }));
-  }, [isGuest, guestFolders, authFolders, folderCounts, folderCountsReady]);
+  }, [isDemo, guestFolders, authFolders, folderCounts, folderCountsReady]);
 
   const refreshGuestFolders = useCallback(() => {
     const state = loadGuestState();
@@ -96,7 +96,7 @@ export function useBookmarkFlow(isGuest: boolean) {
       const key = makeTargetKey(targetType, targetId);
 
       if (currentlyBookmarked) {
-        if (isGuest) {
+        if (isDemo) {
           const previousFolderId = removeGuestBookmark(targetType, targetId);
           dispatch(setBookmarkedKey({ key, value: false }));
           const undoKey = registerUndoCallback(() => {
@@ -184,7 +184,7 @@ export function useBookmarkFlow(isGuest: boolean) {
       savingFolderRef.current = false;
       setSavingFolder(false);
 
-      if (isGuest) {
+      if (isDemo) {
         const currentFolderId = getGuestBookmarkFolderId(targetType, targetId);
         refreshGuestFolders();
         setPendingTarget({
@@ -214,7 +214,7 @@ export function useBookmarkFlow(isGuest: boolean) {
       }
     },
     [
-      isGuest,
+      isDemo,
       authFavorites,
       authFolders,
       dispatch,
@@ -237,7 +237,7 @@ export function useBookmarkFlow(isGuest: boolean) {
       const target = pendingTarget;
       const targetKey = makeTargetKey(target.targetType, target.targetId);
 
-      if (isGuest) {
+      if (isDemo) {
         upsertGuestBookmark(target.targetType, target.targetId, folderId);
         dispatch(setBookmarkedKey({ key: targetKey, value: true }));
         setPickerOpen(false);
@@ -337,7 +337,7 @@ export function useBookmarkFlow(isGuest: boolean) {
         }
       }
     },
-    [pendingTarget, folders, isGuest, dispatch],
+    [pendingTarget, folders, isDemo, dispatch],
   );
 
   const closePicker = useCallback(() => {

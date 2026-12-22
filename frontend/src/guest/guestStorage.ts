@@ -7,6 +7,7 @@ import type {
 } from '@/types/api';
 
 export const GUEST_STORAGE_KEY = 'upivo_guest_v1';
+export const LIVE_GUEST_HINT_STORAGE_KEY = 'upivo_live_guest_hint_v1';
 export const FONT_SIZE_STORAGE_KEY = 'upivo_font_size_px';
 export const FEED_CACHE_STORAGE_KEY = 'upivo_feed_cache_v1';
 
@@ -51,7 +52,8 @@ export interface GuestDigestSettings {
 }
 
 export interface GuestSandboxState {
-  onboarded: boolean;
+  demoMode: boolean;
+  draftClientKey: string;
   sources: GuestSource[];
   interests: GuestInterest[];
   reactions: Record<string, FeedbackType>;
@@ -67,9 +69,34 @@ export interface OfflineFeedCache {
   items: FeedItemListItem[];
 }
 
+export function createDraftClientKey(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.getRandomValues === 'function'
+  ) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function createDefaultGuestState(): GuestSandboxState {
   return {
-    onboarded: false,
+    demoMode: false,
+    draftClientKey: createDraftClientKey(),
     sources: [],
     interests: [],
     reactions: {},
@@ -266,8 +293,19 @@ export function loadGuestState(): GuestSandboxState {
         )
       : [];
 
+    const rawClientKey =
+      typeof parsed.draftClientKey === 'string'
+        ? parsed.draftClientKey.trim()
+        : '';
+    const draftClientKey =
+      rawClientKey.length >= 16 && rawClientKey.length <= 128
+        ? rawClientKey
+        : fallback.draftClientKey;
+
+    // Legacy objects with onboarded: true and no explicit demoMode must NOT auto-enter Demo Mode.
     return {
-      onboarded: Boolean(parsed.onboarded),
+      demoMode: parsed.demoMode === true,
+      draftClientKey,
       sources,
       interests,
       reactions,
@@ -306,8 +344,32 @@ export function clearGuestState(): void {
   }
 }
 
-export function isGuestOnboarded(): boolean {
-  return loadGuestState().onboarded;
+export function isDemoModeActive(): boolean {
+  return loadGuestState().demoMode;
+}
+
+export function hasLiveGuestHint(): boolean {
+  try {
+    return localStorage.getItem(LIVE_GUEST_HINT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setLiveGuestHint(): void {
+  try {
+    localStorage.setItem(LIVE_GUEST_HINT_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearLiveGuestHint(): void {
+  try {
+    localStorage.removeItem(LIVE_GUEST_HINT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function nextGuestNegativeId(existing: Array<{ id: number }>): number {
