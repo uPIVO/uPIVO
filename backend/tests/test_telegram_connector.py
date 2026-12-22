@@ -9,6 +9,7 @@ from app.connectors.telegram.errors import (
     TelegramAuthorizationError,
     TelegramChannelAccessError,
     TelegramConnectorError,
+    TelegramNonChannelError,
 )
 from app.connectors.telegram.models import TelegramChannelInfo
 
@@ -349,7 +350,9 @@ def test_invite_links_are_rejected_without_attempting_to_join():
 
 
 def test_signed_private_channel_id_resolves_from_existing_dialogs_without_joining():
-    entity = SimpleNamespace(id=123456789, title="Private channel", username=None, megagroup=True)
+    entity = SimpleNamespace(
+        id=123456789, title="Private channel", username=None, broadcast=True, megagroup=False
+    )
     api = FakeTelegramClient(
         entity_error=ValueError("channel entity missing from cache"),
         dialogs=[SimpleNamespace(entity=entity)],
@@ -364,6 +367,53 @@ def test_signed_private_channel_id_resolves_from_existing_dialogs_without_joinin
     assert channel.channel_id == 123456789
     assert api.resolved_sources == [-1000123456789]
     assert not hasattr(api, "join_channel")
+
+
+@pytest.mark.parametrize(
+    "entity",
+    [
+        SimpleNamespace(id=101, title="Supergroup", broadcast=False, megagroup=True),
+        SimpleNamespace(id=102, title="Basic group"),
+        SimpleNamespace(id=103, first_name="Alice", username="alice"),
+        SimpleNamespace(id=104, first_name="Helper Bot", username="helper_bot", bot=True),
+    ],
+    ids=["megagroup", "basic_chat", "personal_user", "bot"],
+)
+def test_resolve_channel_rejects_non_broadcast_entities(entity):
+    api = FakeTelegramClient(entity=entity)
+
+    async def resolve():
+        async with TelegramConnector(client=api) as connector:
+            await connector.resolve_channel("@target_entity")
+
+    with pytest.raises(TelegramNonChannelError, match="not a broadcast channel"):
+        asyncio.run(resolve())
+
+
+def test_find_channel_in_dialogs_ignores_megagroup_and_basic_chat():
+    dialogs = [
+        SimpleNamespace(
+            id=-1000123456789,
+            entity=SimpleNamespace(
+                id=123456789, title="Supergroup", broadcast=False, megagroup=True
+            ),
+        ),
+        SimpleNamespace(
+            id=-123456789,
+            entity=SimpleNamespace(id=123456789, title="Basic group"),
+        ),
+    ]
+    api = FakeTelegramClient(
+        entity_error=ValueError("channel entity missing from cache"),
+        dialogs=dialogs,
+    )
+
+    async def resolve():
+        async with TelegramConnector(client=api) as connector:
+            await connector.resolve_channel("-1000123456789")
+
+    with pytest.raises(TelegramChannelAccessError, match="already a member"):
+        asyncio.run(resolve())
 
 
 def test_source_aliases_resolve_to_canonical_identifier_forms():

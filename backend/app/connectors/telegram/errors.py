@@ -12,3 +12,7 @@ class TelegramAuthorizationError(TelegramConnectorError):
 
 class TelegramChannelAccessError(TelegramConnectorError):
     """The account cannot resolve or read the requested channel."""
+
+
+class TelegramNonChannelError(TelegramChannelAccessError):
+    """The resolved Telegram target is not a broadcast channel."""

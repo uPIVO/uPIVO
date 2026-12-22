@@ -312,7 +312,34 @@ def test_disable_source_keeps_the_global_row(api):
     assert _count(factory, "user_sources") == 2
 
 
-def test_telegram_attach_canonicalizes_aliases_and_rejects_unrelated_urls(api):
+def test_telegram_attach_canonicalizes_aliases_and_rejects_unrelated_urls(api, monkeypatch):
+    import httpx
+
+    from app.core.safe_http import SafeFetchResult
+
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr(
+        "app.services.source_verification._write_cache", lambda _k, _v, **_kw: None
+    )
+    monkeypatch.setattr(
+        "app.services.source_verification._enforce_verify_rate_limit",
+        lambda _a: None,
+    )
+    monkeypatch.setattr(
+        "app.services.source_verification.safe_fetch_bounded",
+        lambda url, **_kwargs: SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+            body=(
+                b'<html><body><div class="tgme_page_wrap">'
+                b'<div class="tgme_page_title">@examplechannel</div>'
+                b'<div class="tgme_page_extra">1 200 subscribers</div>'
+                b"</div></body></html>"
+            ),
+        ),
+    )
+
     client, factory = api
     user_id = _add_user(factory, "telegram@example.com")
     first = client.post(
@@ -646,3 +673,160 @@ def test_source_endpoints_return_russian_422_for_empty_and_overlong_url(
     ):
         assert resp.status_code == 422
         assert resp.json() == {"detail": expected_detail}
+
+
+@pytest.mark.parametrize(
+    ("page_html", "expected_detail"),
+    [
+        (
+            '<html><head><title>Telegram: Contact @person_acc</title></head><body>'
+            '<div class="tgme_page_wrap">'
+            '<div class="tgme_page_title">Ivan</div>'
+            '<div class="tgme_page_extra">@person_acc</div>'
+            '<a class="tgme_action_button_new" href="tg://resolve?domain=person_acc">'
+            "Send Message</a></div></body></html>",
+            "Личные аккаунты Telegram не поддерживаются. "
+            "Укажите ссылку на публичный Telegram-канал.",
+        ),
+        (
+            '<html><body><div class="tgme_page_wrap">'
+            '<div class="tgme_page_title">Helper Bot</div>'
+            '<div class="tgme_page_extra">@helper_bot</div>'
+            '<a class="tgme_action_button_new" href="tg://resolve?domain=helper_bot">'
+            "Start Bot</a></div></body></html>",
+            "Боты Telegram не поддерживаются. Укажите ссылку на публичный Telegram-канал.",
+        ),
+        (
+            '<html><body><div class="tgme_page_wrap">'
+            '<div class="tgme_page_title">Dev Chat</div>'
+            '<div class="tgme_page_extra">4 321 members, 89 online</div>'
+            "</div></body></html>",
+            "Группы и супергруппы Telegram не поддерживаются. "
+            "Укажите ссылку на публичный Telegram-канал.",
+        ),
+        (
+            '<html><head><title>Telegram: Contact @no_such_ch</title></head><body>'
+            '<div class="tgme_page_wrap">'
+            '<div class="tgme_page_icon"></div>'
+            '<div class="tgme_page_description">Contact @no_such_ch</div>'
+            "</div></body></html>",
+            "Telegram-канал не найден. Проверьте ссылку на канал.",
+        ),
+    ],
+)
+def test_telegram_non_channel_rejected_across_preview_attach_and_patch(
+    api, monkeypatch, page_html: str, expected_detail: str
+):
+    import httpx
+
+    from app.core.safe_http import SafeFetchResult
+
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr(
+        "app.services.source_verification._write_cache", lambda _k, _v, **_kw: None
+    )
+    monkeypatch.setattr(
+        "app.services.source_verification._enforce_verify_rate_limit",
+        lambda _a: None,
+    )
+
+    client, factory = api
+    user_id = _add_user(factory, "tg-reject@example.com")
+    headers = {"Authorization": f"Bearer {_token(user_id)}"}
+
+    # Создаём валидный источник, чтобы проверить неизменность URL при отклонённом PATCH.
+    attached = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "reddit", "url": "r/python"},
+    )
+    assert attached.status_code == 201
+    source_id = attached.json()["source_id"]
+    original_url = attached.json()["canonical_url"]
+
+    monkeypatch.setattr(
+        "app.services.source_verification.safe_fetch_bounded",
+        lambda url, **_kwargs: SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+            body=page_html.encode(),
+        ),
+    )
+
+    for resp in (
+        client.raw.post(
+            "/api/sources/preview",
+            headers=headers,
+            json={"url": "https://t.me/not_a_channel"},
+        ),
+        client.post(
+            f"/api/users/{user_id}/sources",
+            json={"type": "telegram", "url": "https://t.me/not_a_channel"},
+        ),
+        client.patch(
+            f"/api/users/{user_id}/sources/{source_id}",
+            json={"url": "https://t.me/not_a_channel"},
+        ),
+    ):
+        assert resp.status_code == 422
+        assert resp.json() == {"detail": expected_detail}
+
+    assert _count(factory, "sources") == 1
+    current_sources = client.get(f"/api/users/{user_id}/sources").json()
+    assert len(current_sources) == 1
+    assert current_sources[0]["canonical_url"] == original_url
+
+
+def test_telegram_unavailable_fails_closed_503_across_preview_attach_and_patch(api, monkeypatch):
+    import httpx
+
+    from app.core.safe_http import SafeFetchResult
+    from app.services.source_verification import SANITIZED_503_MESSAGE
+
+    monkeypatch.setattr("app.services.source_verification._read_cache", lambda _key: None)
+    monkeypatch.setattr(
+        "app.services.source_verification._write_cache", lambda _k, _v, **_kw: None
+    )
+    monkeypatch.setattr(
+        "app.services.source_verification._enforce_verify_rate_limit",
+        lambda _a: None,
+    )
+    monkeypatch.setattr(
+        "app.services.source_verification.safe_fetch_bounded",
+        lambda url, **_kwargs: SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"content-type": "text/html; charset=utf-8"}),
+            body=b"<html><body></body></html>",
+        ),
+    )
+
+    client, factory = api
+    user_id = _add_user(factory, "tg-503@example.com")
+    headers = {"Authorization": f"Bearer {_token(user_id)}"}
+    attached = client.post(
+        f"/api/users/{user_id}/sources",
+        json={"type": "reddit", "url": "r/rust"},
+    )
+    assert attached.status_code == 201
+    source_id = attached.json()["source_id"]
+
+    for resp in (
+        client.raw.post(
+            "/api/sources/preview",
+            headers=headers,
+            json={"url": "https://t.me/flaky_channel"},
+        ),
+        client.post(
+            f"/api/users/{user_id}/sources",
+            json={"type": "telegram", "url": "https://t.me/flaky_channel"},
+        ),
+        client.patch(
+            f"/api/users/{user_id}/sources/{source_id}",
+            json={"url": "https://t.me/flaky_channel"},
+        ),
+    ):
+        assert resp.status_code == 503
+        assert resp.json() == {"detail": SANITIZED_503_MESSAGE}
+
+    assert _count(factory, "sources") == 1

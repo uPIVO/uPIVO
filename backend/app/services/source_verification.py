@@ -1,4 +1,4 @@
-"""Кэшируемая, лимитируемая и SSRF-защищённая проверка источников YouTube и Habr."""
+"""Кэшируемая, лимитируемая и SSRF-защищённая проверка источников Telegram, YouTube и Habr."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from html.parser import HTMLParser
+from typing import Any, Literal
 
 from redis.exceptions import RedisError
 
@@ -38,8 +39,25 @@ HABR_NOT_FOUND_MESSAGE = (
     "Проверьте название хаба, автора, компании или потока."
 )
 YOUTUBE_NOT_FOUND_MESSAGE = "YouTube-канал не найден. Проверьте ссылку на канал."
+TELEGRAM_PERSONAL_USER_MESSAGE = (
+    "Личные аккаунты Telegram не поддерживаются. Укажите ссылку на публичный Telegram-канал."
+)
+TELEGRAM_BOT_MESSAGE = (
+    "Боты Telegram не поддерживаются. Укажите ссылку на публичный Telegram-канал."
+)
+TELEGRAM_GROUP_MESSAGE = (
+    "Группы и супергруппы Telegram не поддерживаются. Укажите ссылку на публичный Telegram-канал."
+)
+TELEGRAM_NOT_FOUND_MESSAGE = "Telegram-канал не найден. Проверьте ссылку на канал."
+TELEGRAM_REJECTION_MESSAGES: dict[str, str] = {
+    "personal_user": TELEGRAM_PERSONAL_USER_MESSAGE,
+    "bot": TELEGRAM_BOT_MESSAGE,
+    "group_or_supergroup": TELEGRAM_GROUP_MESSAGE,
+    "not_found": TELEGRAM_NOT_FOUND_MESSAGE,
+}
 
 HABR_HOSTS = frozenset({"habr.com", "www.habr.com", "m.habr.com"})
+TELEGRAM_WEB_HOSTS = frozenset({"t.me", "telegram.me"})
 
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -58,6 +76,11 @@ HABR_HEADERS = {
     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     "Accept-Encoding": "identity",
 }
+TELEGRAM_HEADERS = {
+    "User-Agent": _USER_AGENT,
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "identity",
+}
 
 _OG_TITLE_RE = re.compile(
     r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
@@ -74,7 +97,44 @@ _META_TITLE_RE = re.compile(
 _HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _HABR_PREFIX_RE = re.compile(r"^(?:Хабр|Habr)\s*/\s*", re.I)
 _WHITESPACE_RE = re.compile(r"\s+")
+_TG_SUBSCRIBERS_RE = re.compile(r"\bsubscribers?\b")
+_TG_MEMBERS_RE = re.compile(r"\bmembers?\b")
+_HTML_VOID_ELEMENTS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
 _MAX_NAME_LENGTH = 255
+
+TelegramEntityKind = Literal[
+    "broadcast_channel",
+    "personal_user",
+    "bot",
+    "group_or_supergroup",
+    "not_found",
+    "unavailable",
+]
+
+
+@dataclass(frozen=True)
+class TelegramPageInspection:
+    """Результат классификации публичной веб-страницы Telegram (t.me/<username>)."""
+
+    kind: TelegramEntityKind
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,10 +230,15 @@ def _read_cache(cache_key: str | None) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _write_cache(cache_key: str | None, payload: dict[str, str]) -> None:
+def _write_cache(
+    cache_key: str | None,
+    payload: dict[str, str],
+    *,
+    ttl_seconds: int | None = None,
+) -> None:
     if not cache_key:
         return
-    ttl = get_settings().source_verify_cache_ttl_seconds
+    ttl = get_settings().source_verify_cache_ttl_seconds if ttl_seconds is None else ttl_seconds
     try:
         get_redis_client().set(cache_key, json.dumps(payload, ensure_ascii=False), ex=ttl)
     except (RedisError, OSError):
@@ -350,8 +415,210 @@ def _resolve_habr_rss(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceId
     )
 
 
+class _TelegramPageParser(HTMLParser):
+    """Извлекает структурные маркеры t.me/<username> без регулярных выражений по HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.has_page_wrap = False
+        self.has_page_icon = False
+        self.action_buttons: list[str] = []
+        self._title_depth = 0
+        self._title_captured = False
+        self._title_parts: list[str] = []
+        self._extra_depth = 0
+        self._extra_captured = False
+        self._extra_parts: list[str] = []
+        self._button_depth = 0
+        self._current_button_parts: list[str] = []
+
+    def _record_markers(self, attrs: list[tuple[str, str | None]]) -> set[str]:
+        class_value = ""
+        for key, value in attrs:
+            if key == "class" and value:
+                class_value = value
+                break
+        classes = set(class_value.split())
+        if "tgme_page_wrap" in classes:
+            self.has_page_wrap = True
+        if "tgme_page_icon" in classes:
+            self.has_page_icon = True
+        return classes
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        classes = self._record_markers(attrs)
+        if tag.lower() in _HTML_VOID_ELEMENTS:
+            return
+        if self._title_depth > 0:
+            self._title_depth += 1
+        elif "tgme_page_title" in classes and not self._title_captured:
+            self._title_depth = 1
+
+        if self._extra_depth > 0:
+            self._extra_depth += 1
+        elif "tgme_page_extra" in classes and not self._extra_captured:
+            self._extra_depth = 1
+
+        if self._button_depth > 0:
+            self._button_depth += 1
+        elif "tgme_action_button_new" in classes:
+            self._button_depth = 1
+            self._current_button_parts = []
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._record_markers(attrs)
+
+    def handle_data(self, data: str) -> None:
+        if self._title_depth > 0:
+            self._title_parts.append(data)
+        if self._extra_depth > 0:
+            self._extra_parts.append(data)
+        if self._button_depth > 0:
+            self._current_button_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in _HTML_VOID_ELEMENTS:
+            return
+        if self._title_depth > 0:
+            self._title_depth -= 1
+            if self._title_depth == 0:
+                self._title_captured = True
+        if self._extra_depth > 0:
+            self._extra_depth -= 1
+            if self._extra_depth == 0:
+                self._extra_captured = True
+        if self._button_depth > 0:
+            self._button_depth -= 1
+            if self._button_depth == 0:
+                button_text = _WHITESPACE_RE.sub(" ", "".join(self._current_button_parts)).strip()
+                if button_text:
+                    self.action_buttons.append(button_text.lower())
+                self._current_button_parts = []
+
+    @property
+    def page_title(self) -> str:
+        return _WHITESPACE_RE.sub(" ", "".join(self._title_parts)).strip()
+
+    @property
+    def page_extra(self) -> str:
+        return _WHITESPACE_RE.sub(" ", "".join(self._extra_parts)).strip()
+
+
+def classify_telegram_public_page(page_html: str) -> TelegramPageInspection:
+    """Классифицирует HTML-страницу t.me/<username> по структурным маркерам."""
+    parser = _TelegramPageParser()
+    parser.feed(page_html)
+    parser.close()
+    if parser._current_button_parts:
+        trailing = _WHITESPACE_RE.sub(" ", "".join(parser._current_button_parts)).strip()
+        if trailing:
+            parser.action_buttons.append(trailing.lower())
+
+    if not parser.has_page_wrap:
+        return TelegramPageInspection(kind="unavailable")
+
+    page_title = parser.page_title
+    page_extra = parser.page_extra
+
+    if not page_title:
+        if parser.has_page_icon and not page_extra:
+            return TelegramPageInspection(kind="not_found")
+        return TelegramPageInspection(kind="unavailable")
+
+    page_extra_lower = page_extra.lower()
+    if any(btn == "start bot" for btn in parser.action_buttons) or (
+        "monthly users" in page_extra_lower
+    ):
+        return TelegramPageInspection(kind="bot")
+
+    if _TG_SUBSCRIBERS_RE.search(page_extra_lower):
+        return TelegramPageInspection(
+            kind="broadcast_channel",
+            title=page_title[:_MAX_NAME_LENGTH],
+        )
+
+    if _TG_MEMBERS_RE.search(page_extra_lower):
+        return TelegramPageInspection(kind="group_or_supergroup")
+
+    if page_extra.startswith("@"):
+        return TelegramPageInspection(kind="personal_user")
+
+    return TelegramPageInspection(kind="unavailable")
+
+
+def inspect_telegram_public_page(username: str) -> TelegramPageInspection:
+    """Загружает https://t.me/<username> через safe_fetch_bounded и классифицирует страницу."""
+    clean_username = username.strip().lstrip("@").lower()
+    lookup_url = f"https://t.me/{clean_username}"
+    try:
+        response = safe_fetch_bounded(
+            lookup_url,
+            allowed_hosts=TELEGRAM_WEB_HOSTS,
+            headers=TELEGRAM_HEADERS,
+            read_body_only_on_200=True,
+        )
+    except SafeHTTPError:
+        return TelegramPageInspection(kind="unavailable")
+
+    if response.status_code != 200:
+        return TelegramPageInspection(kind="unavailable")
+
+    page_html = response.body.decode("utf-8", errors="replace")
+    return classify_telegram_public_page(page_html)
+
+
+def _resolve_telegram_channel(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIdentity:
+    username = str(parsed.external_id)
+    canonical_url = str(parsed.canonical_url)
+
+    cached = _read_cache(parsed.cache_key)
+    if cached is not None:
+        status = cached.get("status")
+        if status == "broadcast_channel":
+            cached_title = cached.get("title")
+            name = (
+                cached_title[:_MAX_NAME_LENGTH]
+                if isinstance(cached_title, str) and cached_title.strip()
+                else str(parsed.default_name)
+            )
+            return ResolvedSourceIdentity(
+                platform=SourceType.TELEGRAM,
+                canonical_url=canonical_url,
+                external_id=username,
+                name=name,
+            )
+        if status == "rejected":
+            kind = cached.get("kind")
+            if isinstance(kind, str) and kind in TELEGRAM_REJECTION_MESSAGES:
+                raise SourceVerificationNotFoundError(TELEGRAM_REJECTION_MESSAGES[kind])
+
+    _enforce_verify_rate_limit(actor)
+
+    inspection = inspect_telegram_public_page(username)
+    if inspection.kind == "broadcast_channel":
+        title = (inspection.title or "").strip()[:_MAX_NAME_LENGTH]
+        name = title or str(parsed.default_name)
+        _write_cache(parsed.cache_key, {"status": "broadcast_channel", "title": title})
+        return ResolvedSourceIdentity(
+            platform=SourceType.TELEGRAM,
+            canonical_url=canonical_url,
+            external_id=username,
+            name=name,
+        )
+
+    if inspection.kind in TELEGRAM_REJECTION_MESSAGES:
+        _write_cache(
+            parsed.cache_key,
+            {"status": "rejected", "kind": inspection.kind},
+            ttl_seconds=get_settings().source_verify_negative_cache_ttl_seconds,
+        )
+        raise SourceVerificationNotFoundError(TELEGRAM_REJECTION_MESSAGES[inspection.kind])
+
+    raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE)
+
+
 def verify_and_resolve_source(parsed: Any, *, actor: RateLimitActor) -> ResolvedSourceIdentity:
-    """Проверяет источник (кэш 24ч -> квота на промахе -> безопасный HTTP) и возвращает итог."""
+    """Проверяет источник (кэш -> квота на промахе -> безопасный HTTP) и возвращает итог."""
     kind = parsed.verification_kind
     if kind == "none":
         return ResolvedSourceIdentity(
@@ -364,4 +631,6 @@ def verify_and_resolve_source(parsed: Any, *, actor: RateLimitActor) -> Resolved
         return _resolve_youtube(parsed, actor=actor)
     if kind == "habr_rss":
         return _resolve_habr_rss(parsed, actor=actor)
+    if kind == "telegram_channel":
+        return _resolve_telegram_channel(parsed, actor=actor)
     raise SourceVerificationUnavailableError(SANITIZED_503_MESSAGE)

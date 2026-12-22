@@ -7,17 +7,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.connectors.base import RawComment, RawImageCandidate
 from app.connectors.habr.client import HabrClient
 from app.connectors.reddit.client import RedditClient, extract_reddit_image_urls
 from app.connectors.telegram.client import TelegramConnector
+from app.connectors.telegram.errors import TelegramNonChannelError
 from app.connectors.youtube import DEFAULT_LIMIT, YouTubeConnector
 from app.connectors.youtube.parser import fetch_youtube_comments
 from app.connectors.youtube.persist import persist_fetch
 from app.core.config import get_settings
+from app.db.introspect import has_column
 from app.db.session import get_engine
 from app.models.enums import SourceType
 from app.models.feed_item import FeedItem
@@ -34,6 +36,10 @@ from app.services.telegram import sync_telegram_channel
 logger = logging.getLogger(__name__)
 
 DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT = 20
+_NON_CHANNEL_ERROR_MESSAGE = (
+    "Telegram-источник не является каналом "
+    "(личные аккаунты, боты и группы не поддерживаются)."
+)
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,36 @@ class SourceSyncResult:
 
 def _session_factory(factory: sessionmaker[Session] | None) -> sessionmaker[Session]:
     return factory if factory is not None else sessionmaker(bind=get_engine())
+
+
+def _update_source_health(
+    factory: sessionmaker[Session],
+    source_id: int,
+    *,
+    sync_status: str,
+    last_error: str | None,
+) -> None:
+    """Persist source sync health when the target schema includes those columns."""
+    if not isinstance(factory, sessionmaker):
+        return
+    try:
+        with factory() as session:
+            if not has_column(session, "sources", "sync_status") or not has_column(
+                session, "sources", "last_error"
+            ):
+                return
+            session.execute(
+                update(Source)
+                .where(Source.id == source_id)
+                .values(sync_status=sync_status, last_error=last_error)
+            )
+            session.commit()
+    except Exception as exc:
+        logger.debug(
+            "Не удалось обновить статус синхронизации для source_id=%s: %s",
+            source_id,
+            type(exc).__name__,
+        )
 
 
 async def sync_source(
@@ -88,6 +124,7 @@ async def sync_source(
                 source_type=source_type,
                 batch_limit=batch_limit,
             )
+            _update_source_health(factory, source_id, sync_status="active", last_error=None)
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if fetch.items else "empty",
                 fetched=len(fetch.items), saved=stats.inserted + stats.updated,
@@ -109,6 +146,7 @@ async def sync_source(
                 source_type=source_type,
                 batch_limit=batch_limit,
             )
+            _update_source_health(factory, source_id, sync_status="active", last_error=None)
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if stats.fetched else "empty",
                 fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
@@ -126,6 +164,7 @@ async def sync_source(
                 source_type=source_type,
                 batch_limit=batch_limit,
             )
+            _update_source_health(factory, source_id, sync_status="active", last_error=None)
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if stats.fetched else "empty",
                 fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
@@ -159,6 +198,7 @@ async def sync_source(
                     batch_limit=batch_limit,
                 )
             # Telegram's existing service returns upsert count, not an insert/update split.
+            _update_source_health(factory, source_id, sync_status="active", last_error=None)
             return SourceSyncResult(
                 source_id, source_type.value, "collected" if fetched else "empty",
                 fetched=fetched, saved=fetched,
@@ -167,8 +207,17 @@ async def sync_source(
         return SourceSyncResult(
             source_id, source_type.value, "skipped", reason="unsupported source type"
         )
+    except TelegramNonChannelError:
+        logger.warning("Source %s rejected as non-channel Telegram target", source_id)
+        _update_source_health(
+            factory, source_id, sync_status="error", last_error=_NON_CHANNEL_ERROR_MESSAGE
+        )
+        return SourceSyncResult(source_id, source_type.value, "failed", reason="non_channel")
     except Exception as exc:
         logger.exception("Source %s sync failed", source_id)
+        _update_source_health(
+            factory, source_id, sync_status="error", last_error=type(exc).__name__
+        )
         return SourceSyncResult(source_id, source_type.value, "failed", reason=type(exc).__name__)
 
 

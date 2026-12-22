@@ -53,6 +53,6 @@ class ClusterItem(Base):
         BigInteger, ForeignKey("content_clusters.id"), nullable=False
     )
     feed_item_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("feed_items.id"), nullable=False
+        BigInteger, ForeignKey("feed_items.id", ondelete="CASCADE"), nullable=False
     )
     is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))

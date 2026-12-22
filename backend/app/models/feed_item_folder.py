@@ -18,7 +18,7 @@ class FeedItemFolder(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     folder_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("folders.id"), nullable=False)
     feed_item_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("feed_items.id"), nullable=False
+        BigInteger, ForeignKey("feed_items.id", ondelete="CASCADE"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=False), nullable=False, server_default=text("CURRENT_TIMESTAMP")

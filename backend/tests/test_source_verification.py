@@ -22,7 +22,7 @@ class _ParsedStub:
     canonical_url: str | None
     external_id: str | None
     default_name: str
-    verification_kind: Literal["none", "youtube_channel", "habr_rss"]
+    verification_kind: Literal["none", "youtube_channel", "habr_rss", "telegram_channel"]
     lookup_url: str | None
     cache_key: str | None
 
@@ -92,6 +92,85 @@ def _habr_parsed(
         lookup_url=rss_url,
         cache_key=f"upivo:src:habr:v1:{external_id}",
     )
+
+
+def _tg_parsed(username: str = "telegram") -> _ParsedStub:
+    lowered = username.lower()
+    url = f"https://t.me/{lowered}"
+    return _ParsedStub(
+        platform=SourceType.TELEGRAM,
+        canonical_url=url,
+        external_id=lowered,
+        default_name=f"@{lowered}",
+        verification_kind="telegram_channel",
+        lookup_url=url,
+        cache_key=f"upivo:src:tg:v1:{lowered}",
+    )
+
+
+TG_BROADCAST_CHANNEL_HTML = (
+    "<html><head><title>Telegram: View @telegram</title></head><body>"
+    '<div class="tgme_page_wrap"><div class="tgme_page">'
+    '<div class="tgme_page_title"><span dir="auto">Telegram News &amp; Updates</span></div>'
+    '<div class="tgme_page_extra">10 234 567 subscribers</div>'
+    '<a class="tgme_action_button_new shine" href="tg://resolve?domain=telegram">'
+    "View in Telegram</a>"
+    "</div></div></body></html>"
+)
+TG_SINGLE_SUBSCRIBER_HTML = (
+    '<html><body><div class="tgme_page_wrap">'
+    '<div class="tgme_page_title">Solo Channel</div>'
+    '<div class="tgme_page_extra">1 subscriber</div>'
+    '<a class="tgme_action_button_new" href="tg://resolve?domain=solo">View in Telegram</a>'
+    "</div></body></html>"
+)
+TG_BOT_MONTHLY_USERS_HTML = (
+    '<html><body><div class="tgme_page_wrap">'
+    '<div class="tgme_page_title">BotFather</div>'
+    '<div class="tgme_page_extra">1 234 567 monthly users</div>'
+    '<a class="tgme_action_button_new shine" href="tg://resolve?domain=BotFather">Send Message</a>'
+    "</div></body></html>"
+)
+TG_BOT_LOW_USAGE_HTML = (
+    '<html><body><div class="tgme_page_wrap">'
+    '<div class="tgme_page_title">Tiny Helper Bot</div>'
+    '<div class="tgme_page_extra">@tiny_helper_bot</div>'
+    '<a class="tgme_action_button_new shine" href="tg://resolve?domain=tiny_helper_bot">'
+    "Start Bot</a>"
+    "</div></body></html>"
+)
+TG_SUPERGROUP_HTML = (
+    '<html><body><div class="tgme_page_wrap">'
+    '<div class="tgme_page_title">Python Community</div>'
+    '<div class="tgme_page_extra">12 345 members, 678 online</div>'
+    '<a class="tgme_action_button_new" href="tg://resolve?domain=pychat">View in Telegram</a>'
+    "</div></body></html>"
+)
+TG_PERSONAL_USER_HTML = (
+    "<html><head><title>Telegram: Contact @pavel_user</title></head><body>"
+    '<div class="tgme_page_wrap">'
+    '<div class="tgme_page_title">Pavel</div>'
+    '<div class="tgme_page_extra">@pavel_user</div>'
+    '<a class="tgme_action_button_new" href="tg://resolve?domain=pavel_user">Send Message</a>'
+    "</div></body></html>"
+)
+TG_NOT_FOUND_200_HTML = (
+    "<html><head><title>Telegram: Contact @ghost_user_404</title></head><body>"
+    '<div class="tgme_page_wrap"><div class="tgme_page">'
+    '<div class="tgme_page_icon"><i class="tgme_icon_user"></i></div>'
+    '<div class="tgme_page_description">'
+    "If you have Telegram, you can contact @ghost_user_404 right away.</div>"
+    '<a class="tgme_action_button_new" href="tg://resolve?domain=ghost_user_404">Send Message</a>'
+    "</div></div></body></html>"
+)
+TG_STRIPPED_EMPTY_HTML = "<html><body></body></html>"
+TG_STRIPPED_WRAP_ONLY_HTML = '<html><body><div class="tgme_page_wrap"></div></body></html>'
+TG_UNKNOWN_MARKUP_HTML = (
+    '<html><body><div class="tgme_page_wrap">'
+    '<div class="tgme_page_title">Mystery</div>'
+    '<div class="tgme_page_extra">something unexpected</div>'
+    "</div></body></html>"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -509,3 +588,186 @@ def test_youtube_early_stop_handles_split_markers_and_identity_headers() -> None
     buf.extend(f'<link rel="canonical" href="https://www.youtube.com/channel/{CHANNEL_ID}">'.encode())
     buf.extend(b" " * 2100)
     assert predicate(buf) is True
+
+
+# --- 5. Публичная верификация Telegram (HTMLParser, 24ч/15м кэш, fail-closed 503) ---
+
+
+@pytest.mark.parametrize(
+    ("page_html", "expected_kind", "expected_title"),
+    [
+        (TG_BROADCAST_CHANNEL_HTML, "broadcast_channel", "Telegram News & Updates"),
+        (TG_SINGLE_SUBSCRIBER_HTML, "broadcast_channel", "Solo Channel"),
+        (TG_BOT_MONTHLY_USERS_HTML, "bot", None),
+        (TG_BOT_LOW_USAGE_HTML, "bot", None),
+        (TG_SUPERGROUP_HTML, "group_or_supergroup", None),
+        (TG_PERSONAL_USER_HTML, "personal_user", None),
+        (TG_NOT_FOUND_200_HTML, "not_found", None),
+        (TG_STRIPPED_EMPTY_HTML, "unavailable", None),
+        (TG_STRIPPED_WRAP_ONLY_HTML, "unavailable", None),
+        (TG_UNKNOWN_MARKUP_HTML, "unavailable", None),
+    ],
+)
+def test_classify_telegram_public_page(
+    page_html: str, expected_kind: str, expected_title: str | None
+) -> None:
+    from app.services import source_verification as sv
+
+    result = sv.classify_telegram_public_page(page_html)
+    assert result.kind == expected_kind
+    assert result.title == expected_title
+
+
+def test_telegram_preview_then_add_uses_24h_cache_and_single_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.redis import set_redis_client_override
+    from app.core.safe_http import SafeFetchResult
+    from app.services import source_verification as sv
+
+    fake_redis = _FakeRedis()
+    set_redis_client_override(fake_redis)
+    fetch_calls: list[dict[str, Any]] = []
+
+    def _fake_fetch(url: str, **kwargs: Any) -> Any:
+        fetch_calls.append(
+            {
+                "url": url,
+                "allowed_hosts": kwargs.get("allowed_hosts"),
+                "headers": kwargs.get("headers") or {},
+            }
+        )
+        return SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"Content-Type": "text/html; charset=utf-8"}),
+            body=TG_BROADCAST_CHANNEL_HTML.encode(),
+        )
+
+    monkeypatch.setattr(sv, "safe_fetch_bounded", _fake_fetch)
+    parsed = _tg_parsed("telegram")
+
+    first = sv.verify_and_resolve_source(parsed, actor=sv.AuthUser(77))
+    assert first.platform is SourceType.TELEGRAM
+    assert first.canonical_url == "https://t.me/telegram"
+    assert first.external_id == "telegram"
+    assert first.name == "Telegram News & Updates"
+    assert len(fetch_calls) == 1
+    assert fetch_calls[0]["url"] == "https://t.me/telegram"
+    assert fetch_calls[0]["allowed_hosts"] == sv.TELEGRAM_WEB_HOSTS
+    assert fetch_calls[0]["headers"]["Accept-Language"] == "en-US,en;q=0.9"
+    assert fetch_calls[0]["headers"]["Accept-Encoding"] == "identity"
+
+    cache_key = "upivo:src:tg:v1:telegram"
+    assert fake_redis.ttls[cache_key] == 86400
+    assert json.loads(fake_redis.store[cache_key]) == {
+        "status": "broadcast_channel",
+        "title": "Telegram News & Updates",
+    }
+    evals_after_miss = len(fake_redis.eval_calls)
+    assert evals_after_miss == 1
+
+    # Повторный вызов (add после preview) берётся из кэша: 0 HTTP и 0 расхода квоты.
+    second = sv.verify_and_resolve_source(parsed, actor=sv.AuthUser(77))
+    assert second == first
+    assert len(fetch_calls) == 1
+    assert len(fake_redis.eval_calls) == evals_after_miss
+
+
+@pytest.mark.parametrize(
+    ("username", "page_html", "expected_kind", "expected_message_attr"),
+    [
+        ("pavel_user", TG_PERSONAL_USER_HTML, "personal_user", "TELEGRAM_PERSONAL_USER_MESSAGE"),
+        ("tiny_bot", TG_BOT_LOW_USAGE_HTML, "bot", "TELEGRAM_BOT_MESSAGE"),
+        ("big_bot", TG_BOT_MONTHLY_USERS_HTML, "bot", "TELEGRAM_BOT_MESSAGE"),
+        ("pychat", TG_SUPERGROUP_HTML, "group_or_supergroup", "TELEGRAM_GROUP_MESSAGE"),
+        ("ghost_404", TG_NOT_FOUND_200_HTML, "not_found", "TELEGRAM_NOT_FOUND_MESSAGE"),
+    ],
+)
+def test_telegram_rejections_use_15m_negative_cache_and_distinct_messages(
+    monkeypatch: pytest.MonkeyPatch,
+    username: str,
+    page_html: str,
+    expected_kind: str,
+    expected_message_attr: str,
+) -> None:
+    from app.core.redis import set_redis_client_override
+    from app.core.safe_http import SafeFetchResult
+    from app.services import source_verification as sv
+
+    fake_redis = _FakeRedis()
+    set_redis_client_override(fake_redis)
+    fetch_count = 0
+
+    def _fake_fetch(url: str, **_kwargs: Any) -> Any:
+        nonlocal fetch_count
+        fetch_count += 1
+        return SafeFetchResult(
+            status_code=200,
+            final_url=url,
+            headers=httpx.Headers({"Content-Type": "text/html; charset=utf-8"}),
+            body=page_html.encode(),
+        )
+
+    monkeypatch.setattr(sv, "safe_fetch_bounded", _fake_fetch)
+    parsed = _tg_parsed(username)
+    expected_msg = getattr(sv, expected_message_attr)
+
+    with pytest.raises(sv.SourceVerificationNotFoundError) as first_exc:
+        sv.verify_and_resolve_source(parsed, actor=sv.AuthUser(88))
+    assert str(first_exc.value) == expected_msg
+    assert fetch_count == 1
+    assert len(fake_redis.eval_calls) == 1
+
+    cache_key = f"upivo:src:tg:v1:{username}"
+    assert fake_redis.ttls[cache_key] == 900
+    assert json.loads(fake_redis.store[cache_key]) == {
+        "status": "rejected",
+        "kind": expected_kind,
+    }
+
+    # Повторный запрос попадает в 15-минутный негативный кэш: 0 HTTP и 0 расхода квоты.
+    with pytest.raises(sv.SourceVerificationNotFoundError) as second_exc:
+        sv.verify_and_resolve_source(parsed, actor=sv.AuthUser(88))
+    assert str(second_exc.value) == expected_msg
+    assert fetch_count == 1
+    assert len(fake_redis.eval_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["stripped_empty", "stripped_wrap", "http_429", "http_403", "ssrf", "upstream"],
+)
+def test_telegram_unavailable_fails_closed_503_and_never_caches(
+    monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    from app.core.redis import set_redis_client_override
+    from app.core.safe_http import SafeFetchResult, SSRFBlockedError, UpstreamFetchError
+    from app.services import source_verification as sv
+
+    fake_redis = _FakeRedis()
+    set_redis_client_override(fake_redis)
+
+    def _fake_fetch(url: str, **_kwargs: Any) -> Any:
+        if scenario == "ssrf":
+            raise SSRFBlockedError("blocked 127.0.0.1")
+        if scenario == "upstream":
+            raise UpstreamFetchError("timeout")
+        if scenario == "http_429":
+            return SafeFetchResult(429, url, httpx.Headers({}), b"")
+        if scenario == "http_403":
+            return SafeFetchResult(403, url, httpx.Headers({}), b"")
+        body = (
+            TG_STRIPPED_EMPTY_HTML if scenario == "stripped_empty" else TG_STRIPPED_WRAP_ONLY_HTML
+        )
+        return SafeFetchResult(
+            200, url, httpx.Headers({"Content-Type": "text/html"}), body.encode()
+        )
+
+    monkeypatch.setattr(sv, "safe_fetch_bounded", _fake_fetch)
+
+    with pytest.raises(sv.SourceVerificationUnavailableError) as exc_info:
+        sv.verify_and_resolve_source(_tg_parsed("flaky_channel"), actor=sv.GuestIP("203.0.113.10"))
+
+    assert str(exc_info.value) == SANITIZED_503
+    assert fake_redis.store == {}

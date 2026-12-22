@@ -697,3 +697,127 @@ def test_200_text_html_response_rejected_by_safe_xml_parser() -> None:
     assert "text/html" in result.headers.get("content-type", "")
     with pytest.raises(safe_http.InvalidRssPayloadError):
         safe_http.parse_safe_xml(result.body)
+
+
+# --- 7. Telegram allowlist (t.me, telegram.me), редиректы, IP и Accept-Language ---
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_host"),
+    [
+        ("https://t.me/telegram", "t.me"),
+        ("https://telegram.me/telegram", "telegram.me"),
+        ("https://T.ME:443/telegram", "t.me"),
+    ],
+)
+def test_validate_outbound_url_allows_telegram_web_hosts(url: str, expected_host: str) -> None:
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    safe_http = _safe_http()
+    normalized = safe_http.validate_outbound_url(url, TELEGRAM_WEB_HOSTS)
+    assert normalized.startswith(f"https://{expected_host}/")
+
+
+@pytest.mark.parametrize(
+    ("bad_url", "forbidden_leak"),
+    [
+        ("http://t.me/telegram", "http://"),
+        ("https://core.telegram.org/api", "core.telegram.org"),
+        ("https://evil.com/telegram", "evil.com"),
+        ("https://www.t.me/telegram", "www.t.me"),
+        ("https://t.me:8443/telegram", "8443"),
+    ],
+)
+def test_validate_outbound_url_blocks_disallowed_telegram_hosts(
+    bad_url: str, forbidden_leak: str
+) -> None:
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    safe_http = _safe_http()
+    with pytest.raises(safe_http.SSRFBlockedError) as exc_info:
+        safe_http.validate_outbound_url(bad_url, TELEGRAM_WEB_HOSTS)
+    assert forbidden_leak not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("location", "forbidden_leak"),
+    [
+        ("https://evil.com/steal", "evil.com"),
+        ("https://core.telegram.org/api", "core.telegram.org"),
+        ("http://t.me/telegram", "http://"),
+    ],
+)
+def test_safe_fetch_blocks_disallowed_redirects_from_tme(
+    location: str, forbidden_leak: str
+) -> None:
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    safe_http = _safe_http()
+    calls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": location})
+
+    with pytest.raises(safe_http.SSRFBlockedError) as exc_info:
+        safe_http.safe_fetch_bounded(
+            "https://t.me/telegram",
+            allowed_hosts=TELEGRAM_WEB_HOSTS,
+            transport=httpx.MockTransport(_handler),
+        )
+
+    assert len(calls) == 1
+    assert forbidden_leak not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "bad_ip",
+    [
+        "127.0.0.1",
+        "169.254.169.254",
+        "10.0.0.1",
+        "::ffff:127.0.0.1",
+    ],
+)
+def test_pinned_backend_blocks_non_public_ips_for_tme(bad_ip: str) -> None:
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    safe_http = _safe_http()
+    inner = _FakeNetworkBackend()
+    backend = safe_http.PinnedPublicIPNetworkBackend(
+        allowed_hosts=TELEGRAM_WEB_HOSTS,
+        dns_resolver=lambda _host, _port: [bad_ip],
+        inner_backend=inner,
+    )
+
+    with pytest.raises(safe_http.SSRFBlockedError) as exc_info:
+        backend.connect_tcp("t.me", 443)
+
+    assert inner.tcp_calls == []
+    assert bad_ip not in str(exc_info.value)
+
+
+def test_telegram_headers_send_en_us_accept_language_and_ssrf_maps_to_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import source_verification as sv
+
+    safe_http = _safe_http()
+    seen_headers: list[dict[str, str]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(dict(request.headers))
+        return httpx.Response(302, headers={"Location": "https://evil.com/phish"})
+
+    real_fetch = safe_http.safe_fetch_bounded
+
+    def _fetch_with_mock_transport(url: str, **kwargs: Any) -> Any:
+        return real_fetch(url, transport=httpx.MockTransport(_handler), **kwargs)
+
+    monkeypatch.setattr(sv, "safe_fetch_bounded", _fetch_with_mock_transport)
+
+    inspection = sv.inspect_telegram_public_page("telegram")
+    assert inspection.kind == "unavailable"
+    assert len(seen_headers) == 1
+    assert seen_headers[0].get("accept-language") == "en-US,en;q=0.9"
+    assert seen_headers[0].get("accept-encoding") == "identity"

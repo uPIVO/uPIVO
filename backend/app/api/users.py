@@ -134,9 +134,10 @@ def _raise_http(exc: Exception) -> None:
     summary="Предпросмотр и валидация ссылки источника",
     description=(
         "Валидирует и канонизирует ссылку источника (telegram, habr, reddit, youtube). "
-        "Для Habr и YouTube (@handle, /c/, /user/) выполняет SSRF-защищённую проверку "
-        "с кэшем 24 ч. Для чистых гостей действует IP rate limit и возвращается "
-        "existing_source_id=null без SQL-запросов; битые cookie/Bearer отклоняются с 401."
+        "Для публичных Telegram-каналов, Habr и YouTube (@handle, /c/, /user/) выполняет "
+        "SSRF-защищённую проверку с кэшированием в Redis. Для чистых гостей действует IP "
+        "rate limit и возвращается existing_source_id=null без SQL-запросов; битые "
+        "cookie/Bearer отклоняются с 401."
     ),
 )
 def post_source_preview(
