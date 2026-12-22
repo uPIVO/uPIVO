@@ -157,6 +157,7 @@ def complete_guest_onboarding_route(
     return GuestOnboardingCompleteResponse(
         user_id=result.user_id,
         is_guest=result.is_guest,
+        guest_unrestricted_mode=settings.guest_unrestricted_mode,
         token=token,
         token_type="bearer",
         initial_run=result.response,

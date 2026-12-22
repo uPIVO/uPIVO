@@ -198,7 +198,12 @@ def test_cookie_auth_works_and_enforces_ownership(client):
     client.cookies.set(cookie_name, token)
     me = client.get("/api/auth/me")
     assert me.status_code == 200
-    assert me.json() == {"user_id": 1, "email": "first@example.test", "is_guest": False}
+    assert me.json() == {
+        "user_id": 1,
+        "email": "first@example.test",
+        "is_guest": False,
+        "guest_unrestricted_mode": False,
+    }
 
     forbidden = client.get("/api/users/2/sources")
     assert forbidden.status_code == 403

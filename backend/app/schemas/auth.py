@@ -45,6 +45,7 @@ class CurrentUserResponse(BaseModel):
     user_id: int
     email: str | None
     is_guest: bool = False
+    guest_unrestricted_mode: bool = False
 
 
 class ChangePasswordRequest(BaseModel):

@@ -198,13 +198,23 @@ def test_me_supports_cookie_and_bearer(api):
     # Аутентификация по HttpOnly cookie из TestClient jar.
     cookie_me = client.get("/api/auth/me")
     assert cookie_me.status_code == 200
-    assert cookie_me.json() == {"user_id": user_id, "email": EMAIL, "is_guest": False}
+    assert cookie_me.json() == {
+        "user_id": user_id,
+        "email": EMAIL,
+        "is_guest": False,
+        "guest_unrestricted_mode": False,
+    }
 
     # Аутентификация по Bearer fallback без cookie.
     client.cookies.clear()
     bearer_me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert bearer_me.status_code == 200
-    assert bearer_me.json() == {"user_id": user_id, "email": EMAIL, "is_guest": False}
+    assert bearer_me.json() == {
+        "user_id": user_id,
+        "email": EMAIL,
+        "is_guest": False,
+        "guest_unrestricted_mode": False,
+    }
 
 
 def test_logout_clears_cookie_and_is_idempotent(api, monkeypatch):

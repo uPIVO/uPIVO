@@ -978,6 +978,7 @@ def test_guest_upgrade_in_place_preserves_personal_layer_and_initial_run(env):
         "user_id": guest_id,
         "email": None,
         "is_guest": True,
+        "guest_unrestricted_mode": False,
     }
 
     # Successful in-place upgrade
@@ -1059,6 +1060,7 @@ def test_guest_upgrade_in_place_preserves_personal_layer_and_initial_run(env):
         "user_id": existing_reg_id,
         "email": "taken@example.com",
         "is_guest": False,
+        "guest_unrestricted_mode": False,
     }
     assert existing_reg_id != g2_id
 
@@ -1134,3 +1136,32 @@ def test_guest_complete_direct_telegram_verification_rejects_non_channel_and_503
         assert session.scalar(text("SELECT COUNT(*) FROM sources")) == 0
         assert session.scalar(text("SELECT COUNT(*) FROM user_sources")) == 0
         assert session.scalar(text("SELECT COUNT(*) FROM user_initial_runs")) == 0
+
+
+def test_guest_complete_exposes_guest_unrestricted_mode(env, monkeypatch):
+    client, _factory, _dispatched, _verified = env
+
+    resp_default = client.post(
+        "/api/onboarding/guest-complete",
+        json=_guest_payload(client_key=CLIENT_KEY_1),
+    )
+    assert resp_default.status_code == 202
+    assert resp_default.json()["guest_unrestricted_mode"] is False
+
+    client.cookies.clear()
+    monkeypatch.setenv("GUEST_UNRESTRICTED_MODE", "true")
+    get_settings.cache_clear()
+    try:
+        resp_unrestricted = client.post(
+            "/api/onboarding/guest-complete",
+            json=_guest_payload(client_key=CLIENT_KEY_2),
+        )
+        assert resp_unrestricted.status_code == 202
+        assert resp_unrestricted.json()["guest_unrestricted_mode"] is True
+
+        me_resp = client.get("/api/auth/me")
+        assert me_resp.status_code == 200
+        assert me_resp.json()["guest_unrestricted_mode"] is True
+    finally:
+        monkeypatch.delenv("GUEST_UNRESTRICTED_MODE", raising=False)
+        get_settings.cache_clear()
