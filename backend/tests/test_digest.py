@@ -548,13 +548,13 @@ def test_digest_ranking_with_user_item_scores(client, sqlite_engine):
         pub = recent
         conn.execute(
             text(
-                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, "
+                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, summary, "
                 "original_url, published_at, collected_at, importance_score, processing_status) "
                 "VALUES "
-                "(301, 1, 'ext-301', 'High Relevance Item', 'Body 1', 'https://habr.com/301', "
-                ":pub, :pub, 5.0, 'normalized'), "
-                "(302, 1, 'ext-302', 'Low Relevance Item', 'Body 2', 'https://habr.com/302', "
-                ":pub, :pub, 5.0, 'normalized')"
+                "(301, 1, 'ext-301', 'High Relevance Item', 'Body 1', 'Summary 301', "
+                "'https://habr.com/301', :pub, :pub, 5.0, 'normalized'), "
+                "(302, 1, 'ext-302', 'Low Relevance Item', 'Body 2', 'Summary 302', "
+                "'https://habr.com/302', :pub, :pub, 5.0, 'normalized')"
             ),
             {"pub": pub},
         )

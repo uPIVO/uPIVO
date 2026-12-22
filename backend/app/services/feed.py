@@ -29,7 +29,7 @@ from app.schemas.feed import (
 from app.services.media import build_media_public_url
 from app.services.ranking import calculate_card_rank
 from app.services.users import require_user
-from app.services.visibility import feed_item_visible
+from app.services.visibility import content_unit_has_summary, feed_item_visible
 from app.utils.text import truncate_complete_sentences
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ class FeedService:
         base_query = (
             base_query.outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
             .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
-            .where(feed_item_visible(user_id))
+            .where(feed_item_visible(user_id), content_unit_has_summary())
         )
 
         if source_type:
@@ -424,7 +424,7 @@ class FeedService:
         query = (
             query.outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
             .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
-            .where(feed_item_visible(user_id), FeedItem.id == item_id)
+            .where(feed_item_visible(user_id), content_unit_has_summary(), FeedItem.id == item_id)
         )
         row = self.db.execute(query).first()
         if not row:

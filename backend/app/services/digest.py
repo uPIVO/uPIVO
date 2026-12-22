@@ -14,7 +14,7 @@ from app.db.introspect import has_column, has_table
 from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.digest import Digest, DigestItem
 from app.models.digest_setting import UserDigestSetting
-from app.models.enums import DigestType, ProcessingStatus
+from app.models.enums import DigestType
 from app.models.feed_item import FeedItem
 from app.models.folder import Folder
 from app.models.source import Source
@@ -33,6 +33,7 @@ from app.schemas.digest import (
 from app.schemas.feed import FeedItemListItem, SourceBrief
 from app.services.ranking import calculate_card_rank
 from app.services.users import require_user
+from app.services.visibility import content_unit_has_summary, feed_item_visible
 from app.utils.text import (
     clean_plain_text,
     estimate_reading_time_minutes,
@@ -302,9 +303,8 @@ class DigestService:
             .outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
             .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
             .where(
-                FeedItem.processing_status.in_(
-                    (ProcessingStatus.NORMALIZED, ProcessingStatus.PROCESSED)
-                ),
+                feed_item_visible(request.user_id),
+                content_unit_has_summary(),
                 or_(
                     (FeedItem.published_at >= period_start) & (FeedItem.published_at <= period_end),
                     (FeedItem.collected_at >= period_start) & (FeedItem.collected_at <= period_end),

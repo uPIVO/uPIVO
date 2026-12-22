@@ -52,7 +52,7 @@ def api(tmp_path):
             text(
                 "CREATE TABLE feed_items ("
                 "id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, external_id TEXT NOT NULL, "
-                "title TEXT, body_text TEXT NOT NULL, original_url TEXT NOT NULL, "
+                "title TEXT, body_text TEXT NOT NULL, summary TEXT, original_url TEXT NOT NULL, "
                 "published_at DATETIME, collected_at DATETIME, processing_status TEXT)"
             )
         )
@@ -136,21 +136,21 @@ def _seed(connection) -> None:
     connection.execute(
         text(
             "INSERT INTO feed_items ("
-            "id, source_id, external_id, title, body_text, original_url, "
+            "id, source_id, external_id, title, body_text, summary, original_url, "
             "published_at, collected_at, processing_status) VALUES "
-            "(101, 1, 'f101', 'Одиночная', 'Текст 101', 'https://example.test/101', "
+            "(101, 1, 'f101', 'Одиночная', 'Текст 101', 'Выжимка 101', 'https://example.test/101', "
             ":moment, :moment, 'normalized'), "
-            "(102, 1, 'f102', 'Участник', 'Текст 102', 'https://example.test/102', "
+            "(102, 1, 'f102', 'Участник', 'Текст 102', NULL, 'https://example.test/102', "
             ":moment, :moment, 'normalized'), "
-            "(103, 1, 'f103', 'Неготовая', 'Текст 103', 'https://example.test/103', "
+            "(103, 1, 'f103', 'Неготовая', 'Текст 103', 'Выжимка 103', 'https://example.test/103', "
             ":moment, :moment, 'pending'), "
-            "(104, 3, 'f104', 'Выключенный', 'Текст 104', 'https://example.test/104', "
+            "(104, 3, 'f104', 'Выключенный', 'Текст 104', 'Выжимка 104', "
+            "'https://example.test/104', :moment, :moment, 'normalized'), "
+            "(105, 2, 'f105', 'Чужая', 'Текст 105', 'Выжимка 105', 'https://example.test/105', "
             ":moment, :moment, 'normalized'), "
-            "(105, 2, 'f105', 'Чужая', 'Текст 105', 'https://example.test/105', "
+            "(106, 3, 'f106', 'Чужой кластер', 'Текст 106', NULL, 'https://example.test/106', "
             ":moment, :moment, 'normalized'), "
-            "(106, 3, 'f106', 'Чужой кластер', 'Текст 106', 'https://example.test/106', "
-            ":moment, :moment, 'normalized'), "
-            "(107, 1, 'f107', 'Участник 101', 'Текст 107', 'https://example.test/107', "
+            "(107, 1, 'f107', 'Участник 101', 'Текст 107', NULL, 'https://example.test/107', "
             ":moment, :moment, 'processed')"
         ),
         {"moment": moment},
@@ -386,8 +386,9 @@ def test_bulk_unit_ids_return_existing_reactions_without_pagination(api):
         session.execute(
             text(
                 "INSERT INTO feed_items ("
-                "id, source_id, external_id, title, body_text, original_url, processing_status) "
-                "VALUES (109, 1, 'f109', 'Вторая одиночная', 'Текст 109', "
+                "id, source_id, external_id, title, body_text, summary, "
+                "original_url, processing_status) "
+                "VALUES (109, 1, 'f109', 'Вторая одиночная', 'Текст 109', 'Выжимка 109', "
                 "'https://example.test/109', 'normalized')"
             )
         )
