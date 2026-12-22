@@ -57,4 +57,78 @@ describe('GuestRegisterPromptDialog', () => {
     }
     expect(onClose).toHaveBeenCalledTimes(3);
   });
+
+  it('preserves focus and body scroll lock across parent re-renders with new onClose reference and invokes latest onClose', async () => {
+    const user = userEvent.setup();
+    const firstOnClose = vi.fn();
+    const secondOnClose = vi.fn();
+    const onRegister = vi.fn();
+
+    const { rerender } = render(
+      <GuestRegisterPromptDialog
+        open={true}
+        onClose={firstOnClose}
+        onRegister={onRegister}
+      />,
+    );
+
+    await new Promise((resolve) => window.setTimeout(resolve, 10));
+    expect(document.body.style.overflow).toBe('hidden');
+    const registerButton = screen.getByRole('button', {
+      name: 'Зарегистрироваться',
+    });
+    registerButton.focus();
+    expect(document.activeElement).toBe(registerButton);
+
+    rerender(
+      <GuestRegisterPromptDialog
+        open={true}
+        onClose={secondOnClose}
+        onRegister={onRegister}
+      />,
+    );
+
+    await new Promise((resolve) => window.setTimeout(resolve, 10));
+    expect(document.activeElement).toBe(registerButton);
+    expect(document.body.style.overflow).toBe('hidden');
+
+    await user.keyboard('{Escape}');
+    expect(firstOnClose).not.toHaveBeenCalled();
+    expect(secondOnClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses unique ARIA title and description IDs per mounted instance', () => {
+    render(
+      <>
+        <GuestRegisterPromptDialog
+          open={true}
+          onClose={vi.fn()}
+          onRegister={vi.fn()}
+          title="Диалог 1"
+          description="Описание 1"
+        />
+        <GuestRegisterPromptDialog
+          open={true}
+          onClose={vi.fn()}
+          onRegister={vi.fn()}
+          title="Диалог 2"
+          description="Описание 2"
+        />
+      </>,
+    );
+
+    const dialogs = screen.getAllByRole('dialog');
+    expect(dialogs).toHaveLength(2);
+    const [first, second] = dialogs;
+    expect(first.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(second.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(first.getAttribute('aria-labelledby')).not.toBe(
+      second.getAttribute('aria-labelledby'),
+    );
+    expect(first.getAttribute('aria-describedby')).toBeTruthy();
+    expect(second.getAttribute('aria-describedby')).toBeTruthy();
+    expect(first.getAttribute('aria-describedby')).not.toBe(
+      second.getAttribute('aria-describedby'),
+    );
+  });
 });

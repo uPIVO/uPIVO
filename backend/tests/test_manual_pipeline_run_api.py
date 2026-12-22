@@ -625,6 +625,31 @@ def test_manual_run_guest_unrestricted_mode_bypasses_cooldown_and_daily_limit(
         reg_cd = client.post("/api/pipeline/manual-run", headers=auth_headers(1))
         assert reg_cd.status_code == 429
         assert reg_cd.json()["block_reason"] == "cooldown"
+        assert reg_cd.json()["daily_quota_resets_at"].endswith("Z")
+
+        # Для зарегистрированного пользователя дневной лимит (daily_limit) тоже сохраняется.
+        with factory() as session:
+            for _ in range(9):
+                session.add(
+                    UserManualRun(
+                        user_id=1,
+                        status="failed",
+                        reason_code="all_sources_failed",
+                        sources_total=2,
+                        queued_at=now - timedelta(seconds=30),
+                        completed_at=now - timedelta(seconds=30),
+                        created_at=now - timedelta(seconds=30),
+                        updated_at=now - timedelta(seconds=30),
+                    )
+                )
+            session.commit()
+
+        reg_dl = client.post("/api/pipeline/manual-run", headers=auth_headers(1))
+        assert reg_dl.status_code == 429
+        assert reg_dl.json()["block_reason"] == "daily_limit"
+        assert reg_dl.json()["daily_runs_used"] == 10
+        assert reg_dl.json()["daily_runs_remaining"] == 0
+        assert reg_dl.json()["daily_quota_resets_at"].endswith("Z")
     finally:
         monkeypatch.delenv("GUEST_UNRESTRICTED_MODE", raising=False)
         get_settings.cache_clear()
