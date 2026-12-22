@@ -90,6 +90,26 @@ const initialState: AuthState = {
 };
 
 const activeInitSignals = new Map<string, AbortSignal>();
+const TRANSIENT_SESSION_STATUSES = new Set([502, 503, 504]);
+const CHECK_SESSION_MAX_RETRIES = 2;
+const CHECK_SESSION_RETRY_DELAY_MS = 700;
+
+function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function isInitRequestInFlight(requestId: string | null | undefined): boolean {
   if (!requestId) {
@@ -112,12 +132,29 @@ export const checkSessionThunk = createAsyncThunk<
     activeInitSignals.set(requestId, signal);
     clearLegacySessionStorage();
     try {
-      const user = await fetchCurrentUser(signal);
-      return {
-        userId: user.user_id,
-        email: user.email,
-        isGuest: Boolean(user.is_guest),
-      };
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const user = await fetchCurrentUser(signal);
+          return {
+            userId: user.user_id,
+            email: user.email,
+            isGuest: Boolean(user.is_guest),
+          };
+        } catch (err: unknown) {
+          if (isAbortError(err)) {
+            throw err;
+          }
+          if (
+            err instanceof ApiError &&
+            TRANSIENT_SESSION_STATUSES.has(err.status) &&
+            attempt < CHECK_SESSION_MAX_RETRIES
+          ) {
+            await waitWithAbort(CHECK_SESSION_RETRY_DELAY_MS, signal);
+            continue;
+          }
+          throw err;
+        }
+      }
     } catch (err: unknown) {
       if (isAbortError(err)) {
         throw err;

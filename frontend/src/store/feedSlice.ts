@@ -109,6 +109,8 @@ const initialState: FeedState = {
   pendingReactionPreviousById: {},
 };
 
+const OFFLINE_CACHE_FALLBACK_STATUSES = new Set([0, 502, 503, 504]);
+
 function makeKey(targetType: TargetType, targetId: number): string {
   return `${targetType}:${targetId}`;
 }
@@ -244,7 +246,11 @@ export const loadFeedPage = createAsyncThunk<
       if (isAbortError(err)) {
         throw err;
       }
-      if (err instanceof ApiError && err.status === 0 && reset) {
+      if (
+        err instanceof ApiError &&
+        OFFLINE_CACHE_FALLBACK_STATUSES.has(err.status) &&
+        reset
+      ) {
         const cached = loadOfflineFeedCache();
         if (cached && cached.items.length > 0) {
           return {

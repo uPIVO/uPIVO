@@ -20,6 +20,7 @@ import {
   toggleReaction,
 } from '../feedSlice';
 import { DEMO_FEED_DETAILS, DEMO_FEED_ITEMS } from '../../guest/demoData';
+import { saveOfflineFeedCache } from '../../guest/guestStorage';
 import { createAppStore } from '../index';
 
 describe('feedSlice', () => {
@@ -737,5 +738,68 @@ describe('feedSlice', () => {
     expect(store.getState().feed.reactionsByKey['feed_item:10']).toBe(
       'not_interested',
     );
+  });
+
+  it.each([502, 503, 504])(
+    'falls back to localStorage offline cache on HTTP %i during reset load',
+    async (status) => {
+      const cachedItems = DEMO_FEED_ITEMS.slice(0, 2);
+      saveOfflineFeedCache(cachedItems);
+
+      vi.spyOn(httpClient, 'request')
+        .mockResolvedValueOnce(
+          axiosResponse({
+            token: 'tok-1',
+            token_type: 'bearer',
+            user_id: 1,
+            email: 'a@b.ru',
+          }),
+        )
+        .mockRejectedValueOnce(
+          axiosHttpError({ detail: 'Temporary gateway error' }, status),
+        );
+
+      const store = createAppStore();
+      await store.dispatch(loginThunk({ email: 'a@b.ru', password: '123' }));
+      // loginThunk очищает offline-кэш предыдущего пользователя — имитируем уже сохранённый кэш сессии.
+      saveOfflineFeedCache(cachedItems);
+
+      await store.dispatch(loadFeedPage({ reset: true }));
+
+      const state = store.getState().feed;
+      expect(state.status).toBe('succeeded');
+      expect(state.offlineCached).toBe(true);
+      expect(state.items).toEqual(cachedItems);
+      expect(state.error).toBeNull();
+    },
+  );
+
+  it('does not use offline cache on HTTP 500 during reset load', async () => {
+    const cachedItems = DEMO_FEED_ITEMS.slice(0, 1);
+
+    vi.spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          token: 'tok-1',
+          token_type: 'bearer',
+          user_id: 1,
+          email: 'a@b.ru',
+        }),
+      )
+      .mockRejectedValueOnce(
+        axiosHttpError({ detail: 'Internal Server Error' }, 500),
+      );
+
+    const store = createAppStore();
+    await store.dispatch(loginThunk({ email: 'a@b.ru', password: '123' }));
+    saveOfflineFeedCache(cachedItems);
+
+    await store.dispatch(loadFeedPage({ reset: true }));
+
+    const state = store.getState().feed;
+    expect(state.status).toBe('failed');
+    expect(state.offlineCached).toBe(false);
+    expect(state.items).toEqual([]);
+    expect(state.error).toBe('Internal Server Error');
   });
 });
