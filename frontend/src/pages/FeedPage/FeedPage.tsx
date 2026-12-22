@@ -1576,7 +1576,7 @@ export function FeedPage() {
           <InfoBanner
             tone="warning"
             icon={<WifiOff className="size-[18px]" strokeWidth={1.9} />}
-            description="Нет подключения к сети. Показаны сохранённые на устройстве новости."
+            description="Нет связи с сервером. Показаны сохранённые на устройстве новости."
           />
         )}
 

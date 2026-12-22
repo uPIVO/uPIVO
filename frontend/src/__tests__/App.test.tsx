@@ -10,6 +10,7 @@ import { configureApiClient, httpClient } from '../api/client';
 import { createAppStore } from '../store';
 import {
   LEGACY_SESSION_STORAGE_KEY,
+  checkSessionThunk,
   sessionExpired,
 } from '../store/authSlice';
 import {
@@ -194,7 +195,7 @@ describe('App startup session hydration', () => {
               reject(new AxiosError('Network Error', AxiosError.ERR_NETWORK));
               return;
             }
-            if (meAttempts === 2) {
+            if (meAttempts >= 2 && meAttempts <= 4) {
               reject(axiosHttpError({ detail: 'Service Unavailable' }, 503));
               return;
             }
@@ -229,7 +230,9 @@ describe('App startup session hydration', () => {
     const retryButton = screen.getByRole('button', { name: 'Повторить' });
     await user.click(retryButton);
 
-    expect(await screen.findByText('Service Unavailable')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Service Unavailable', {}, { timeout: 3000 }),
+    ).toBeInTheDocument();
     expect(store.getState().auth.initStatus).toBe('error');
 
     await user.click(screen.getByRole('button', { name: 'Повторить' }));
@@ -245,6 +248,97 @@ describe('App startup session hydration', () => {
     expect(
       await screen.findByText(/В\s+ленте пока пусто/),
     ).toBeInTheDocument();
+  });
+
+  it('automatically retries checkSession on transient 502/503 without showing BootErrorView', async () => {
+    let meAttempts = 0;
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      const url = config.url ?? '';
+      const signal =
+        config.signal instanceof AbortSignal ? config.signal : undefined;
+
+      if (signal?.aborted) {
+        return Promise.reject(axiosCanceledError());
+      }
+
+      if (url === '/api/auth/me') {
+        meAttempts += 1;
+        if (meAttempts === 1) {
+          return Promise.reject(axiosHttpError({ detail: 'Bad Gateway' }, 502));
+        }
+        if (meAttempts === 2) {
+          return Promise.reject(
+            axiosHttpError({ detail: 'Service Unavailable' }, 503),
+          );
+        }
+        return Promise.resolve(
+          axiosResponse({ user_id: 7, email: 'user@example.com' }),
+        );
+      }
+
+      if (url.startsWith('/api/feed')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+        );
+      }
+
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = renderApp('/feed');
+
+    await waitFor(
+      () => {
+        expect(store.getState().auth.initStatus).toBe('ready');
+      },
+      { timeout: 3000 },
+    );
+    expect(meAttempts).toBe(3);
+    expect(
+      screen.queryByText('Не удалось подключиться к серверу'),
+    ).not.toBeInTheDocument();
+    expect(store.getState().auth.session).toEqual({
+      userId: 7,
+      email: 'user@example.com',
+      isGuest: false,
+    });
+  });
+
+  it('aborts checkSession cleanly during transient 503 retry backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      let meAttempts = 0;
+      vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+        if ((config.url ?? '') === '/api/auth/me') {
+          meAttempts += 1;
+          return Promise.reject(
+            axiosHttpError({ detail: 'Service Unavailable' }, 503),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+      const store = createAppStore();
+      const promise = store.dispatch(checkSessionThunk());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(meAttempts).toBe(1);
+
+      promise.abort();
+      await promise;
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(meAttempts).toBe(1);
+      expect(store.getState().auth.initStatus).not.toBe('error');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('redirects authenticated user from /login to /feed after startup hydration', async () => {

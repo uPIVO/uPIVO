@@ -611,23 +611,29 @@ def normalize_and_cluster_source_batch(
                 )
             ).all()
         )
-        t0 = time.perf_counter()
-        views, unclustered = cluster_feed(
-            session, write=not dry_run, protected_cluster_ids=protected_cluster_ids
-        )
-        cluster_ms = (time.perf_counter() - t0) * 1000
-        deferred_duplicate_ids = (
-            sorted(
-                session.scalars(
-                    select(FeedItem.id).where(
-                        FeedItem.id.in_(normalized_before_cluster),
-                        FeedItem.processing_status == ProcessingStatus.PENDING,
-                    )
-                ).all()
+        if stats.processed == 0 and not normalized_before_cluster:
+            views = []
+            unclustered = 0
+            cluster_ms = 0.0
+            deferred_duplicate_ids: list[int] = []
+        else:
+            t0 = time.perf_counter()
+            views, unclustered = cluster_feed(
+                session, write=not dry_run, protected_cluster_ids=protected_cluster_ids
             )
-            if not dry_run and normalized_before_cluster
-            else []
-        )
+            cluster_ms = (time.perf_counter() - t0) * 1000
+            deferred_duplicate_ids = (
+                sorted(
+                    session.scalars(
+                        select(FeedItem.id).where(
+                            FeedItem.id.in_(normalized_before_cluster),
+                            FeedItem.processing_status == ProcessingStatus.PENDING,
+                        )
+                    ).all()
+                )
+                if not dry_run and normalized_before_cluster
+                else []
+            )
 
         candidates = _collect_source_unit_candidates(session, source_id=source_id)
         if claim_quota is not None:

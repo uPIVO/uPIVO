@@ -661,7 +661,8 @@ async def run_personal_pipeline(
                                 try:
                                     if use_custom_normalize:
                                         assert normalize_fn is not None
-                                        norm_stats, _views, _unclustered = normalize_fn(
+                                        norm_stats, _views, _unclustered = await asyncio.to_thread(
+                                            normalize_fn,
                                             factory,
                                             limit=source_limit,
                                             dry_run=False,
@@ -674,11 +675,13 @@ async def run_personal_pipeline(
                                             )
                                         newly_norm_ids: tuple[int, ...] = ()
                                     else:
-                                        batch = normalize_and_cluster_source_batch(
+                                        protected_ids = _protected_cluster_ids()
+                                        batch = await asyncio.to_thread(
+                                            normalize_and_cluster_source_batch,
                                             factory,
                                             source_id=row.source_id,
                                             limit=source_limit,
-                                            protected_cluster_ids=_protected_cluster_ids(),
+                                            protected_cluster_ids=protected_ids,
                                         )
                                         normalize_failed += batch.normalize.failed
                                         candidates = list(batch.units)
