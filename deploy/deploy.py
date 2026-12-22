@@ -13,10 +13,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -393,14 +395,31 @@ def resolve_target(
     )
 
 
+def _ssh_control_path() -> str:
+    """Возвращает короткий приватный путь Unix-сокета для мультиплексирования SSH."""
+    runtime_dir = Path(tempfile.gettempdir()) / f"upivo-ssh-{os.getuid()}"
+    runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return str(runtime_dir / "%C")
+
+
 def build_ssh_base_cmd(target: DeployTarget) -> list[str]:
-    """Собирает базовую команду `ssh` с безопасными опциями без интерактивного зависания."""
+    """Собирает базовую команду `ssh` с безопасными опциями и ControlMaster-мультиплексированием."""
     cmd = [
         "ssh",
         "-o",
         "BatchMode=yes",
         "-o",
-        "ConnectTimeout=10",
+        "ConnectTimeout=20",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        f"ControlPath={_ssh_control_path()}",
+        "-o",
+        "ControlPersist=120s",
         "-o",
         "StrictHostKeyChecking=accept-new",
         "-p",
