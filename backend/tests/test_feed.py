@@ -401,3 +401,49 @@ def test_feed_ranking_by_user_scores_and_freshness(client, sqlite_engine):
     # Item 201 must be ranked higher than 202
     assert items[0]["id"] == 201
     assert items[1]["id"] == 202
+
+
+def test_textless_telegram_item_hidden_from_feed_and_detail(client, sqlite_engine):
+    now = datetime(2026, 10, 20, 12, 0).isoformat()
+    with sqlite_engine.begin() as conn:
+        conn.execute(text("DELETE FROM cluster_items"))
+        conn.execute(text("DELETE FROM user_item_scores"))
+        conn.execute(text("DELETE FROM feed_items"))
+        conn.execute(
+            text(
+                "INSERT INTO sources (id, type, name, canonical_url) VALUES "
+                "(3, 'telegram', 'Python TG', 'https://t.me/python')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO user_sources (id, user_id, source_id, enabled) VALUES "
+                "(3, 1, 3, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, "
+                "original_url, published_at, collected_at, importance_score, processing_status) "
+                "VALUES "
+                "(301, 3, 'message:301', NULL, '', 'https://t.me/python/301', "
+                ":pub, :pub, 5.0, 'processed'), "
+                "(302, 3, 'message:302', NULL, '  \n\t ', 'https://t.me/python/302', "
+                ":pub, :pub, 5.0, 'normalized'), "
+                "(303, 3, 'message:303', NULL, 'Полноценный пост Telegram', "
+                "'https://t.me/python/303', :pub, :pub, 5.0, 'normalized'), "
+                "(304, 1, 'habr:304', 'Пустой Habr', '  \n\t ', "
+                "'https://habr.com/304', :pub, :pub, 5.0, 'normalized')"
+            ),
+            {"pub": now},
+        )
+
+    res = client.get("/api/feed?user_id=1")
+    assert res.status_code == 200
+    returned_ids = {item["id"] for item in res.json()["items"]}
+    assert returned_ids == {303, 304}
+
+    assert client.get("/api/feed/301?user_id=1").status_code == 404
+    assert client.get("/api/feed/302?user_id=1").status_code == 404
+    assert client.get("/api/feed/303?user_id=1").status_code == 200
+    assert client.get("/api/feed/304?user_id=1").status_code == 200

@@ -192,6 +192,73 @@ def test_replay_with_empty_batch_keeps_saved_cursor():
     )
 
 
+def test_textless_posts_are_skipped_but_advance_cursor():
+    factory = _Factory(start_cursor=10, actual_cursor=10)
+    textless = TelegramPost(
+        external_id="message:15",
+        message_id=15,
+        text="   \n\t ",
+        published_at=datetime(2025, 1, 1, tzinfo=UTC),
+        message_ids=(15,),
+    )
+    normal = _post(12)
+    connector = _Connector([normal, textless], factory)
+
+    count, cursor = asyncio.run(sync_telegram_channel(_channel(), connector, factory))
+
+    assert (count, cursor) == (1, 15)
+    assert factory.saved_items == 1
+    cursor_update = next(
+        statement
+        for statement, _sql in factory.statements
+        if getattr(getattr(statement, "table", None), "name", None) == "telegram_sync_state"
+        and statement.is_update
+    )
+    assert cursor_update._values[TelegramSyncState.__table__.c.last_message_id].value == 15
+
+
+def test_only_textless_batch_saves_nothing_and_advances_cursor():
+    factory = _Factory(start_cursor=10, actual_cursor=10)
+    textless = TelegramPost(
+        external_id="message:20",
+        message_id=20,
+        text="",
+        published_at=datetime(2025, 1, 1, tzinfo=UTC),
+        message_ids=(20,),
+    )
+    connector = _Connector([textless], factory)
+
+    count, cursor = asyncio.run(sync_telegram_channel(_channel(), connector, factory))
+
+    assert (count, cursor) == (0, 20)
+    assert factory.saved_items == 0
+    cursor_update = next(
+        statement
+        for statement, _sql in factory.statements
+        if getattr(getattr(statement, "table", None), "name", None) == "telegram_sync_state"
+        and statement.is_update
+    )
+    assert cursor_update._values[TelegramSyncState.__table__.c.last_message_id].value == 20
+
+
+def test_album_with_caption_is_saved_with_all_message_ids():
+    factory = _Factory(start_cursor=10, actual_cursor=10)
+    album = TelegramPost(
+        external_id="album:77",
+        message_id=14,
+        text="Подпись на втором сообщении",
+        published_at=datetime(2025, 1, 1, tzinfo=UTC),
+        grouped_id=77,
+        message_ids=(13, 14),
+    )
+    connector = _Connector([album], factory)
+
+    count, cursor = asyncio.run(sync_telegram_channel(_channel(), connector, factory))
+
+    assert (count, cursor) == (1, 14)
+    assert factory.saved_items == 1
+
+
 def test_cli_displays_safe_cursor_retry_error(monkeypatch, capsys):
     def fail_with_retry(coroutine):
         coroutine.close()

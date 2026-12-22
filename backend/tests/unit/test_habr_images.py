@@ -343,3 +343,21 @@ def test_habr_sync_prefers_overridden_get_full_article_content_on_habr_client(mo
     assert called_content == ["401"]
     assert stored_items[0].body_text == "Переопределённый текст"
     assert stored_items[0].raw_payload["image_urls"] == ["https://habrastorage.org/cover-401.png"]
+
+
+def test_extract_image_urls_deduplicates_habrastorage_resizes_preferring_original():
+    orig = "https://habrastorage.org/extt/80/50/9f/80509f453bffe39b3ca296ff27a6b97f.jpg"
+    w1560 = "https://habrastorage.org/r/w1560/extt/80/50/9f/80509f453bffe39b3ca296ff27a6b97f.jpg"
+    w780 = "https://habrastorage.org/r/w780/extt/80/50/9f/80509f453bffe39b3ca296ff27a6b97f.jpg"
+    h400 = "https://habrastorage.org/r/h400/extt/80/50/9f/80509f453bffe39b3ca296ff27a6b97f.jpg"
+    other = "https://habrastorage.org/r/w1560/extt/aa/bb/cc/other.jpg"
+    external_orig = "https://cdn.example.com/path/photo.jpg"
+    external_resize = "https://cdn.example.com/r/w1560/path/photo.jpg"
+
+    assert HabrClient.extract_image_urls({"image_urls": [orig, w1560, w780, h400]}) == [orig]
+    assert HabrClient.extract_image_urls({"image_urls": [w1560, w780, h400, orig]}) == [orig]
+    assert HabrClient.extract_image_urls({"image_urls": [w1560, other]}) == [w1560, other]
+    assert HabrClient.extract_image_urls({"image_urls": [external_resize, external_orig]}) == [
+        external_resize,
+        external_orig,
+    ]

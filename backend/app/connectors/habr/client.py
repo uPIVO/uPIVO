@@ -3,7 +3,7 @@ import re
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 _HABR_RSS_ARTICLE_ID_RE = re.compile(
     r"/(?:companies/[^/]+/)?articles/(\d+)(?:/|\?|$)|/post/(\d+)(?:/|\?|$)"
 )
+_HABRSTORAGE_RESIZE_PREFIX_RE = re.compile(r"^/r/(?:w\d+|h\d+)(?:w\d+|h\d+|q\d+)*/")
 
 
 class HabrClient:
@@ -300,6 +301,23 @@ class HabrClient:
             return cls._extract_img_url(img)
         return None
 
+    @staticmethod
+    def _image_dedup_key(url: str) -> tuple[str, bool]:
+        """Возвращает ключ дедупликации и признак ресайза для habrastorage.org."""
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path
+        is_resize = False
+        if host == "habrastorage.org":
+            stripped = _HABRSTORAGE_RESIZE_PREFIX_RE.sub("/", path, count=1)
+            if stripped != path:
+                path = stripped
+                is_resize = True
+        canonical = urlunsplit(
+            (parsed.scheme.lower(), parsed.netloc.lower(), path, parsed.query, parsed.fragment)
+        )
+        return canonical, is_resize
+
     @classmethod
     def extract_image_urls(
         cls,
@@ -308,13 +326,21 @@ class HabrClient:
     ) -> list[str]:
         """Извлекает URL изображений из сохранённого image_urls, leadData и HTML статьи."""
         urls: list[str] = []
-        seen: set[str] = set()
+        index_by_key: dict[str, tuple[int, bool]] = {}
 
         def _add(url: str | None) -> None:
             normalized = cls._normalize_image_url(url)
-            if normalized and normalized not in seen:
-                seen.add(normalized)
+            if not normalized:
+                return
+            key, is_resize = cls._image_dedup_key(normalized)
+            existing = index_by_key.get(key)
+            if existing is None:
+                index_by_key[key] = (len(urls), is_resize)
                 urls.append(normalized)
+            elif existing[1] and not is_resize:
+                # Предпочитаем оригинал без /r/.../ вместо ранее добавленного ресайза.
+                urls[existing[0]] = normalized
+                index_by_key[key] = (existing[0], False)
 
         html_candidates: list[Any] = []
         if isinstance(article_ref, dict):
