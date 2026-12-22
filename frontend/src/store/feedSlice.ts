@@ -1,5 +1,6 @@
 import {
   createAsyncThunk,
+  createSelector,
   createSlice,
   type PayloadAction,
 } from '@reduxjs/toolkit';
@@ -22,6 +23,7 @@ import {
 import {
   getTargetRef,
   type FeedItemDetail,
+  type FeedItemEnrichmentStatus,
   type FeedItemListItem,
   type FeedbackType,
   type SourceType,
@@ -41,8 +43,17 @@ import {
 import { showToast } from './uiSlice';
 import type { RootState } from './index';
 
+export type FeedStreamStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'fallback_polling';
+
 export interface FeedState {
   items: FeedItemListItem[];
+  pendingNewItems: FeedItemListItem[];
+  streamStatus: FeedStreamStatus;
+  enrichmentByItemId: Record<number, FeedItemEnrichmentStatus>;
   total: number;
   limit: number;
   offset: number;
@@ -70,6 +81,9 @@ export interface FeedState {
 
 const initialState: FeedState = {
   items: [],
+  pendingNewItems: [],
+  streamStatus: 'idle',
+  enrichmentByItemId: {},
   total: 0,
   limit: 20,
   offset: 0,
@@ -97,6 +111,21 @@ const initialState: FeedState = {
 
 function makeKey(targetType: TargetType, targetId: number): string {
   return `${targetType}:${targetId}`;
+}
+
+function matchesSameFeedUnit(
+  existing: FeedItemListItem,
+  incoming: FeedItemListItem,
+): boolean {
+  if (existing.id === incoming.id) {
+    return true;
+  }
+  return (
+    existing.is_cluster &&
+    incoming.is_cluster &&
+    existing.cluster_id !== null &&
+    existing.cluster_id === incoming.cluster_id
+  );
 }
 
 const activeSignals = new Map<string, AbortSignal>();
@@ -457,6 +486,7 @@ const feedSlice = createSlice({
     },
     setFeedQuery(state, action: PayloadAction<string>) {
       state.query = action.payload;
+      state.pendingNewItems = [];
     },
     setFeedFilters(
       state,
@@ -471,11 +501,96 @@ const feedSlice = createSlice({
       if (action.payload.sourceIds !== undefined) {
         state.sourceIds = action.payload.sourceIds;
       }
+      state.pendingNewItems = [];
     },
     resetFeedFilters(state) {
       state.query = '';
       state.sourceTypes = [];
       state.sourceIds = [];
+      state.pendingNewItems = [];
+    },
+    mergeCardReady(state, action: PayloadAction<FeedItemListItem>) {
+      const card = action.payload;
+      state.pendingNewItems = state.pendingNewItems.filter(
+        (pending) => !matchesSameFeedUnit(pending, card),
+      );
+      const existingIndex = state.items.findIndex((item) =>
+        matchesSameFeedUnit(item, card),
+      );
+      if (existingIndex !== -1) {
+        state.items[existingIndex] = card;
+        return;
+      }
+      state.items.unshift(card);
+      state.total = Math.max(state.total + 1, state.items.length);
+      state.offset += 1;
+      if (state.status === 'idle') {
+        state.status = 'succeeded';
+      }
+      state.error = null;
+    },
+    queuePendingCard(state, action: PayloadAction<FeedItemListItem>) {
+      const card = action.payload;
+      const existingIndex = state.items.findIndex((item) =>
+        matchesSameFeedUnit(item, card),
+      );
+      if (existingIndex !== -1) {
+        state.items[existingIndex] = card;
+        return;
+      }
+      const pendingIndex = state.pendingNewItems.findIndex((pending) =>
+        matchesSameFeedUnit(pending, card),
+      );
+      if (pendingIndex !== -1) {
+        state.pendingNewItems[pendingIndex] = card;
+        return;
+      }
+      state.pendingNewItems.unshift(card);
+    },
+    flushPendingNewItems(state) {
+      if (state.pendingNewItems.length === 0) {
+        return;
+      }
+      const uniqueNew: FeedItemListItem[] = [];
+      for (const pending of state.pendingNewItems) {
+        const existsInItems = state.items.some((item) =>
+          matchesSameFeedUnit(item, pending),
+        );
+        const existsInBatch = uniqueNew.some((item) =>
+          matchesSameFeedUnit(item, pending),
+        );
+        if (!existsInItems && !existsInBatch) {
+          uniqueNew.push(pending);
+        }
+      }
+      state.pendingNewItems = [];
+      if (uniqueNew.length === 0) {
+        return;
+      }
+      state.items.unshift(...uniqueNew);
+      state.total = Math.max(state.total + uniqueNew.length, state.items.length);
+      state.offset += uniqueNew.length;
+      if (state.status === 'idle') {
+        state.status = 'succeeded';
+      }
+      state.error = null;
+    },
+    setStreamStatus(state, action: PayloadAction<FeedStreamStatus>) {
+      state.streamStatus = action.payload;
+    },
+    setItemEnrichmentStatus(
+      state,
+      action: PayloadAction<{
+        itemId: number;
+        enrichment: FeedItemEnrichmentStatus;
+      }>,
+    ) {
+      const { itemId, enrichment } = action.payload;
+      state.enrichmentByItemId[itemId] = enrichment;
+      const existingDetail = state.detailsById[itemId];
+      if (existingDetail) {
+        existingDetail.enrichment = enrichment;
+      }
     },
     hideItem(state, action: PayloadAction<string>) {
       state.hiddenIds[action.payload] = true;
@@ -545,6 +660,7 @@ const feedSlice = createSlice({
         } = action.payload;
         if (reset) {
           state.items = items;
+          state.pendingNewItems = [];
         } else {
           const existingIds = new Set(state.items.map((item) => item.id));
           const uniqueNew = items.filter((item) => !existingIds.has(item.id));
@@ -594,6 +710,9 @@ const feedSlice = createSlice({
 
         const { detail, bookmarkedKeys, reactionsByKey } = action.payload;
         state.detailsById[detail.id] = detail;
+        if (detail.enrichment) {
+          state.enrichmentByItemId[detail.id] = detail.enrichment;
+        }
         state.detailStatus[detail.id] = 'succeeded';
         state.detailError[detail.id] = null;
 
@@ -684,10 +803,37 @@ export const {
   setFeedQuery,
   setFeedFilters,
   resetFeedFilters,
+  mergeCardReady,
+  queuePendingCard,
+  flushPendingNewItems,
+  setStreamStatus,
+  setItemEnrichmentStatus,
   hideItem,
   restoreHiddenItem,
   setBookmarkedKey,
   setReactionKey,
   hydrateGuestFeed,
 } = feedSlice.actions;
+
+const IDLE_ENRICHMENT: FeedItemEnrichmentStatus = {
+  media: 'idle',
+  opinion: 'idle',
+};
+
+export const selectFeedPendingNewItems = (state: RootState) =>
+  state.feed.pendingNewItems;
+export const selectFeedPendingNewCount = createSelector(
+  [selectFeedPendingNewItems],
+  (items) => items.length,
+);
+export const selectFeedStreamStatus = (state: RootState) =>
+  state.feed.streamStatus;
+export const selectFeedEnrichmentByItemId = (state: RootState) =>
+  state.feed.enrichmentByItemId;
+export const selectFeedItemEnrichment = (
+  state: RootState,
+  itemId: number,
+): FeedItemEnrichmentStatus =>
+  state.feed.enrichmentByItemId[itemId] ?? IDLE_ENRICHMENT;
+
 export default feedSlice.reducer;

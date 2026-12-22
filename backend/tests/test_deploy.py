@@ -521,3 +521,20 @@ def test_stop_mode_preserves_volumes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert " down" in normalized
     assert "down -v" not in normalized
     assert "--volumes" not in normalized
+
+
+def test_build_ssh_base_cmd_enables_control_master_and_timeouts(tmp_path: Path) -> None:
+    env = _valid_env(tmp_path)
+    target = deploy.resolve_target(env)
+    cmd = deploy.build_ssh_base_cmd(target)
+
+    assert "BatchMode=yes" in cmd
+    assert "ConnectTimeout=20" in cmd
+    assert "ServerAliveInterval=15" in cmd
+    assert "ServerAliveCountMax=3" in cmd
+    assert "ControlMaster=auto" in cmd
+    assert "ControlPersist=120s" in cmd
+    control_path_opts = [item for item in cmd if item.startswith("ControlPath=")]
+    assert len(control_path_opts) == 1
+    assert control_path_opts[0].endswith("/%C")
+    assert cmd[-1] == target.host

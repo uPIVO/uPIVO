@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_model: str = "@preset/deep-seek-v4-flash-via-direct-deep-seek-provider"
     llm_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    # Быстрый потоковый пайплайн первой карточки и фоновое обогащение (010).
+    llm_reasoning_enabled: bool = False
+    summary_feed_lead_max_chars: int = Field(default=350, ge=100, le=2000)
+    personal_relevance_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    enrichment_status_ttl_seconds: int = Field(default=600, gt=0)
+    db_pool_size: int = Field(default=10, gt=0)
+    db_max_overflow: int = Field(default=20, ge=0)
     importance_provider: str = "typesafe"
     relevance_provider: str = "typesafe"
     openai_api_key: SecretStr = SecretStr("")

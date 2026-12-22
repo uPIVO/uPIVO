@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -202,29 +203,60 @@ class UserRelevanceService:
         Пустой список интересов, отсутствие актуальной выжимки или доступа к
         включённому источнику означают `skip` без обращения к AI.
         """
+        t_total = time.perf_counter()
+        lock_wait_ms: float | None = None
+        score_ms: float | None = None
+
+        def _log_outcome(outcome: UserRelevanceOutcome) -> UserRelevanceOutcome:
+            logger.info(
+                "Тайминг персональной оценки: user_id=%s kind=%s unit_id=%s status=%s "
+                "lock_wait_ms=%s score_ms=%s total_ms=%.1f",
+                user_id,
+                outcome.kind,
+                outcome.unit_id,
+                outcome.status.value,
+                f"{lock_wait_ms:.1f}" if lock_wait_ms is not None else "-",
+                f"{score_ms:.1f}" if score_ms is not None else "-",
+                (time.perf_counter() - t_total) * 1000,
+            )
+            return outcome
+
         ref = self._catalog.resolve_unit(kind, unit_id)
         if ref is None:
-            return self._outcome(
-                user_id, kind, unit_id, UserRelevanceStatus.SKIPPED, error="Единица не найдена."
+            return _log_outcome(
+                self._outcome(
+                    user_id, kind, unit_id, UserRelevanceStatus.SKIPPED, error="Единица не найдена."
+                )
             )
         if not self._catalog.load_user_interests(user_id):
-            return self._outcome(
-                user_id,
-                ref.kind,
-                ref.unit_id,
-                UserRelevanceStatus.SKIPPED,
-                error="У пользователя нет интересов.",
-            )
-        with self._lock.hold(user_id=user_id, kind=ref.kind, unit_id=ref.unit_id) as acquired:
-            if not acquired:
-                return self._outcome(
+            return _log_outcome(
+                self._outcome(
                     user_id,
                     ref.kind,
                     ref.unit_id,
                     UserRelevanceStatus.SKIPPED,
-                    error="Оценка этой единицы уже выполняется.",
+                    error="У пользователя нет интересов.",
                 )
-            return await self._score_locked(user_id, ref)
+            )
+        t_lock = time.perf_counter()
+        with self._lock.hold(user_id=user_id, kind=ref.kind, unit_id=ref.unit_id) as acquired:
+            lock_wait_ms = (time.perf_counter() - t_lock) * 1000
+            if not acquired:
+                return _log_outcome(
+                    self._outcome(
+                        user_id,
+                        ref.kind,
+                        ref.unit_id,
+                        UserRelevanceStatus.SKIPPED,
+                        error="Оценка этой единицы уже выполняется.",
+                    )
+                )
+            t_score = time.perf_counter()
+            try:
+                outcome = await self._score_locked(user_id, ref)
+            finally:
+                score_ms = (time.perf_counter() - t_score) * 1000
+            return _log_outcome(outcome)
 
     def score_content_unit_for_eligible_users(
         self,

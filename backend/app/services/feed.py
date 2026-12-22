@@ -2,11 +2,14 @@
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased, defer
 
 from app.ai.analysis_metadata import extract_ai_title, extract_deep_summary
+from app.core.redis import ContentUnitKind, get_enrichment_status
 from app.db.introspect import has_column, has_table
 from app.models.community_opinion import CommunityOpinionSummary
 from app.models.content_cluster import ClusterItem, ContentCluster
@@ -20,6 +23,7 @@ from app.models.user_source import UserSource
 from app.schemas.feed import (
     CommunityOpinionSchema,
     FeedItemDetail,
+    FeedItemEnrichmentStatus,
     FeedItemImageSchema,
     FeedItemListItem,
     PaginatedFeedResponse,
@@ -60,6 +64,131 @@ def _bucket_order_expr():
         (SourceComment.selection_bucket == "recent", 2),
         else_=3,
     )
+
+
+def _load_primary_images_by_item(
+    db: Session, item_ids: list[int]
+) -> tuple[dict[int, FeedItemImage], bool]:
+    """Загружает главное превью-изображение для каждой публикации одним запросом."""
+    primary_images_by_item: dict[int, FeedItemImage] = {}
+    if not item_ids or not has_table(db, "feed_item_images"):
+        return primary_images_by_item, False
+    has_image_caption = has_column(db, "feed_item_images", "caption")
+    img_stmt = (
+        select(FeedItemImage)
+        .where(FeedItemImage.feed_item_id.in_(item_ids))
+        .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
+    )
+    if not has_image_caption:
+        img_stmt = img_stmt.options(defer(FeedItemImage.caption))
+    for img in db.scalars(img_stmt).all():
+        if img.feed_item_id not in primary_images_by_item:
+            primary_images_by_item[img.feed_item_id] = img
+    return primary_images_by_item, has_image_caption
+
+
+def _build_feed_card_item(
+    *,
+    is_cluster: bool,
+    cluster_id: int | None,
+    cluster_title: str | None,
+    cluster_summary: str | None,
+    primary_item: FeedItem,
+    primary_source: Source,
+    feed_items: list[tuple[FeedItem, Source, bool]],
+    source_display_names: dict[int, str],
+    primary_images_by_item: dict[int, FeedItemImage],
+    has_image_caption: bool,
+    summary_fallback_length: int,
+) -> FeedItemListItem:
+    """Формирует схему карточки ленты (для REST-ответа и SSE-события card_ready)."""
+    if is_cluster:
+        for f_item, src, is_prim in feed_items:
+            if is_prim:
+                primary_item = f_item
+                primary_source = src
+                break
+
+    preview_img_model = primary_images_by_item.get(primary_item.id)
+    if preview_img_model is None and is_cluster:
+        for f_item, _, _ in feed_items:
+            candidate_img = primary_images_by_item.get(f_item.id)
+            if candidate_img is not None:
+                preview_img_model = candidate_img
+                break
+    preview_image = (
+        _image_to_schema(preview_img_model, include_caption=has_image_caption)
+        if preview_img_model
+        else None
+    )
+
+    if is_cluster and cluster_title:
+        title_text = cluster_title.strip()
+    else:
+        title_text = (
+            (primary_item.title or "").strip()
+            or extract_ai_title(primary_item)
+            or "Без названия"
+        )
+
+    if is_cluster and cluster_summary:
+        summary_text = cluster_summary.strip()
+    else:
+        summary_text = primary_item.summary
+        if not summary_text:
+            summary_text = truncate_complete_sentences(
+                primary_item.body_text or "", summary_fallback_length
+            )
+
+    seen_source_ids: set[int] = set()
+    related_sources: list[SourceBrief] = []
+    for _, src, _ in feed_items:
+        if src.id not in seen_source_ids:
+            seen_source_ids.add(src.id)
+            related_sources.append(
+                SourceBrief(
+                    id=src.id,
+                    name=source_display_names.get(src.id, src.name),
+                    type=src.type,
+                )
+            )
+
+    return FeedItemListItem(
+        id=primary_item.id,
+        title=title_text,
+        summary=summary_text,
+        author=primary_item.author,
+        published_at=primary_item.published_at,
+        source=SourceBrief(
+            id=primary_source.id,
+            name=source_display_names.get(primary_source.id, primary_source.name),
+            type=primary_source.type,
+        ),
+        original_url=primary_item.original_url,
+        is_cluster=is_cluster,
+        cluster_id=cluster_id,
+        items_count=len(feed_items),
+        related_sources=related_sources,
+        preview_image=preview_image,
+    )
+
+
+def _load_enrichment_status(kind: ContentUnitKind, unit_id: int) -> FeedItemEnrichmentStatus:
+    """Читает статус фонового обогащения из Redis, безопасно откатываясь к idle."""
+    raw = get_enrichment_status(kind, unit_id)
+    try:
+        return FeedItemEnrichmentStatus(
+            media=raw.get("media", "idle"),  # type: ignore[arg-type]
+            opinion=raw.get("opinion", "idle"),  # type: ignore[arg-type]
+        )
+    except ValidationError:
+        logger.warning(
+            "Некорректный статус обогащения Redis для %s:%s: %r",
+            kind,
+            unit_id,
+            raw,
+        )
+        return FeedItemEnrichmentStatus()
 
 
 class FeedService:
@@ -297,103 +426,26 @@ class FeedService:
             for card in paginated_cards
             for f_item, _, _ in card["feed_items"]
         ]
-        primary_images_by_item: dict[int, FeedItemImage] = {}
-        has_image_caption = False
-        if page_item_ids and has_table(self.db, "feed_item_images"):
-            has_image_caption = has_column(self.db, "feed_item_images", "caption")
-            img_stmt = (
-                select(FeedItemImage)
-                .where(FeedItemImage.feed_item_id.in_(page_item_ids))
-                .order_by(FeedItemImage.is_primary.desc(), FeedItemImage.position.asc())
+        primary_images_by_item, has_image_caption = _load_primary_images_by_item(
+            self.db, page_item_ids
+        )
+
+        feed_items: list[FeedItemListItem] = [
+            _build_feed_card_item(
+                is_cluster=card["is_cluster"],
+                cluster_id=card["cluster_id"],
+                cluster_title=card["cluster_title"],
+                cluster_summary=card["cluster_summary"],
+                primary_item=card["primary_item"],
+                primary_source=card["primary_source"],
+                feed_items=card["feed_items"],
+                source_display_names=source_display_names,
+                primary_images_by_item=primary_images_by_item,
+                has_image_caption=has_image_caption,
+                summary_fallback_length=summary_fallback_length,
             )
-            if not has_image_caption:
-                img_stmt = img_stmt.options(defer(FeedItemImage.caption))
-            img_rows = self.db.scalars(img_stmt).all()
-            for img in img_rows:
-                if img.feed_item_id not in primary_images_by_item:
-                    primary_images_by_item[img.feed_item_id] = img
-
-        feed_items: list[FeedItemListItem] = []
-        for card in paginated_cards:
-            primary_item: FeedItem = card["primary_item"]
-            primary_source: Source = card["primary_source"]
-
-            # If it's a cluster, prefer explicit is_primary item if found
-            if card["is_cluster"]:
-                for f_item, src, is_prim in card["feed_items"]:
-                    if is_prim:
-                        primary_item = f_item
-                        primary_source = src
-                        break
-
-            # Превью-изображение: сначала от primary_item, иначе первое доступное в кластере
-            preview_img_model = primary_images_by_item.get(primary_item.id)
-            if preview_img_model is None and card["is_cluster"]:
-                for f_item, _, _ in card["feed_items"]:
-                    candidate_img = primary_images_by_item.get(f_item.id)
-                    if candidate_img is not None:
-                        preview_img_model = candidate_img
-                        break
-            preview_image = (
-                _image_to_schema(preview_img_model, include_caption=has_image_caption)
-                if preview_img_model
-                else None
-            )
-
-            # Title
-            if card["is_cluster"] and card["cluster_title"]:
-                title_text = card["cluster_title"].strip()
-            else:
-                title_text = (
-                    (primary_item.title or "").strip()
-                    or extract_ai_title(primary_item)
-                    or "Без названия"
-                )
-
-            # Summary
-            if card["is_cluster"] and card["cluster_summary"]:
-                summary_text = card["cluster_summary"].strip()
-            else:
-                summary_text = primary_item.summary
-                if not summary_text:
-                    summary_text = truncate_complete_sentences(
-                        primary_item.body_text or "", summary_fallback_length
-                    )
-
-            # Related sources list
-            seen_source_ids = set()
-            related_sources: list[SourceBrief] = []
-            for _, src, _ in card["feed_items"]:
-                if src.id not in seen_source_ids:
-                    seen_source_ids.add(src.id)
-                    related_sources.append(
-                        SourceBrief(
-                            id=src.id,
-                            name=source_display_names.get(src.id, src.name),
-                            type=src.type,
-                        )
-                    )
-
-            feed_items.append(
-                FeedItemListItem(
-                    id=primary_item.id,
-                    title=title_text,
-                    summary=summary_text,
-                    author=primary_item.author,
-                    published_at=primary_item.published_at,
-                    source=SourceBrief(
-                        id=primary_source.id,
-                        name=source_display_names.get(primary_source.id, primary_source.name),
-                        type=primary_source.type,
-                    ),
-                    original_url=primary_item.original_url,
-                    is_cluster=card["is_cluster"],
-                    cluster_id=card["cluster_id"],
-                    items_count=len(card["feed_items"]),
-                    related_sources=related_sources,
-                    preview_image=preview_image,
-                )
-            )
+            for card in paginated_cards
+        ]
 
         return PaginatedFeedResponse(
             items=feed_items,
@@ -630,6 +682,13 @@ class FeedService:
         deep_summary = extract_deep_summary(
             cluster if (is_cluster and cluster is not None) else feed_item
         )
+        enrichment_kind: ContentUnitKind = (
+            "cluster" if (is_cluster and cluster_id is not None) else "feed_item"
+        )
+        enrichment_unit_id = (
+            cluster_id if (is_cluster and cluster_id is not None) else feed_item.id
+        )
+        enrichment = _load_enrichment_status(enrichment_kind, enrichment_unit_id)
 
         return FeedItemDetail(
             id=feed_item.id,
@@ -654,4 +713,126 @@ class FeedService:
             images=images_payload,
             community_opinion=community_opinion,
             comments=comments_payload,
+            enrichment=enrichment,
         )
+
+
+def serialize_feed_card_for_user(
+    session: Session,
+    user_id: int,
+    item_id: int,
+    summary_fallback_length: int = 250,
+) -> dict[str, Any] | None:
+    """Сериализует видимую пользователю карточку ленты в JSON-словарь FeedItemListItem."""
+    has_display_name = has_column(session, "user_sources", "display_name")
+    us_alias = aliased(UserSource) if has_display_name else None
+    source_name_expr = (
+        func.coalesce(us_alias.display_name, Source.name)
+        if us_alias is not None
+        else Source.name
+    )
+
+    cols = [FeedItem, Source, ClusterItem.cluster_id, ClusterItem.is_primary, ContentCluster]
+    if us_alias is not None:
+        cols.append(source_name_expr.label("source_display_name"))
+
+    stmt = select(*cols).join(Source, FeedItem.source_id == Source.id)
+    if us_alias is not None:
+        stmt = stmt.outerjoin(
+            us_alias,
+            and_(us_alias.user_id == user_id, us_alias.source_id == Source.id),
+        )
+    stmt = (
+        stmt.outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
+        .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
+        .where(feed_item_visible(user_id), FeedItem.id == item_id)
+    )
+    row = session.execute(stmt).first()
+    if row is None:
+        return None
+
+    source_display_names: dict[int, str] = {}
+    if has_display_name:
+        feed_item, source, cluster_id, is_primary, cluster, source_display_name = row
+        source_display_names[source.id] = source_display_name or source.name
+    else:
+        feed_item, source, cluster_id, is_primary, cluster = row
+        source_display_names[source.id] = source.name
+
+    is_cluster = cluster_id is not None
+    member_entries: list[tuple[FeedItem, Source, bool]] = [
+        (feed_item, source, bool(is_primary) if is_cluster else False)
+    ]
+    if is_cluster:
+        member_cols = [FeedItem, Source, ClusterItem.is_primary]
+        if us_alias is not None:
+            member_cols.append(source_name_expr.label("source_display_name"))
+        members_stmt = (
+            select(*member_cols)
+            .join(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
+            .join(Source, FeedItem.source_id == Source.id)
+        )
+        if us_alias is not None:
+            members_stmt = members_stmt.outerjoin(
+                us_alias,
+                and_(us_alias.user_id == user_id, us_alias.source_id == Source.id),
+            )
+        members_stmt = members_stmt.where(
+            ClusterItem.cluster_id == cluster_id,
+            feed_item_visible(user_id),
+        ).order_by(
+            ClusterItem.is_primary.desc(),
+            FeedItem.published_at.desc().nulls_last(),
+            FeedItem.id.desc(),
+        )
+        member_rows = session.execute(members_stmt).all()
+        if member_rows:
+            member_entries = []
+            for m_row in member_rows:
+                if has_display_name:
+                    m_item, m_src, m_is_prim, m_src_name = m_row
+                    source_display_names[m_src.id] = m_src_name or m_src.name
+                else:
+                    m_item, m_src, m_is_prim = m_row
+                    source_display_names[m_src.id] = m_src.name
+                member_entries.append((m_item, m_src, bool(m_is_prim)))
+
+    primary_item, primary_source, _ = member_entries[0]
+    member_ids = [m_item.id for m_item, _, _ in member_entries]
+    primary_images_by_item, has_image_caption = _load_primary_images_by_item(session, member_ids)
+
+    card = _build_feed_card_item(
+        is_cluster=is_cluster,
+        cluster_id=cluster_id,
+        cluster_title=cluster.title if cluster is not None else None,
+        cluster_summary=cluster.summary if cluster is not None else None,
+        primary_item=primary_item,
+        primary_source=primary_source,
+        feed_items=member_entries,
+        source_display_names=source_display_names,
+        primary_images_by_item=primary_images_by_item,
+        has_image_caption=has_image_caption,
+        summary_fallback_length=summary_fallback_length,
+    )
+    return card.model_dump(mode="json")
+
+
+def get_visible_item_event_targets(
+    session: Session,
+    user_id: int,
+    item_id: int,
+) -> list[tuple[ContentUnitKind, int]] | None:
+    """Возвращает цели Pub/Sub-событий обогащения для видимой публикации или None."""
+    stmt = (
+        select(FeedItem.id, ClusterItem.cluster_id)
+        .outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
+        .where(feed_item_visible(user_id), FeedItem.id == item_id)
+    )
+    row = session.execute(stmt).first()
+    if row is None:
+        return None
+    found_item_id, cluster_id = row
+    targets: list[tuple[ContentUnitKind, int]] = [("feed_item", found_item_id)]
+    if cluster_id is not None:
+        targets.append(("cluster", cluster_id))
+    return targets

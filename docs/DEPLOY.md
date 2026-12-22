@@ -7,7 +7,7 @@
 - Изолированная директория на сервере: `/opt/upivo` (`releases/`, симлинки `current` и `previous`, файл секретов `.env` с правами `0600`).
 - Изолированный Compose-проект: `upivo-prod` (`docker-compose.prod.yml`).
 - Единая HTTP-точка входа: контейнер `web` (Caddy 2 + собранный Vite SPA) на настраиваемом порту `HTTP_PORT` (по умолчанию `8080`).
-  - `/api/*`, `/media/*`, `/health`, `/health/*` проксируются во внутреннюю сеть Docker на `api:8000`.
+  - `/api/*`, `/media/*`, `/health`, `/health/*`, `/docs`, `/docs/*`, `/openapi.json`, `/redoc` проксируются во внутреннюю сеть Docker на `api:8000`.
   - Остальные пути отдают статику фронтенда из `/srv/www` с SPA-фолбэком `try_files {path} /index.html`.
 - Внутренние сервисы (`postgres`, `redis`, `api`) **не публикуют порты** на хосте.
 - Постоянные данные хранятся в именованных томах Docker `upivo-prod_postgres-data` и `upivo-prod_media-data`.

@@ -6,8 +6,9 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { Filter, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
+import { ArrowUp, Filter, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { subscribeFeedStream } from '@/api/feedApi';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { FeedCard } from '@/components/FeedCard/FeedCard';
@@ -32,18 +33,25 @@ import {
 import { useBookmarkFlow } from '@/hooks/useBookmarkFlow';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
+  flushPendingNewItems,
   hideItem,
   hydrateGuestFeed,
   loadFeedPage,
+  mergeCardReady,
+  queuePendingCard,
   resetFeedFilters,
   restoreHiddenItem,
+  selectFeedPendingNewCount,
+  selectFeedStreamStatus,
   setFeedFilters,
   setFeedQuery,
   setReactionKey,
   setScrollY,
+  setStreamStatus,
   toggleReaction,
 } from '@/store/feedSlice';
 import {
+  applyManualRunStreamProgress,
   clearManualRunError,
   fetchManualRunStatusThunk,
   markManualRunSeen,
@@ -55,6 +63,7 @@ import {
   triggerManualRunThunk,
 } from '@/store/manualRunSlice';
 import {
+  applyInitialRunStreamProgress,
   clearOnboardingError,
   dismissInitialRunBanner,
   fetchInitialRunStatusThunk,
@@ -108,6 +117,10 @@ function isSupportedPlatform(value: SourceType): value is SupportedPlatform {
 const SEARCH_DEBOUNCE_MS = 300;
 const INITIAL_RUN_POLL_INTERVAL_MS = 3000;
 const MANUAL_RUN_POLL_INTERVAL_MS = 3000;
+const AUTO_INSERT_SCROLL_THRESHOLD_PX = 120;
+const STREAM_FILTER_REFRESH_DEBOUNCE_MS = 300;
+const STREAM_RECONNECT_DELAYS_MS = [3000, 6000, 12000] as const;
+const STREAM_FALLBACK_POLL_INTERVAL_MS = 3000;
 
 function formatLocalTimeHHMM(isoString: string | null | undefined): string | null {
   if (!isoString) {
@@ -176,6 +189,8 @@ export function FeedPage() {
   const manualRunTriggering = useAppSelector(selectManualRunTriggering);
   const manualRunError = useAppSelector(selectManualRunError);
   const manualRunLastSeenMap = useAppSelector(selectManualRunLastSeenMap);
+  const pendingNewCount = useAppSelector(selectFeedPendingNewCount);
+  const streamStatus = useAppSelector(selectFeedStreamStatus);
 
   const [searchInput, setSearchInput] = useState(query);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -193,10 +208,17 @@ export function FeedPage() {
   const isMountedRef = useRef(true);
   const prevIsInitialRunActiveRef = useRef(false);
   const prevIsManualRunActiveRef = useRef(false);
+  const sseReloadedInitialRunGenRef = useRef<number | null>(null);
+  const sseReloadedManualRunIdRef = useRef<number | null>(null);
   const surfacedManualRunIdRef = useRef<number | null>(null);
   const lastAutoUnlockDeadlineRef = useRef<string | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
   const scrollRestoredRef = useRef(false);
+  const itemsLengthRef = useRef(0);
+  const isSearchOrFilteredRef = useRef(false);
+  const reloadAuthFeedRef = useRef<() => void>(() => {});
+  const isRegisteredUserRef = useRef(isRegisteredUser);
+  const startManualRunStatusFetchRef = useRef<(force: boolean) => void>(() => {});
 
   const bookmarkFlow = useBookmarkFlow(isGuest);
 
@@ -314,9 +336,14 @@ export function FeedPage() {
     };
   }, [isGuest, authSession, dispatch]);
 
-  // Visibility-aware 3s polling strictly while initial run is active
+  // Visibility-aware 3s polling strictly while initial run is active and SSE is not connected
   useEffect(() => {
-    if (isGuest || !authSession || !isInitialRunActive) {
+    if (
+      isGuest ||
+      !authSession ||
+      !isInitialRunActive ||
+      streamStatus === 'connected'
+    ) {
       return;
     }
 
@@ -341,7 +368,7 @@ export function FeedPage() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isGuest, authSession, isInitialRunActive, dispatch]);
+  }, [isGuest, authSession, isInitialRunActive, streamStatus, dispatch]);
 
   // Hydrate manual-run status on registered user mount (0 requests for demo/guest_live)
   useEffect(() => {
@@ -364,9 +391,13 @@ export function FeedPage() {
     };
   }, [isRegisteredUser, dispatch]);
 
-  // Visibility-aware 3s polling strictly while manual run is active
+  // Visibility-aware 3s polling strictly while manual run is active and SSE is not connected
   useEffect(() => {
-    if (!isRegisteredUser || !isManualRunActive) {
+    if (
+      !isRegisteredUser ||
+      !isManualRunActive ||
+      streamStatus === 'connected'
+    ) {
       return;
     }
 
@@ -391,7 +422,12 @@ export function FeedPage() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isRegisteredUser, isManualRunActive, startManualRunStatusFetch]);
+  }, [
+    isRegisteredUser,
+    isManualRunActive,
+    streamStatus,
+    startManualRunStatusFetch,
+  ]);
 
   const hasValidManualRunStatus =
     manualRunStatus !== null &&
@@ -454,6 +490,241 @@ export function FeedPage() {
     activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
   }, [dispatch]);
 
+  const isAnyRunActive = isInitialRunActive || isManualRunActive;
+  const isSearchActive = query.trim().length > 0;
+  const hasActiveFilters = activeFiltersCount > 0;
+  const isSearchOrFiltered = isSearchActive || hasActiveFilters;
+
+  useEffect(() => {
+    itemsLengthRef.current = cardItems.length;
+  }, [cardItems.length]);
+
+  useEffect(() => {
+    isSearchOrFilteredRef.current = isSearchOrFiltered;
+  }, [isSearchOrFiltered]);
+
+  useEffect(() => {
+    reloadAuthFeedRef.current = reloadAuthFeed;
+  }, [reloadAuthFeed]);
+
+  useEffect(() => {
+    isRegisteredUserRef.current = isRegisteredUser;
+  }, [isRegisteredUser]);
+
+  useEffect(() => {
+    startManualRunStatusFetchRef.current = startManualRunStatusFetch;
+  }, [startManualRunStatusFetch]);
+
+  // SSE incremental feed stream while onboarding or manual run is active
+  useEffect(() => {
+    if (isGuest || !authSession || !isAnyRunActive) {
+      dispatch(setStreamStatus('idle'));
+      return;
+    }
+
+    let disposed = false;
+    let terminalReceived = false;
+    let reconnectAttempt = 0;
+    let reconnectTimerId: number | null = null;
+    let filterRefreshTimerId: number | null = null;
+    let closeStream: (() => void) | null = null;
+
+    const clearTimers = () => {
+      if (reconnectTimerId !== null) {
+        window.clearTimeout(reconnectTimerId);
+        reconnectTimerId = null;
+      }
+      if (filterRefreshTimerId !== null) {
+        window.clearTimeout(filterRefreshTimerId);
+        filterRefreshTimerId = null;
+      }
+    };
+
+    const openStream = () => {
+      if (disposed || terminalReceived) {
+        return;
+      }
+      closeStream?.();
+      closeStream = null;
+
+      if (typeof EventSource === 'undefined') {
+        dispatch(setStreamStatus('fallback_polling'));
+        return;
+      }
+
+      if (reconnectAttempt === 0) {
+        dispatch(setStreamStatus('connecting'));
+      }
+      closeStream = subscribeFeedStream({
+        onOpen: () => {
+          if (disposed || terminalReceived) {
+            return;
+          }
+          reconnectAttempt = 0;
+          dispatch(setStreamStatus('connected'));
+        },
+        onCardReady: (event) => {
+          if (disposed || terminalReceived) {
+            return;
+          }
+          if (isSearchOrFilteredRef.current) {
+            if (filterRefreshTimerId !== null) {
+              window.clearTimeout(filterRefreshTimerId);
+            }
+            filterRefreshTimerId = window.setTimeout(() => {
+              filterRefreshTimerId = null;
+              if (!disposed) {
+                reloadAuthFeedRef.current();
+              }
+            }, STREAM_FILTER_REFRESH_DEBOUNCE_MS);
+            return;
+          }
+
+          if (
+            itemsLengthRef.current === 0 ||
+            window.scrollY <= AUTO_INSERT_SCROLL_THRESHOLD_PX
+          ) {
+            itemsLengthRef.current += 1;
+            dispatch(mergeCardReady(event.card));
+          } else {
+            dispatch(queuePendingCard(event.card));
+          }
+        },
+        onRunStatus: (event) => {
+          if (disposed || terminalReceived) {
+            return;
+          }
+          if (event.is_active) {
+            if (event.run_kind === 'onboarding') {
+              dispatch(
+                applyInitialRunStreamProgress({
+                  generation: event.generation,
+                  status: event.status,
+                  sources_total: event.sources_total,
+                  sources_processed: event.sources_processed,
+                  sources_failed: event.sources_failed,
+                  items_collected: event.items_collected,
+                  items_analyzed: event.items_analyzed,
+                  items_reused: event.items_reused,
+                }),
+              );
+            } else if (
+              event.status === 'queued' ||
+              event.status === 'running'
+            ) {
+              dispatch(
+                applyManualRunStreamProgress({
+                  run_id: event.run_id,
+                  status: event.status,
+                  sources_total: event.sources_total,
+                  sources_processed: event.sources_processed,
+                  sources_failed: event.sources_failed,
+                  items_collected: event.items_collected,
+                  items_analyzed: event.items_analyzed,
+                  items_reused: event.items_reused,
+                }),
+              );
+            }
+            return;
+          }
+          terminalReceived = true;
+          clearTimers();
+          closeStream?.();
+          closeStream = null;
+          dispatch(setStreamStatus('idle'));
+
+          if (event.run_kind === 'onboarding') {
+            sseReloadedInitialRunGenRef.current = event.generation;
+            initialRunLoadRef.current?.abort();
+            initialRunLoadRef.current = dispatch(fetchInitialRunStatusThunk());
+          } else if (isRegisteredUserRef.current) {
+            sseReloadedManualRunIdRef.current = event.run_id;
+            startManualRunStatusFetchRef.current(true);
+          }
+          reloadAuthFeedRef.current();
+        },
+        onError: () => {
+          if (disposed || terminalReceived) {
+            return;
+          }
+          closeStream?.();
+          closeStream = null;
+          dispatch(setStreamStatus('fallback_polling'));
+
+          if (reconnectAttempt < STREAM_RECONNECT_DELAYS_MS.length) {
+            const delayMs = STREAM_RECONNECT_DELAYS_MS[reconnectAttempt];
+            reconnectAttempt += 1;
+            if (reconnectTimerId !== null) {
+              window.clearTimeout(reconnectTimerId);
+            }
+            reconnectTimerId = window.setTimeout(() => {
+              reconnectTimerId = null;
+              openStream();
+            }, delayMs);
+          }
+        },
+      });
+    };
+
+    openStream();
+
+    return () => {
+      disposed = true;
+      clearTimers();
+      closeStream?.();
+      closeStream = null;
+      dispatch(setStreamStatus('idle'));
+    };
+  }, [isGuest, authSession, isAnyRunActive, dispatch]);
+
+  // Visibility-aware 3s feed polling fallback when SSE disconnects during active run
+  useEffect(() => {
+    if (
+      isGuest ||
+      !authSession ||
+      !isAnyRunActive ||
+      streamStatus !== 'fallback_polling'
+    ) {
+      return;
+    }
+
+    const pollFeed = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      reloadAuthFeedRef.current();
+    };
+
+    const intervalId = window.setInterval(
+      pollFeed,
+      STREAM_FALLBACK_POLL_INTERVAL_MS,
+    );
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        pollFeed();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isGuest, authSession, isAnyRunActive, streamStatus]);
+
+  const handleFlushPendingNewItems = () => {
+    dispatch(flushPendingNewItems());
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+  };
+
   // Refresh feed preserving active search/filters when initial run finishes
   useEffect(() => {
     const wasActive = prevIsInitialRunActiveRef.current;
@@ -467,7 +738,12 @@ export function FeedPage() {
       if (isRegisteredUser) {
         startManualRunStatusFetch(true);
       }
-      if (
+      const alreadyReloadedViaSse =
+        initialRun !== null &&
+        sseReloadedInitialRunGenRef.current === initialRun.generation;
+      if (alreadyReloadedViaSse) {
+        sseReloadedInitialRunGenRef.current = null;
+      } else if (
         initialRun &&
         (initialRun.status === 'completed' ||
           initialRun.status === 'completed_with_warnings' ||
@@ -495,13 +771,17 @@ export function FeedPage() {
       return;
     }
 
-    if (
-      wasActive &&
-      !isManualRunActive &&
-      (manualLastRun.status === 'completed_with_warnings' ||
-        (manualLastRun.status === 'completed' && manualLastRun.has_updates))
-    ) {
-      reloadAuthFeed();
+    if (wasActive && !isManualRunActive) {
+      const alreadyReloadedViaSse =
+        sseReloadedManualRunIdRef.current === manualLastRun.id;
+      if (alreadyReloadedViaSse) {
+        sseReloadedManualRunIdRef.current = null;
+      } else if (
+        manualLastRun.status === 'completed_with_warnings' ||
+        (manualLastRun.status === 'completed' && manualLastRun.has_updates)
+      ) {
+        reloadAuthFeed();
+      }
     }
   }, [isRegisteredUser, isManualRunActive, manualLastRun, reloadAuthFeed]);
 
@@ -804,9 +1084,6 @@ export function FeedPage() {
     return cardItems.filter((entry) => matchingIds.has(entry.item.id));
   }, [isGuest, cardItems, query, sourceTypes, sourceIds]);
 
-  const isSearchActive = query.trim().length > 0;
-  const hasActiveFilters = activeFiltersCount > 0;
-  const isSearchOrFiltered = isSearchActive || hasActiveFilters;
   const visibleTotal = isGuest ? displayedItems.length : total;
   const hasAuthInitialRun = !isGuest && Boolean(authSession) && initialRun !== null;
   const showInitialRunActiveBanner = hasAuthInitialRun && isInitialRunActive;
@@ -1337,6 +1614,25 @@ export function FeedPage() {
         {renderInitialRunBanner()}
 
         {renderManualRunBanner()}
+
+        {!isGuest && !isSearchOrFiltered && pendingNewCount > 0 && (
+          <div className="sticky top-2 z-20 flex justify-center">
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 min-w-11 max-w-full rounded-full bg-action-primary px-4 text-ui-medium text-text-on-action shadow-card hover:bg-action-primary-pressed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+              onClick={handleFlushPendingNewItems}
+              aria-live="polite"
+            >
+              <ArrowUp
+                className="size-4 shrink-0"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              <span className="truncate">{`Показать новые (${pendingNewCount})`}</span>
+            </Button>
+          </div>
+        )}
 
         {(status === 'loading' ||
           showInitialRunSkeleton ||

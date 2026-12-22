@@ -17,9 +17,19 @@ import asyncio
 import logging
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai.base import LLMError
 from app.core.config import Settings, get_settings
+from app.core.redis import (
+    ContentUnitKind,
+    EnrichmentMediaState,
+    EnrichmentOpinionState,
+    item_events_channel,
+    publish_event_async,
+    set_enrichment_status_async,
+)
 from app.db.session import get_engine
 from app.pipeline.lock import PipelineLockBusy
 from app.pipeline.manual_run import run_manual_pipeline_run
@@ -43,6 +53,9 @@ from app.services.user_relevance import (
 from app.workers.celery_app import GUEST_CLEANUP_TASK_NAME, celery_app
 
 logger = logging.getLogger(__name__)
+
+ENRICH_CONTENT_UNIT_TASK_NAME = "enrichment.enrich_content_unit"
+_TRANSIENT_ENRICHMENT_ERRORS = (OSError, TimeoutError, ConnectionError, LLMError)
 
 
 def _outcome_json(outcome: UserRelevanceOutcome) -> dict[str, Any]:
@@ -478,3 +491,282 @@ def cleanup_expired_guests_task() -> dict[str, Any]:
         result["deleted"],
     )
     return result
+
+
+def _resolve_enrichment_member_ids(
+    factory: sessionmaker[Session],
+    kind: ContentUnitKind,
+    unit_id: int,
+) -> list[int]:
+    """Возвращает ID публикаций, входящих в единицу контента."""
+    from app.models.content_cluster import ClusterItem
+    from app.models.feed_item import FeedItem
+
+    with factory() as session:
+        if kind == "cluster":
+            return list(
+                session.scalars(
+                    select(ClusterItem.feed_item_id)
+                    .where(ClusterItem.cluster_id == unit_id)
+                    .order_by(ClusterItem.is_primary.desc(), ClusterItem.feed_item_id.asc())
+                ).all()
+            )
+        item = session.get(FeedItem, unit_id)
+        return [item.id] if item is not None else []
+
+
+def _count_unit_images(factory: sessionmaker[Session], member_ids: list[int]) -> int:
+    if not member_ids:
+        return 0
+    from app.models.feed_item_image import FeedItemImage
+
+    with factory() as session:
+        return int(
+            session.scalar(
+                select(func.count(FeedItemImage.id)).where(
+                    FeedItemImage.feed_item_id.in_(member_ids)
+                )
+            )
+            or 0
+        )
+
+
+def _unit_has_opinion(
+    factory: sessionmaker[Session],
+    kind: ContentUnitKind,
+    unit_id: int,
+) -> bool:
+    from app.models.community_opinion import CommunityOpinionSummary
+
+    with factory() as session:
+        if kind == "cluster":
+            row_id = session.scalar(
+                select(CommunityOpinionSummary.id).where(
+                    CommunityOpinionSummary.target_kind == "cluster",
+                    CommunityOpinionSummary.cluster_id == unit_id,
+                )
+            )
+        else:
+            row_id = session.scalar(
+                select(CommunityOpinionSummary.id).where(
+                    CommunityOpinionSummary.target_kind == "feed_item",
+                    CommunityOpinionSummary.feed_item_id == unit_id,
+                )
+            )
+        return row_id is not None
+
+
+async def _publish_item_enriched(
+    *,
+    kind: ContentUnitKind,
+    unit_id: int,
+    status: dict[str, str],
+    images_count: int,
+    has_opinion: bool,
+) -> None:
+    payload: dict[str, Any] = {
+        "kind": kind,
+        "unit_id": unit_id,
+        "media": status.get("media", "idle"),
+        "opinion": status.get("opinion", "idle"),
+        "images_count": images_count,
+        "has_opinion": has_opinion,
+        "updated_at": status.get("updated_at"),
+    }
+    await publish_event_async(item_events_channel(kind, unit_id), "item_enriched", payload)
+
+
+async def run_content_unit_enrichment(
+    kind: ContentUnitKind,
+    unit_id: int,
+    *,
+    session_factory: sessionmaker[Session] | None = None,
+    opinion_service: Any | None = None,
+) -> dict[str, Any]:
+    """Выполняет фоновое обогащение единицы контента (медиа → комментарии → мнение).
+
+    Строго изолирована от критического пути ленты: никогда не меняет
+    ``FeedItem.processing_status``, ``UserInitialRun`` или ``UserManualRun``.
+    """
+    from app.services.community_opinion import CommunityOpinionService
+    from app.services.source_sync import enrich_feed_item_media_and_comments
+
+    factory = session_factory if session_factory is not None else _default_session_factory()
+    member_ids = _resolve_enrichment_member_ids(factory, kind, unit_id)
+    if not member_ids:
+        logger.warning(
+            "Фоновое обогащение пропущено: единица не найдена (kind=%s unit_id=%s)",
+            kind,
+            unit_id,
+        )
+        status = await set_enrichment_status_async(
+            kind, unit_id, media="failed", opinion="failed"
+        )
+        await _publish_item_enriched(
+            kind=kind,
+            unit_id=unit_id,
+            status=status,
+            images_count=0,
+            has_opinion=False,
+        )
+        return {
+            "kind": kind,
+            "unit_id": unit_id,
+            "media": status["media"],
+            "opinion": status["opinion"],
+            "images_count": 0,
+            "comments_saved": 0,
+            "has_opinion": False,
+        }
+
+    # 1. Медиа + комментарии по всем участникам единицы (feed_item или cluster).
+    all_media_ok = True
+    all_comments_ok = True
+    total_images_saved = 0
+    total_comments_saved = 0
+    for feed_item_id in member_ids:
+        res = await enrich_feed_item_media_and_comments(factory, feed_item_id)
+        total_images_saved += res.images_saved
+        total_comments_saved += res.comments_saved
+        if not res.media_ok:
+            all_media_ok = False
+        if not res.comments_ok:
+            all_comments_ok = False
+
+    images_count = _count_unit_images(factory, member_ids)
+    has_opinion = _unit_has_opinion(factory, kind, unit_id)
+    media_state: EnrichmentMediaState = "completed" if all_media_ok else "failed"
+    media_status = await set_enrichment_status_async(
+        kind, unit_id, media=media_state
+    )
+    await _publish_item_enriched(
+        kind=kind,
+        unit_id=unit_id,
+        status=media_status,
+        images_count=images_count,
+        has_opinion=has_opinion,
+    )
+
+    # 2. «Мнение сообщества» строго вне открытой транзакции БД.
+    service = opinion_service if opinion_service is not None else CommunityOpinionService(factory)
+    opinion_state: EnrichmentOpinionState
+    try:
+        if kind == "cluster":
+            opinion_outcome = await service.refresh_for_cluster(unit_id)
+        else:
+            opinion_outcome = await service.refresh_for_feed_item(unit_id)
+        if opinion_outcome in ("created", "regenerated", "noop"):
+            opinion_state = "completed"
+            has_opinion = True
+        elif opinion_outcome in ("skipped", "deleted"):
+            opinion_state = "failed" if not all_comments_ok else "not_applicable"
+            has_opinion = False
+        else:
+            opinion_state = "failed"
+            has_opinion = _unit_has_opinion(factory, kind, unit_id)
+    except Exception:
+        logger.warning(
+            "Ошибка генерации «Мнения сообщества» в фоне: kind=%s unit_id=%s",
+            kind,
+            unit_id,
+            exc_info=True,
+        )
+        opinion_state = "failed"
+        has_opinion = _unit_has_opinion(factory, kind, unit_id)
+
+    final_status = await set_enrichment_status_async(
+        kind, unit_id, opinion=opinion_state
+    )
+    await _publish_item_enriched(
+        kind=kind,
+        unit_id=unit_id,
+        status=final_status,
+        images_count=images_count,
+        has_opinion=has_opinion,
+    )
+    logger.info(
+        "Фоновое обогащение завершено: kind=%s unit_id=%s media=%s opinion=%s "
+        "images_saved=%s images_count=%s comments_saved=%s has_opinion=%s",
+        kind,
+        unit_id,
+        final_status["media"],
+        final_status["opinion"],
+        total_images_saved,
+        images_count,
+        total_comments_saved,
+        has_opinion,
+    )
+    return {
+        "kind": kind,
+        "unit_id": unit_id,
+        "media": final_status["media"],
+        "opinion": final_status["opinion"],
+        "images_count": images_count,
+        "comments_saved": total_comments_saved,
+        "has_opinion": has_opinion,
+    }
+
+
+@celery_app.task(name=ENRICH_CONTENT_UNIT_TASK_NAME, bind=True, max_retries=2)
+def enrich_content_unit_task(self, kind: ContentUnitKind, unit_id: int) -> dict[str, Any]:
+    """Фоновая Celery-задача обогащения готовой карточки: медиа → комментарии → мнение.
+
+    При временном сбое выполняет до 2 повторов с экспоненциальным backoff;
+    при исчерпании попыток переводит стадии в ``failed``, публикует
+    ``item_enriched`` и никогда не меняет статус публикации или запуска.
+    """
+    import httpx
+
+    request = getattr(self, "request", None)
+    retries = int(getattr(request, "retries", 0) or 0)
+    max_retries = int(getattr(self, "max_retries", 2) or 2)
+    try:
+        return asyncio.run(run_content_unit_enrichment(kind, unit_id))
+    except Exception as exc:
+        is_transient = isinstance(exc, (*_TRANSIENT_ENRICHMENT_ERRORS, httpx.HTTPError))
+        if is_transient and retries < max_retries:
+            countdown = min(60, 5 * (2**retries))
+            logger.warning(
+                "Временный сбой фонового обогащения (повтор %s/%s через %ss): "
+                "kind=%s unit_id=%s err=%s",
+                retries + 1,
+                max_retries,
+                countdown,
+                kind,
+                unit_id,
+                exc,
+            )
+            raise self.retry(exc=exc, countdown=countdown) from exc
+        error_name = type(exc).__name__
+        logger.warning(
+            "Финальный сбой фонового обогащения: kind=%s unit_id=%s retries=%s err=%s",
+            kind,
+            unit_id,
+            retries,
+            exc,
+            exc_info=True,
+        )
+
+        async def _mark_failed() -> dict[str, Any]:
+            status = await set_enrichment_status_async(
+                kind, unit_id, media="failed", opinion="failed"
+            )
+            await _publish_item_enriched(
+                kind=kind,
+                unit_id=unit_id,
+                status=status,
+                images_count=0,
+                has_opinion=False,
+            )
+            return {
+                "kind": kind,
+                "unit_id": unit_id,
+                "media": status["media"],
+                "opinion": status["opinion"],
+                "images_count": 0,
+                "comments_saved": 0,
+                "has_opinion": False,
+                "error": error_name,
+            }
+
+        return asyncio.run(_mark_failed())

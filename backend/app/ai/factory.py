@@ -18,7 +18,12 @@ def create_summary_adapter(
 ) -> LLMAdapter:
     provider = settings.llm_provider.strip().lower()
     if provider == "openrouter":
-        return OpenRouterAdapter(settings, model=model)
+        return OpenRouterAdapter(
+            settings,
+            model=model,
+            reasoning_enabled=settings.llm_reasoning_enabled,
+            feed_lead_max_chars=settings.summary_feed_lead_max_chars,
+        )
     if provider == "openai":
         return OpenAISummaryAdapter(
             settings, model=model if model is not None else settings.openai_summary_model

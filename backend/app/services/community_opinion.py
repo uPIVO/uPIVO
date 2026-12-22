@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -77,6 +78,23 @@ class CommunityOpinionService:
         target_kind: Literal["feed_item", "cluster"],
         target_id: int,
     ) -> str:
+        t_total = time.perf_counter()
+        llm_ms: float | None = None
+        comments_count = 0
+
+        def _log_opinion(status: str) -> str:
+            logger.info(
+                "Тайминг «Мнения общества»: kind=%s unit_id=%s status=%s "
+                "comments_count=%s llm_ms=%s total_ms=%.1f",
+                target_kind,
+                target_id,
+                status,
+                comments_count,
+                f"{llm_ms:.1f}" if llm_ms is not None else "-",
+                (time.perf_counter() - t_total) * 1000,
+            )
+            return status
+
         # 1. Короткая read-сессия: загружаем комментарии и текущую выжимку
         with self._session_factory() as db:
             title: str | None = None
@@ -84,7 +102,7 @@ class CommunityOpinionService:
             if target_kind == "feed_item":
                 item = db.get(FeedItem, target_id)
                 if item is None:
-                    return "missing"
+                    return _log_opinion("missing")
                 title = item.title
                 news_summary = item.summary
                 item_ids = [item.id]
@@ -97,7 +115,7 @@ class CommunityOpinionService:
             else:
                 cluster = db.get(ContentCluster, target_id)
                 if cluster is None:
-                    return "missing"
+                    return _log_opinion("missing")
                 title = cluster.title
                 news_summary = cluster.summary
                 item_ids = list(
@@ -137,6 +155,7 @@ class CommunityOpinionService:
                 for c in comment_rows
                 if not is_trivial_noise_comment(c.body_text)
             ]
+            comments_count = len(substantive)
             existing_id = existing.id if existing is not None else None
             existing_count = existing.comment_count if existing is not None else None
             existing_fp = existing.input_fingerprint if existing is not None else None
@@ -157,8 +176,8 @@ class CommunityOpinionService:
                     if row is not None:
                         db.delete(row)
                         db.commit()
-                return "deleted"
-            return "skipped"
+                return _log_opinion("deleted")
+            return _log_opinion("skipped")
 
         opinion_input = CommunityOpinionInput(
             target_kind=target_kind,
@@ -176,19 +195,22 @@ class CommunityOpinionService:
             min_comments=self._min_comments,
         )
         if action == "noop":
-            return "noop"
+            return _log_opinion("noop")
 
         # 3. Внешний вызов LLM строго вне открытой транзакции БД
+        t_llm = time.perf_counter()
         try:
             result = await adapter.summarize_community_opinion(opinion_input)
         except LLMError as exc:
+            llm_ms = (time.perf_counter() - t_llm) * 1000
             logger.warning(
                 "Не удалось сгенерировать «Мнение общества» для %s=%s: %s",
                 target_kind,
                 target_id,
                 exc,
             )
-            return "failed"
+            return _log_opinion("failed")
+        llm_ms = (time.perf_counter() - t_llm) * 1000
 
         # 4. Короткая write-сессия: сохраняем или обновляем результат
         now = datetime.now(UTC)
@@ -230,4 +252,4 @@ class CommunityOpinionService:
                 row.updated_at = now
             db.commit()
 
-        return "created" if action == "create" else "regenerated"
+        return _log_opinion("created" if action == "create" else "regenerated")

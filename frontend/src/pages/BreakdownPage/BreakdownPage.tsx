@@ -5,9 +5,11 @@ import {
   ChevronDown,
   ExternalLink,
   ImageOff,
+  Loader2,
   Share2,
 } from 'lucide-react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { subscribeItemEnrichment } from '@/api/feedApi';
 import { BookmarkButton } from '@/components/BookmarkButton/BookmarkButton';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
@@ -29,6 +31,8 @@ import { useAppDispatch, useAppSelector } from '@/store';
 import {
   hydrateGuestFeed,
   loadItemDetail,
+  selectFeedItemEnrichment,
+  setItemEnrichmentStatus,
   setReactionKey,
   toggleReaction,
 } from '@/store/feedSlice';
@@ -68,6 +72,8 @@ const MAX_IMAGES = 10;
 const INITIAL_CHIP_COUNT = 5;
 const INITIAL_CLUSTER_SOURCES = 5;
 const MIN_COMMENTS_FOR_OPINION = 3;
+const ENRICHMENT_POLL_INTERVAL_MS = 2500;
+const ENRICHMENT_POLL_MAX_MS = 60_000;
 
 function extractEntityChips(detail: FeedItemDetail): string[] {
   const chips: string[] = [];
@@ -108,6 +114,7 @@ function MediaBlock({
   images,
   failedImageIds,
   onImageError,
+  isPending = false,
 }: {
   itemId: number;
   title: string;
@@ -115,10 +122,27 @@ function MediaBlock({
   images: FeedItemImage[];
   failedImageIds: Record<string, boolean>;
   onImageError: (imageKey: string) => void;
+  isPending?: boolean;
 }) {
   const limitedImages = images.slice(0, MAX_IMAGES);
   if (limitedImages.length === 0) {
-    return null;
+    if (!isPending) {
+      return null;
+    }
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center gap-2 rounded-card border border-border-default bg-surface-subtle/60 px-3.5 py-2.5 text-caption text-text-muted"
+      >
+        <Loader2
+          className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          strokeWidth={1.8}
+          aria-hidden="true"
+        />
+        <span>Загружаем изображения…</span>
+      </div>
+    );
   }
 
   const visibleImages = limitedImages.filter(
@@ -170,7 +194,13 @@ function MediaBlock({
   );
 }
 
-function OpinionSection({ opinion }: { opinion?: CommunityOpinion | null }) {
+function OpinionSection({
+  opinion,
+  isPending = false,
+}: {
+  opinion?: CommunityOpinion | null;
+  isPending?: boolean;
+}) {
   const summary = opinion?.summary?.trim();
 
   return (
@@ -191,6 +221,19 @@ function OpinionSection({ opinion }: { opinion?: CommunityOpinion | null }) {
             text={summary}
             className="text-body font-normal text-text-primary"
           />
+        ) : isPending ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 text-body text-text-muted"
+          >
+            <Loader2
+              className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+            <span>Анализируем комментарии и формируем мнение сообщества…</span>
+          </div>
         ) : (
           <p className="m-0 text-body text-text-muted">
             Мнение сообщества пока не сформировано.
@@ -273,6 +316,9 @@ export function BreakdownPage() {
   const error = useAppSelector((state) =>
     selectFeedItemDetailError(state, itemId),
   );
+  const storeEnrichment = useAppSelector((state) =>
+    selectFeedItemEnrichment(state, itemId),
+  );
   const bookmarked = useAppSelector((state) =>
     selectIsItemBookmarked(state, itemId),
   );
@@ -286,9 +332,16 @@ export function BreakdownPage() {
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
 
   const activeRequestRef = useRef<{ abort: () => void } | null>(null);
+  const enrichmentRequestRef = useRef<{ abort: () => void } | null>(null);
   const bookmarkFlow = useBookmarkFlow(isGuest);
 
   const detail = storeDetail ?? (isGuest ? DEMO_FEED_DETAILS[itemId] : undefined);
+  const enrichment = detail?.enrichment ?? storeEnrichment;
+  const isMediaPending = !isGuest && enrichment.media === 'pending';
+  const isOpinionPending = !isGuest && enrichment.opinion === 'pending';
+  const isEnrichmentPending = isMediaPending || isOpinionPending;
+  const latestEnrichmentRef = useRef(enrichment);
+  latestEnrichmentRef.current = enrichment;
 
   useEffect(() => {
     setChipsExpanded(false);
@@ -323,8 +376,112 @@ export function BreakdownPage() {
     return () => {
       activeRequestRef.current?.abort();
       activeRequestRef.current = null;
+      enrichmentRequestRef.current?.abort();
+      enrichmentRequestRef.current = null;
     };
   }, [itemId]);
+
+  const hasDetail = Boolean(detail);
+
+  useEffect(() => {
+    if (
+      isGuest ||
+      !Number.isFinite(itemId) ||
+      itemId < 1 ||
+      !hasDetail ||
+      !isEnrichmentPending
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let pollTimer: number | null = null;
+    let maxTimer: number | null = null;
+    let fallbackStarted = false;
+    let unsubscribeStream: (() => void) | null = null;
+
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (maxTimer !== null) {
+        window.clearTimeout(maxTimer);
+        maxTimer = null;
+      }
+    };
+
+    const startPollingFallback = () => {
+      if (cancelled || fallbackStarted) {
+        return;
+      }
+      fallbackStarted = true;
+      unsubscribeStream?.();
+      unsubscribeStream = null;
+
+      const pollOnce = () => {
+        if (cancelled || document.visibilityState === 'hidden') {
+          return;
+        }
+        enrichmentRequestRef.current = dispatch(loadItemDetail(itemId));
+      };
+
+      pollTimer = window.setInterval(pollOnce, ENRICHMENT_POLL_INTERVAL_MS);
+      maxTimer = window.setTimeout(() => {
+        if (cancelled) {
+          return;
+        }
+        stopPolling();
+        const latest = latestEnrichmentRef.current;
+        dispatch(
+          setItemEnrichmentStatus({
+            itemId,
+            enrichment: {
+              media: latest.media === 'pending' ? 'idle' : latest.media,
+              opinion: latest.opinion === 'pending' ? 'idle' : latest.opinion,
+            },
+          }),
+        );
+      }, ENRICHMENT_POLL_MAX_MS);
+    };
+
+    unsubscribeStream = subscribeItemEnrichment(itemId, {
+      onItemEnriched: (event) => {
+        if (cancelled) {
+          return;
+        }
+        dispatch(
+          setItemEnrichmentStatus({
+            itemId,
+            enrichment: { media: event.media, opinion: event.opinion },
+          }),
+        );
+
+        const shouldRefetch =
+          (event.media === 'completed' && event.images_count > 0) ||
+          (event.opinion === 'completed' && event.has_opinion);
+        if (shouldRefetch) {
+          enrichmentRequestRef.current = dispatch(loadItemDetail(itemId));
+        }
+
+        if (event.media !== 'pending' && event.opinion !== 'pending') {
+          stopPolling();
+          unsubscribeStream?.();
+          unsubscribeStream = null;
+        }
+      },
+      onError: () => {
+        startPollingFallback();
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      stopPolling();
+      unsubscribeStream?.();
+      unsubscribeStream = null;
+    };
+  }, [dispatch, hasDetail, isEnrichmentPending, isGuest, itemId]);
 
   const markdownContent = useMemo(
     () => (detail ? buildItemMarkdown(detail) : ''),
@@ -430,7 +587,7 @@ export function BreakdownPage() {
   const chips = extractEntityChips(detail);
   const visibleChips = chipsExpanded ? chips : chips.slice(0, INITIAL_CHIP_COUNT);
   const hiddenChipsCount = chips.length - visibleChips.length;
-  const showOpinion = shouldShowCommunityOpinion(detail);
+  const showOpinion = shouldShowCommunityOpinion(detail) || isOpinionPending;
   const safeShareUrl =
     getSafeExternalUrl(detail.original_url) ??
     `${window.location.origin}/item/${detail.id}`;
@@ -568,6 +725,7 @@ export function BreakdownPage() {
             images={detail.images ?? []}
             failedImageIds={failedImageIds}
             onImageError={handleImageError}
+            isPending={isMediaPending}
           />
 
           {deepSummary ? (
@@ -629,7 +787,12 @@ export function BreakdownPage() {
             </div>
           )}
 
-          {showOpinion && <OpinionSection opinion={detail.community_opinion} />}
+          {showOpinion && (
+            <OpinionSection
+              opinion={detail.community_opinion}
+              isPending={isOpinionPending}
+            />
+          )}
 
           <CommentsSection comments={detail.comments} />
 
@@ -779,6 +942,7 @@ export function BreakdownPage() {
           images={detail.images ?? []}
           failedImageIds={failedImageIds}
           onImageError={handleImageError}
+          isPending={isMediaPending}
         />
 
         {originalUnavailable && (
@@ -872,7 +1036,12 @@ export function BreakdownPage() {
           </div>
         )}
 
-        {showOpinion && <OpinionSection opinion={detail.community_opinion} />}
+        {showOpinion && (
+          <OpinionSection
+            opinion={detail.community_opinion}
+            isPending={isOpinionPending}
+          />
+        )}
 
         <CommentsSection comments={detail.comments} />
 
