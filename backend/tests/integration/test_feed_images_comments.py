@@ -85,6 +85,7 @@ def test_feed_service_hydrates_images_opinion_and_comments(
         body_text="Полный текст новости для проверки.",
         original_url="https://habr.com/ru/articles/1/",
         published_at=now.replace(tzinfo=None),
+        summary="Краткая AI-выжимка новости с картинками.",
         processing_status=ProcessingStatus.PROCESSED,
     )
     item_plain = FeedItem(
@@ -94,6 +95,7 @@ def test_feed_service_hydrates_images_opinion_and_comments(
         body_text="Просто текст.",
         original_url="https://habr.com/ru/articles/2/",
         published_at=now.replace(tzinfo=None),
+        summary="Краткая AI-выжимка новости без картинок.",
         processing_status=ProcessingStatus.PROCESSED,
     )
     db_session.add_all([item_with_media, item_plain])
@@ -290,6 +292,7 @@ def test_full_pipeline_ingest_opinion_and_http_routes(
         body_text="Описание тестового видео.",
         original_url="https://www.youtube.com/watch?v=vid-e2e-1",
         published_at=now.replace(tzinfo=None),
+        summary="Краткая AI-выжимка тестового видео.",
         processing_status=ProcessingStatus.PROCESSED,
     )
     db_session.add(item)
@@ -449,6 +452,7 @@ def test_live_e2e_auth_youtube_llm_and_feed(
             author=video.author,
             published_at=pub_at,
             raw_payload=video.raw_payload,
+            summary="Краткая AI-выжимка видео для live E2E-проверки.",
             processing_status=ProcessingStatus.PROCESSED,
         )
         db_session.add(item)
