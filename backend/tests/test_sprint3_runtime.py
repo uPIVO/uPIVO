@@ -36,6 +36,15 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _reset_celery_pools(celery_app) -> None:
+    """Reset cached Celery/Kombu broker and producer pools after changing broker_url."""
+    from kombu import pools as kombu_pools
+
+    kombu_pools.reset()
+    celery_app._pool = None
+    celery_app.amqp._producer_pool = None
+
+
 def _wait(predicate, seconds=25):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -62,6 +71,7 @@ def test_scheduled_pipeline_to_ranked_feed_and_frozen_digest(monkeypatch, tmp_pa
         get_engine.cache_clear()
         old_broker = celery_app.conf.broker_url
         celery_app.conf.broker_url = os.environ["SPRINT3_TEST_REDIS_URL"]
+        _reset_celery_pools(celery_app)
         monkeypatch.setenv("LLM_PROVIDER", "openai" if provider == "openai" else "openrouter")
         monkeypatch.setenv("IMPORTANCE_PROVIDER", "openai" if provider == "openai" else "typesafe")
         monkeypatch.setenv("RELEVANCE_PROVIDER", "openai" if provider == "openai" else "typesafe")
@@ -324,6 +334,7 @@ def test_scheduled_pipeline_to_ranked_feed_and_frozen_digest(monkeypatch, tmp_pa
                 beat.wait(timeout=10)
             task_postrun.disconnect(finished)
             celery_app.conf.broker_url = old_broker
+            _reset_celery_pools(celery_app)
             if get_engine.cache_info().currsize:
                 get_engine().dispose()
             get_engine.cache_clear()

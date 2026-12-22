@@ -48,6 +48,12 @@ from app.workers import tasks
 from app.workers.celery_app import build_beat_schedule, celery_app
 from tests.fake_run_lock import FakeRunLock
 
+
+@pytest.fixture(autouse=True)
+def _stub_enrichment_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не допускает реальных публикаций в брокер Redis из unit-тестов."""
+    monkeypatch.setattr(tasks.enrich_content_unit_task, "delay", lambda _kind, _unit_id: None)
+
 _SCHEMA_SQL = (
     "CREATE TABLE users ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT, "

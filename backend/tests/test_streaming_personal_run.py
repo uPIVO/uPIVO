@@ -681,6 +681,7 @@ def test_redis_publish_failure_does_not_crash_streaming_run(
                 summarization_service=_FakeSummarizer(),  # type: ignore[arg-type]
                 importance_service=_FakeImportance(),  # type: ignore[arg-type]
                 dispatch=lambda _k, _u: None,
+                on_unit_ready=lambda _k, _u: None,
             )
         )
     finally:
@@ -746,6 +747,7 @@ def test_lock_contention_and_stale_generation_stop_event_publishing(
                 summarization_service=_FakeSummarizer(),  # type: ignore[arg-type]
                 importance_service=_FakeImportance(),  # type: ignore[arg-type]
                 dispatch=lambda _k, _u: None,
+                on_unit_ready=lambda _k, _u: None,
             )
         )
     finally:
