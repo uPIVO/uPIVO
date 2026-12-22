@@ -6,7 +6,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { Filter, Loader2, WifiOff, X } from 'lucide-react';
+import { Filter, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
@@ -43,6 +43,17 @@ import {
   setScrollY,
   toggleReaction,
 } from '@/store/feedSlice';
+import {
+  clearManualRunError,
+  fetchManualRunStatusThunk,
+  markManualRunSeen,
+  selectIsManualRunActive,
+  selectManualRunError,
+  selectManualRunLastSeenMap,
+  selectManualRunStatus,
+  selectManualRunTriggering,
+  triggerManualRunThunk,
+} from '@/store/manualRunSlice';
 import {
   clearOnboardingError,
   dismissInitialRunBanner,
@@ -95,6 +106,21 @@ function isSupportedPlatform(value: SourceType): value is SupportedPlatform {
 
 const SEARCH_DEBOUNCE_MS = 300;
 const INITIAL_RUN_POLL_INTERVAL_MS = 3000;
+const MANUAL_RUN_POLL_INTERVAL_MS = 3000;
+
+function formatLocalTimeHHMM(isoString: string | null | undefined): string | null {
+  if (!isoString) {
+    return null;
+  }
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return date.toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function getInitialRunFallbackMessage(run: InitialRunStatusResponse): string {
   switch (run.status) {
@@ -143,15 +169,30 @@ export function FeedPage() {
   );
   const onboardingRetrying = useAppSelector(selectOnboardingRetrying);
   const onboardingError = useAppSelector(selectOnboardingError);
+  const manualRunStatus = useAppSelector(selectManualRunStatus);
+  const isManualRunActive = useAppSelector(selectIsManualRunActive);
+  const manualRunTriggering = useAppSelector(selectManualRunTriggering);
+  const manualRunError = useAppSelector(selectManualRunError);
+  const manualRunLastSeenMap = useAppSelector(selectManualRunLastSeenMap);
 
   const [searchInput, setSearchInput] = useState(query);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [visibleTerminalManualRunId, setVisibleTerminalManualRunId] = useState<
+    number | null
+  >(null);
+  const [showManualRunTriggerErrorBanner, setShowManualRunTriggerErrorBanner] =
+    useState(false);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const activeLoadRef = useRef<{ abort: () => void } | null>(null);
   const sourcesLoadRef = useRef<{ abort: () => void } | null>(null);
   const initialRunLoadRef = useRef<{ abort: () => void } | null>(null);
+  const manualRunLoadRef = useRef<{ abort: () => void } | null>(null);
+  const isMountedRef = useRef(true);
   const prevIsInitialRunActiveRef = useRef(false);
+  const prevIsManualRunActiveRef = useRef(false);
+  const surfacedManualRunIdRef = useRef<number | null>(null);
+  const lastAutoUnlockDeadlineRef = useRef<string | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
   const scrollRestoredRef = useRef(false);
 
@@ -210,6 +251,36 @@ export function FeedPage() {
   }, [isGuest, status, dispatch]);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const startManualRunStatusFetch = useCallback(
+    (force: boolean) => {
+      if (!isMountedRef.current) {
+        return;
+      }
+      if (force) {
+        manualRunLoadRef.current?.abort();
+        manualRunLoadRef.current = null;
+      } else if (manualRunLoadRef.current !== null) {
+        return;
+      }
+
+      const req = dispatch(fetchManualRunStatusThunk());
+      manualRunLoadRef.current = req;
+      void req.finally(() => {
+        if (manualRunLoadRef.current === req) {
+          manualRunLoadRef.current = null;
+        }
+      });
+    },
+    [dispatch],
+  );
+
+  useEffect(() => {
     return () => {
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
@@ -220,6 +291,8 @@ export function FeedPage() {
       sourcesLoadRef.current = null;
       initialRunLoadRef.current?.abort();
       initialRunLoadRef.current = null;
+      manualRunLoadRef.current?.abort();
+      manualRunLoadRef.current = null;
     };
   }, []);
 
@@ -268,6 +341,101 @@ export function FeedPage() {
     };
   }, [isGuest, authSession, isInitialRunActive, dispatch]);
 
+  // Hydrate manual-run status on authenticated mount (0 requests for guest)
+  useEffect(() => {
+    if (isGuest || !authSession) {
+      return;
+    }
+
+    const req = dispatch(fetchManualRunStatusThunk());
+    manualRunLoadRef.current = req;
+    void req.finally(() => {
+      if (manualRunLoadRef.current === req) {
+        manualRunLoadRef.current = null;
+      }
+    });
+    return () => {
+      req.abort();
+      if (manualRunLoadRef.current === req) {
+        manualRunLoadRef.current = null;
+      }
+    };
+  }, [isGuest, authSession, dispatch]);
+
+  // Visibility-aware 3s polling strictly while manual run is active
+  useEffect(() => {
+    if (isGuest || !authSession || !isManualRunActive) {
+      return;
+    }
+
+    const poll = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      startManualRunStatusFetch(false);
+    };
+
+    const intervalId = window.setInterval(poll, MANUAL_RUN_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        poll();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isGuest, authSession, isManualRunActive, startManualRunStatusFetch]);
+
+  const hasValidManualRunStatus =
+    manualRunStatus !== null &&
+    !Array.isArray(manualRunStatus) &&
+    typeof manualRunStatus.can_run === 'boolean';
+  const validManualRunStatus = hasValidManualRunStatus ? manualRunStatus : null;
+  const manualLastRun = validManualRunStatus?.last_run ?? null;
+
+  // Auto-unlock timer when cooldown or UTC daily quota deadline passes
+  useEffect(() => {
+    if (isGuest || !authSession || !validManualRunStatus) {
+      return;
+    }
+
+    const deadlineIso =
+      validManualRunStatus.block_reason === 'cooldown'
+        ? validManualRunStatus.cooldown_until
+        : validManualRunStatus.block_reason === 'daily_limit'
+          ? validManualRunStatus.daily_quota_resets_at
+          : null;
+
+    if (!deadlineIso) {
+      lastAutoUnlockDeadlineRef.current = null;
+      return;
+    }
+
+    const deadlineMs = Date.parse(deadlineIso);
+    if (Number.isNaN(deadlineMs)) {
+      return;
+    }
+
+    if (lastAutoUnlockDeadlineRef.current === deadlineIso) {
+      return;
+    }
+
+    const delayMs = Math.max(0, deadlineMs - Date.now() + 250);
+    const timerId = window.setTimeout(() => {
+      lastAutoUnlockDeadlineRef.current = deadlineIso;
+      startManualRunStatusFetch(true);
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [isGuest, authSession, validManualRunStatus, startManualRunStatusFetch]);
+
   useEffect(() => {
     if (scrollRestoredRef.current) {
       return;
@@ -293,17 +461,109 @@ export function FeedPage() {
       return;
     }
 
+    if (wasActive && !isInitialRunActive) {
+      startManualRunStatusFetch(true);
+      if (
+        initialRun &&
+        (initialRun.status === 'completed' ||
+          initialRun.status === 'completed_with_warnings' ||
+          initialRun.status === 'failed')
+      ) {
+        reloadAuthFeed();
+      }
+    }
+  }, [
+    isGuest,
+    authSession,
+    isInitialRunActive,
+    initialRun,
+    reloadAuthFeed,
+    startManualRunStatusFetch,
+  ]);
+
+  // Refresh feed on manual run active -> terminal transition preserving search/filters
+  useEffect(() => {
+    const wasActive = prevIsManualRunActiveRef.current;
+    prevIsManualRunActiveRef.current = isManualRunActive;
+
+    if (isGuest || !authSession || !manualLastRun) {
+      return;
+    }
+
     if (
       wasActive &&
-      !isInitialRunActive &&
-      initialRun &&
-      (initialRun.status === 'completed' ||
-        initialRun.status === 'completed_with_warnings' ||
-        initialRun.status === 'failed')
+      !isManualRunActive &&
+      (manualLastRun.status === 'completed_with_warnings' ||
+        (manualLastRun.status === 'completed' && manualLastRun.has_updates))
     ) {
       reloadAuthFeed();
     }
-  }, [isGuest, authSession, isInitialRunActive, initialRun, reloadAuthFeed]);
+  }, [isGuest, authSession, isManualRunActive, manualLastRun, reloadAuthFeed]);
+
+  // Surface each terminal manual run once per user (per-user localStorage marker)
+  useEffect(() => {
+    if (isGuest || !authSession || !manualLastRun || manualLastRun.is_active) {
+      return;
+    }
+
+    const isTerminal =
+      manualLastRun.status === 'completed' ||
+      manualLastRun.status === 'completed_with_warnings' ||
+      manualLastRun.status === 'failed';
+    if (!isTerminal) {
+      return;
+    }
+
+    const lastSeen = manualRunLastSeenMap[String(authSession.userId)] ?? 0;
+    if (
+      manualLastRun.id > lastSeen &&
+      surfacedManualRunIdRef.current !== manualLastRun.id
+    ) {
+      surfacedManualRunIdRef.current = manualLastRun.id;
+      setVisibleTerminalManualRunId(manualLastRun.id);
+      dispatch(
+        markManualRunSeen({
+          userId: authSession.userId,
+          runId: manualLastRun.id,
+        }),
+      );
+    }
+  }, [isGuest, authSession, manualLastRun, manualRunLastSeenMap, dispatch]);
+
+  const handleTriggerManualRun = () => {
+    setVisibleTerminalManualRunId(null);
+    setShowManualRunTriggerErrorBanner(false);
+    dispatch(clearManualRunError());
+    void dispatch(triggerManualRunThunk()).then((action) => {
+      if (
+        !isMountedRef.current ||
+        !triggerManualRunThunk.rejected.match(action) ||
+        action.meta.aborted
+      ) {
+        return;
+      }
+      const payload = action.payload;
+      if (
+        payload?.blockReason === 'active_run' &&
+        payload.activeRunSource === 'manual'
+      ) {
+        startManualRunStatusFetch(true);
+        return;
+      }
+      if (!payload?.blockReason) {
+        setShowManualRunTriggerErrorBanner(true);
+      }
+    });
+  };
+
+  const handleDismissManualRunBanner = () => {
+    setVisibleTerminalManualRunId(null);
+  };
+
+  const handleDismissManualRunError = () => {
+    setShowManualRunTriggerErrorBanner(false);
+    dispatch(clearManualRunError());
+  };
 
   const handleRetryInitialRun = () => {
     dispatch(clearOnboardingError());
@@ -553,12 +813,237 @@ export function FeedPage() {
     showInitialRunActiveBanner &&
     displayedItems.length === 0 &&
     !isSearchOrFiltered;
+  const showManualRunControl = !isGuest && Boolean(authSession);
+  const showManualRunActiveBanner =
+    showManualRunControl && isManualRunActive && !showInitialRunActiveBanner;
+  const showManualRunNoSourcesBanner =
+    showManualRunControl &&
+    !showInitialRunActiveBanner &&
+    !isManualRunActive &&
+    validManualRunStatus?.block_reason === 'no_active_sources';
+  const showManualRunTerminalBanner =
+    showManualRunControl &&
+    !showInitialRunActiveBanner &&
+    !isManualRunActive &&
+    !showManualRunNoSourcesBanner &&
+    manualLastRun !== null &&
+    visibleTerminalManualRunId === manualLastRun.id;
+  const showManualRunSkeleton =
+    showManualRunActiveBanner &&
+    displayedItems.length === 0 &&
+    !isSearchOrFiltered;
   const isCompletedEmptyFeed =
     hasAuthInitialRun &&
     initialRun.status === 'completed' &&
     status === 'succeeded' &&
     displayedItems.length === 0 &&
     !isSearchOrFiltered;
+
+  const isManualRunBlocked =
+    isInitialRunActive ||
+    (validManualRunStatus !== null && !validManualRunStatus.can_run);
+  const isManualRunButtonDisabled =
+    manualRunTriggering || isManualRunActive || isManualRunBlocked;
+
+  const manualRunStatusCaption = (() => {
+    if (!showManualRunControl || manualRunTriggering) {
+      return null;
+    }
+    if (
+      isInitialRunActive ||
+      (validManualRunStatus?.block_reason === 'active_run' &&
+        validManualRunStatus.active_run_source === 'onboarding')
+    ) {
+      return 'Идёт первичная синхронизация';
+    }
+    if (isManualRunActive) {
+      return null;
+    }
+    if (!validManualRunStatus) {
+      return null;
+    }
+    switch (validManualRunStatus.block_reason) {
+      case 'no_active_sources':
+        return 'Нет активных источников';
+      case 'cooldown': {
+        const timeText = formatLocalTimeHHMM(validManualRunStatus.cooldown_until);
+        return timeText
+          ? `Доступно в ${timeText}`
+          : 'Доступно позже';
+      }
+      case 'daily_limit': {
+        const timeText = formatLocalTimeHHMM(
+          validManualRunStatus.daily_quota_resets_at,
+        );
+        return timeText
+          ? `Лимит на сегодня исчерпан (до ${timeText})`
+          : 'Лимит на сегодня исчерпан';
+      }
+      case 'active_run':
+        return 'Обновление уже выполняется';
+      case null:
+        return `Осталось ${validManualRunStatus.daily_runs_remaining} из ${validManualRunStatus.daily_runs_limit} на сегодня`;
+    }
+  })();
+
+  const renderManualRunBanner = () => {
+    if (showManualRunActiveBanner && manualLastRun) {
+      return (
+        <InfoBanner
+          tone="primary"
+          icon={<Loader2 className="size-[18px] animate-spin" strokeWidth={1.9} />}
+          title="Обновление ленты"
+          description={manualLastRun.message}
+        />
+      );
+    }
+
+    if (showManualRunNoSourcesBanner) {
+      return (
+        <InfoBanner
+          tone="info"
+          title="Нет активных источников"
+          description="Добавьте или включите хотя бы один источник, чтобы обновить ленту."
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 px-4"
+              onClick={() => navigate('/sources')}
+            >
+              Мои источники
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (showManualRunTriggerErrorBanner && manualRunError) {
+      return (
+        <InfoBanner
+          tone="danger"
+          title="Не удалось обновить ленту"
+          description={manualRunError}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 border-border-danger bg-surface-elevated px-4 text-status-danger hover:bg-surface-danger"
+              onClick={handleDismissManualRunError}
+            >
+              Скрыть
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (!showManualRunTerminalBanner || !manualLastRun) {
+      return null;
+    }
+
+    if (manualLastRun.status === 'completed' && manualLastRun.has_updates) {
+      return (
+        <InfoBanner
+          tone="success"
+          title="Лента обновлена"
+          description={manualLastRun.message}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 border-border-success bg-surface-elevated px-4 text-status-success hover:bg-surface-success"
+              onClick={handleDismissManualRunBanner}
+            >
+              Скрыть
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (manualLastRun.status === 'completed') {
+      return (
+        <InfoBanner
+          tone="info"
+          title="Новых публикаций нет"
+          description={manualLastRun.message}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 px-4"
+              onClick={handleDismissManualRunBanner}
+            >
+              Скрыть
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (manualLastRun.status === 'completed_with_warnings') {
+      return (
+        <InfoBanner
+          tone="warning"
+          title="Лента обновлена частично"
+          description={manualLastRun.message}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 border-border-warning bg-surface-elevated px-4 text-status-warning hover:bg-surface-warning"
+              onClick={handleDismissManualRunBanner}
+            >
+              Скрыть
+            </Button>
+          }
+        />
+      );
+    }
+
+    if (manualLastRun.status === 'failed') {
+      return (
+        <InfoBanner
+          tone="danger"
+          title="Не удалось обновить ленту"
+          description={manualLastRun.message}
+          action={
+            <div className="flex flex-wrap gap-2">
+              {validManualRunStatus?.can_run && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  className="min-h-11 min-w-11 px-4"
+                  disabled={manualRunTriggering}
+                  onClick={handleTriggerManualRun}
+                >
+                  {manualRunTriggering ? 'Запускаем…' : 'Повторить'}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 min-w-11 border-border-danger bg-surface-elevated px-4 text-status-danger hover:bg-surface-danger"
+                onClick={handleDismissManualRunBanner}
+              >
+                Скрыть
+              </Button>
+            </div>
+          }
+        />
+      );
+    }
+
+    return null;
+  };
 
   const renderInitialRunBanner = () => {
     if (!initialRun || (!showInitialRunActiveBanner && !showInitialRunTerminalBanner)) {
@@ -706,6 +1191,43 @@ export function FeedPage() {
           />
         </form>
 
+        {showManualRunControl && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 shrink-0 gap-2 px-3.5"
+              disabled={isManualRunButtonDisabled}
+              onClick={handleTriggerManualRun}
+            >
+              {isManualRunActive || manualRunTriggering ? (
+                <Loader2
+                  className="size-4 animate-spin"
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+              ) : (
+                <RefreshCw
+                  className="size-4"
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {isManualRunActive || manualRunTriggering
+                  ? 'Обновляем ленту…'
+                  : 'Обновить ленту'}
+              </span>
+            </Button>
+            {manualRunStatusCaption && (
+              <span className="min-w-0 text-caption text-text-muted">
+                {manualRunStatusCaption}
+              </span>
+            )}
+          </div>
+        )}
+
         {hasActiveFilters && (
           <section
             aria-label="Активные фильтры"
@@ -772,7 +1294,11 @@ export function FeedPage() {
 
         {renderInitialRunBanner()}
 
-        {(status === 'loading' || showInitialRunSkeleton) &&
+        {renderManualRunBanner()}
+
+        {(status === 'loading' ||
+          showInitialRunSkeleton ||
+          showManualRunSkeleton) &&
           displayedItems.length === 0 && <FeedSkeleton count={4} />}
 
         {status === 'failed' && displayedItems.length === 0 && (
@@ -861,7 +1387,8 @@ export function FeedPage() {
         {status === 'succeeded' &&
           displayedItems.length === 0 &&
           !isSearchOrFiltered &&
-          !showInitialRunActiveBanner && (
+          !showInitialRunActiveBanner &&
+          !showManualRunActiveBanner && (
             <EmptyState
               variant="empty"
               title={isCompletedEmptyFeed ? 'Свежих публикаций пока нет' : undefined}

@@ -25,6 +25,7 @@ from app.models.user import User
 from app.models.user_initial_run import UserInitialRun
 from app.models.user_interest import UserInterest
 from app.models.user_item_score import UserItemScore
+from app.models.user_manual_run import UserManualRun
 from app.models.user_source import UserSource
 
 __all__ = [
@@ -53,5 +54,6 @@ __all__ = [
     "UserInitialRun",
     "UserInterest",
     "UserItemScore",
+    "UserManualRun",
     "UserSource",
 ]

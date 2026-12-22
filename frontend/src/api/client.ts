@@ -4,6 +4,13 @@ export interface ApiErrorExtra {
   code?: string;
   existingSourceId?: number;
   existingEnabled?: boolean;
+  blockReason?: string;
+  activeRunSource?: 'manual' | 'onboarding' | null;
+  cooldownUntil?: string | null;
+  dailyRunsUsed?: number;
+  dailyRunsLimit?: number;
+  dailyRunsRemaining?: number;
+  dailyQuotaResetsAt?: string;
 }
 
 export class ApiError extends Error {
@@ -14,6 +21,13 @@ export class ApiError extends Error {
   code?: string;
   existingSourceId?: number;
   existingEnabled?: boolean;
+  blockReason?: string;
+  activeRunSource?: 'manual' | 'onboarding' | null;
+  cooldownUntil?: string | null;
+  dailyRunsUsed?: number;
+  dailyRunsLimit?: number;
+  dailyRunsRemaining?: number;
+  dailyQuotaResetsAt?: string;
 
   constructor(
     status: number,
@@ -31,6 +45,13 @@ export class ApiError extends Error {
     this.code = extra?.code;
     this.existingSourceId = extra?.existingSourceId;
     this.existingEnabled = extra?.existingEnabled;
+    this.blockReason = extra?.blockReason;
+    this.activeRunSource = extra?.activeRunSource;
+    this.cooldownUntil = extra?.cooldownUntil;
+    this.dailyRunsUsed = extra?.dailyRunsUsed;
+    this.dailyRunsLimit = extra?.dailyRunsLimit;
+    this.dailyRunsRemaining = extra?.dailyRunsRemaining;
+    this.dailyQuotaResetsAt = extra?.dailyQuotaResetsAt;
   }
 }
 
@@ -141,15 +162,22 @@ function extractErrorDetail(
   return { detail: `Ошибка запроса (${status})` };
 }
 
+function parseNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function parseNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
 function extractStructuredErrorFields(data: unknown): ApiErrorExtra {
   if (typeof data !== 'object' || data === null) {
     return {};
   }
   const record = data as Record<string, unknown>;
-  const code =
-    typeof record.code === 'string' && record.code.trim()
-      ? record.code.trim()
-      : undefined;
+  const code = parseNonEmptyString(record.code);
   const existingSourceId =
     typeof record.existing_source_id === 'number' &&
     Number.isInteger(record.existing_source_id) &&
@@ -160,7 +188,34 @@ function extractStructuredErrorFields(data: unknown): ApiErrorExtra {
     typeof record.existing_enabled === 'boolean'
       ? record.existing_enabled
       : undefined;
-  return { code, existingSourceId, existingEnabled };
+  const blockReason = parseNonEmptyString(record.block_reason);
+  const activeRunSource =
+    record.active_run_source === 'manual' ||
+    record.active_run_source === 'onboarding'
+      ? record.active_run_source
+      : record.active_run_source === null
+        ? null
+        : undefined;
+  const cooldownUntil =
+    record.cooldown_until === null
+      ? null
+      : parseNonEmptyString(record.cooldown_until);
+  const dailyRunsUsed = parseNonNegativeInt(record.daily_runs_used);
+  const dailyRunsLimit = parseNonNegativeInt(record.daily_runs_limit);
+  const dailyRunsRemaining = parseNonNegativeInt(record.daily_runs_remaining);
+  const dailyQuotaResetsAt = parseNonEmptyString(record.daily_quota_resets_at);
+  return {
+    code,
+    existingSourceId,
+    existingEnabled,
+    blockReason,
+    activeRunSource,
+    cooldownUntil,
+    dailyRunsUsed,
+    dailyRunsLimit,
+    dailyRunsRemaining,
+    dailyQuotaResetsAt,
+  };
 }
 
 export async function apiRequest<T>(
