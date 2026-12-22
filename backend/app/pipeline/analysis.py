@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
@@ -140,6 +141,16 @@ class _Counters:
         return AnalysisStats(**asdict(self))
 
 
+@dataclass(slots=True)
+class _AnalysisTiming:
+    started_at: float
+    first_processed_ms: float | None = None
+
+
+def _fmt_ms(value: float | None) -> str:
+    return f"{value:.1f}" if value is not None else "-"
+
+
 async def run_common_analysis(
     *,
     session_factory: SessionFactory,
@@ -179,6 +190,7 @@ async def run_common_analysis(
     )
     send = dispatch if dispatch is not None else _dispatch_relevance
 
+    timing = _AnalysisTiming(started_at=time.perf_counter())
     units, invalid = _select_units(
         session_factory=session_factory,
         repository=analysis_repository,
@@ -196,6 +208,7 @@ async def run_common_analysis(
                 await _process_unit(
                     unit,
                     counters=counters,
+                    timing=timing,
                     session_factory=session_factory,
                     repository=analysis_repository,
                     summarization=summarization,
@@ -209,7 +222,7 @@ async def run_common_analysis(
     logger.info(
         "AI-этап: selected=%s succeeded=%s reused=%s failed=%s skipped=%s "
         "summary_failed=%s importance_failed=%s queue_succeeded=%s queue_failed=%s "
-        "receipt_failed=%s",
+        "receipt_failed=%s first_processed_ms=%s total_ms=%.1f",
         stats.selected,
         stats.succeeded,
         stats.reused,
@@ -220,6 +233,8 @@ async def run_common_analysis(
         stats.queue_succeeded,
         stats.queue_failed,
         stats.receipt_failed,
+        _fmt_ms(timing.first_processed_ms),
+        (time.perf_counter() - timing.started_at) * 1000,
     )
     return stats
 
@@ -378,96 +393,143 @@ async def _process_unit(
     unit: _SelectedUnit,
     *,
     counters: _Counters,
+    timing: _AnalysisTiming,
     session_factory: SessionFactory,
     repository: ContentUnitAnalysisRepository,
     summarization: SummarizationService,
     importance: ImportanceService,
     dispatch: Dispatch,
 ) -> None:
+    t_unit = time.perf_counter()
+    summary_ms: float | None = None
+    importance_ms: float | None = None
+    commit_ms: float | None = None
+    dispatch_ms: float | None = None
+    unit_status = "failed"
     summary = unit.summary
     importance_result = unit.importance
     reused = True
 
-    if unit.needs_analysis:
-        use_case = ContentUnitAnalysisUseCase(
-            session_factory=session_factory,
-            kind=unit.kind,
-            repository=repository,
-            summarization_service=summarization,
-            importance_service=importance,
-        )
-        summary_step = await _request_step(use_case, unit, AnalysisOperation.SUMMARY, counters)
-        if summary_step is None:
-            return
-        importance_step = await _request_step(
-            use_case, unit, AnalysisOperation.IMPORTANCE, counters
-        )
-        if importance_step is None:
-            return
-        if not isinstance(summary_step.result, SummaryResult) or not isinstance(
-            importance_step.result, ImportanceResult
-        ):
-            counters.failed += 1
-            _log_unit(unit, "нет результата", AnalysisStatus.FAILED)
-            return
-        summary = summary_step.result
-        importance_result = importance_step.result
-        reused = bool(summary_step.reused) and bool(importance_step.reused)
-
-    if summary is None or importance_result is None:
-        counters.failed += 1
-        _log_unit(unit, "нет актуальных результатов", AnalysisStatus.FAILED)
-        return
-
-    # 1. Подтверждение `processed` и commit — до постановки в брокер.
-    marked = _confirm_processed(
-        unit,
-        summary=summary,
-        importance=importance_result,
-        session_factory=session_factory,
-        repository=repository,
-    )
-    if not marked:
-        counters.failed += 1
-        _log_unit(unit, "изменилась до подтверждения", AnalysisStatus.STALE_CANDIDATE)
-        return
-
-    # 2. Ровно одна постановка на единицу.
     try:
-        dispatch(unit.kind, unit.unit_id)
-    except Exception:
-        # Результаты и `processed` остаются; квитанции нет, поэтому следующий
-        # запуск повторит только постановку без платных вызовов.
-        counters.failed += 1
-        counters.queue_failed += 1
-        logger.warning(
-            "AI-этап: постановка персональной оценки не удалась kind=%s unit_id=%s",
+        if unit.needs_analysis:
+            use_case = ContentUnitAnalysisUseCase(
+                session_factory=session_factory,
+                kind=unit.kind,
+                repository=repository,
+                summarization_service=summarization,
+                importance_service=importance,
+            )
+            t_step = time.perf_counter()
+            try:
+                summary_step = await _request_step(
+                    use_case, unit, AnalysisOperation.SUMMARY, counters
+                )
+            finally:
+                summary_ms = (time.perf_counter() - t_step) * 1000
+            if summary_step is None:
+                unit_status = "summary_failed"
+                return
+            t_step = time.perf_counter()
+            try:
+                importance_step = await _request_step(
+                    use_case, unit, AnalysisOperation.IMPORTANCE, counters
+                )
+            finally:
+                importance_ms = (time.perf_counter() - t_step) * 1000
+            if importance_step is None:
+                unit_status = "importance_failed"
+                return
+            if not isinstance(summary_step.result, SummaryResult) or not isinstance(
+                importance_step.result, ImportanceResult
+            ):
+                counters.failed += 1
+                _log_unit(unit, "нет результата", AnalysisStatus.FAILED)
+                return
+            summary = summary_step.result
+            importance_result = importance_step.result
+            reused = bool(summary_step.reused) and bool(importance_step.reused)
+
+        if summary is None or importance_result is None:
+            counters.failed += 1
+            _log_unit(unit, "нет актуальных результатов", AnalysisStatus.FAILED)
+            return
+
+        # 1. Подтверждение `processed` и commit — до постановки в брокер.
+        t_commit = time.perf_counter()
+        marked = _confirm_processed(
+            unit,
+            summary=summary,
+            importance=importance_result,
+            session_factory=session_factory,
+            repository=repository,
+        )
+        commit_ms = (time.perf_counter() - t_commit) * 1000
+        if not marked:
+            counters.failed += 1
+            unit_status = AnalysisStatus.STALE_CANDIDATE.value
+            _log_unit(unit, "изменилась до подтверждения", AnalysisStatus.STALE_CANDIDATE)
+            return
+        if timing.first_processed_ms is None:
+            timing.first_processed_ms = (time.perf_counter() - timing.started_at) * 1000
+
+        # 2. Ровно одна постановка на единицу.
+        t_dispatch = time.perf_counter()
+        try:
+            dispatch(unit.kind, unit.unit_id)
+        except Exception:
+            # Результаты и `processed` остаются; квитанции нет, поэтому следующий
+            # запуск повторит только постановку без платных вызовов.
+            dispatch_ms = (time.perf_counter() - t_dispatch) * 1000
+            counters.failed += 1
+            counters.queue_failed += 1
+            unit_status = "queue_failed"
+            logger.warning(
+                "AI-этап: постановка персональной оценки не удалась kind=%s unit_id=%s",
+                unit.kind,
+                unit.unit_id,
+            )
+            return
+        dispatch_ms = (time.perf_counter() - t_dispatch) * 1000
+        counters.queue_succeeded += 1
+
+        # 3. Квитанция успешной постановки в отдельной короткой транзакции.
+        receipted = _record_receipt(
+            unit,
+            summary=summary,
+            session_factory=session_factory,
+            repository=repository,
+        )
+        if not receipted:
+            counters.failed += 1
+            counters.receipt_failed += 1
+            unit_status = "receipt_failed"
+            logger.warning(
+                "AI-этап: квитанция постановки не записана kind=%s unit_id=%s",
+                unit.kind,
+                unit.unit_id,
+            )
+            return
+
+        counters.succeeded += 1
+        if reused:
+            counters.reused += 1
+        unit_status = "reused" if reused else "succeeded"
+    finally:
+        now = time.perf_counter()
+        logger.info(
+            "AI-этап тайминг единицы: kind=%s unit_id=%s status=%s "
+            "summary_ms=%s importance_ms=%s commit_ms=%s dispatch_ms=%s "
+            "total_ms=%.1f elapsed_since_start_ms=%.1f",
             unit.kind,
             unit.unit_id,
+            unit_status,
+            _fmt_ms(summary_ms),
+            _fmt_ms(importance_ms),
+            _fmt_ms(commit_ms),
+            _fmt_ms(dispatch_ms),
+            (now - t_unit) * 1000,
+            (now - timing.started_at) * 1000,
         )
-        return
-    counters.queue_succeeded += 1
-
-    # 3. Квитанция успешной постановки в отдельной короткой транзакции.
-    receipted = _record_receipt(
-        unit,
-        summary=summary,
-        session_factory=session_factory,
-        repository=repository,
-    )
-    if not receipted:
-        counters.failed += 1
-        counters.receipt_failed += 1
-        logger.warning(
-            "AI-этап: квитанция постановки не записана kind=%s unit_id=%s",
-            unit.kind,
-            unit.unit_id,
-        )
-        return
-
-    counters.succeeded += 1
-    if reused:
-        counters.reused += 1
 
 
 def _confirm_processed(

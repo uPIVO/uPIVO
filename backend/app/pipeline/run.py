@@ -495,18 +495,49 @@ def _normalize_and_cluster(
     dry_run: bool,
     source_ids: Collection[int] | None = None,
 ) -> tuple[NormalizeStats, list[ClusterView], int]:
+    t_total = time.perf_counter()
     with session_factory() as session:
+        t0 = time.perf_counter()
         if source_ids is None:
             stats = normalize_pending(session, limit=limit)
         else:
             stats = normalize_pending(session, limit=limit, source_ids=source_ids)
-        _extract_entities(session)
+        normalize_ms = (time.perf_counter() - t0) * 1000
+
+        t0 = time.perf_counter()
+        entities_changed = _extract_entities(session)
+        entities_ms = (time.perf_counter() - t0) * 1000
+
+        t0 = time.perf_counter()
         views, unclustered = cluster_feed(session, write=not dry_run)
+        cluster_ms = (time.perf_counter() - t0) * 1000
+
+        t0 = time.perf_counter()
         if dry_run:
             session.rollback()
         else:
             # Общий AI-этап запускается после commit вызывающей стороной.
             session.commit()
+        commit_ms = (time.perf_counter() - t0) * 1000
+
+        logger.info(
+            "Тайминг нормализации и кластеризации: dry_run=%s normalize_ms=%.1f "
+            "entities_ms=%.1f cluster_ms=%.1f commit_ms=%.1f total_ms=%.1f "
+            "normalized=%s normalize_failed=%s normalize_skipped=%s "
+            "entities_changed=%s clusters=%s unclustered=%s",
+            dry_run,
+            normalize_ms,
+            entities_ms,
+            cluster_ms,
+            commit_ms,
+            (time.perf_counter() - t_total) * 1000,
+            stats.processed,
+            stats.failed,
+            stats.skipped,
+            entities_changed,
+            len(views),
+            unclustered,
+        )
         return stats, views, unclustered
 
 

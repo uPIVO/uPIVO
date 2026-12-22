@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -71,10 +72,29 @@ async def sync_source(
         external_id = source.external_id
 
     batch_limit = limit if limit is not None else DEFAULT_MEDIA_COMMENTS_BATCH_LIMIT
+    t_total = time.perf_counter()
+    fetch_ms: float | None = None
+    media_comments_ms: float | None = None
+
+    def _log_sync(result: SourceSyncResult) -> SourceSyncResult:
+        logger.info(
+            "Тайминг синхронизации источника: source_id=%s type=%s status=%s "
+            "fetch_ms=%s media_comments_ms=%s total_ms=%.1f saved=%s",
+            result.source_id,
+            result.source_type,
+            result.status,
+            f"{fetch_ms:.1f}" if fetch_ms is not None else "-",
+            f"{media_comments_ms:.1f}" if media_comments_ms is not None else "-",
+            (time.perf_counter() - t_total) * 1000,
+            result.saved,
+        )
+        return result
+
     try:
         if source_type is SourceType.YOUTUBE:
             # HTTP-запросы (RSS и субтитры) идут вне пишущей транзакции: кэш
             # расшифровок читается в отдельных коротких сессиях фабрики.
+            t_fetch = time.perf_counter()
             fetch = YouTubeConnector().fetch(
                 url, limit=limit or DEFAULT_LIMIT, session_factory=factory
             )
@@ -82,56 +102,78 @@ async def sync_source(
                 source = session.get(Source, source_id)
                 stats = persist_fetch(session, fetch, source=source)
                 session.commit()
+            fetch_ms = (time.perf_counter() - t_fetch) * 1000
+            t_mc = time.perf_counter()
             await _collect_media_and_comments_for_source(
                 factory,
                 source_id=source_id,
                 source_type=source_type,
                 batch_limit=batch_limit,
             )
-            return SourceSyncResult(
-                source_id, source_type.value, "collected" if fetch.items else "empty",
-                fetched=len(fetch.items), saved=stats.inserted + stats.updated,
-                inserted=stats.inserted, updated=stats.updated,
+            media_comments_ms = (time.perf_counter() - t_mc) * 1000
+            return _log_sync(
+                SourceSyncResult(
+                    source_id, source_type.value, "collected" if fetch.items else "empty",
+                    fetched=len(fetch.items), saved=stats.inserted + stats.updated,
+                    inserted=stats.inserted, updated=stats.updated,
+                )
             )
 
         if source_type is SourceType.HABR:
             if not is_supported_habr_rss_url(url):
-                return SourceSyncResult(
-                    source_id, source_type.value, "skipped", reason="unsupported Habr URL"
+                return _log_sync(
+                    SourceSyncResult(
+                        source_id, source_type.value, "skipped", reason="unsupported Habr URL"
+                    )
                 )
+            t_fetch = time.perf_counter()
             with factory() as session:
                 stats = await HabrService(session).sync_publications(
                     limit=limit, source_id=source_id, rss_url=url
                 )
+            fetch_ms = (time.perf_counter() - t_fetch) * 1000
+            t_mc = time.perf_counter()
             await _collect_media_and_comments_for_source(
                 factory,
                 source_id=source_id,
                 source_type=source_type,
                 batch_limit=batch_limit,
             )
-            return SourceSyncResult(
-                source_id, source_type.value, "collected" if stats.fetched else "empty",
-                fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
+            media_comments_ms = (time.perf_counter() - t_mc) * 1000
+            return _log_sync(
+                SourceSyncResult(
+                    source_id, source_type.value, "collected" if stats.fetched else "empty",
+                    fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
+                )
             )
 
         if source_type is SourceType.REDDIT:
             if not external_id:
-                return SourceSyncResult(
-                    source_id, source_type.value, "skipped", reason="missing subreddit"
+                return _log_sync(
+                    SourceSyncResult(
+                        source_id, source_type.value, "skipped", reason="missing subreddit"
+                    )
                 )
+            t_fetch = time.perf_counter()
             stats = sync_reddit(factory, external_id, limit=limit)
+            fetch_ms = (time.perf_counter() - t_fetch) * 1000
+            t_mc = time.perf_counter()
             await _collect_media_and_comments_for_source(
                 factory,
                 source_id=source_id,
                 source_type=source_type,
                 batch_limit=batch_limit,
             )
-            return SourceSyncResult(
-                source_id, source_type.value, "collected" if stats.fetched else "empty",
-                fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
+            media_comments_ms = (time.perf_counter() - t_mc) * 1000
+            return _log_sync(
+                SourceSyncResult(
+                    source_id, source_type.value, "collected" if stats.fetched else "empty",
+                    fetched=stats.fetched, saved=stats.saved, inserted=stats.saved, updated=0,
+                )
             )
 
         if source_type is SourceType.TELEGRAM:
+            t_fetch = time.perf_counter()
             async with TelegramConnector() as connector:
                 channel = await connector.resolve_channel(url)
                 channel_values = map_channel(channel)
@@ -144,12 +186,20 @@ async def sync_source(
                             source.name = channel_values["name"]
                         external_id = source.external_id
                 if external_id != channel_values["external_id"]:
-                    return SourceSyncResult(
-                        source_id, source_type.value, "failed", reason="Telegram source ID mismatch"
+                    fetch_ms = (time.perf_counter() - t_fetch) * 1000
+                    return _log_sync(
+                        SourceSyncResult(
+                            source_id,
+                            source_type.value,
+                            "failed",
+                            reason="Telegram source ID mismatch",
+                        )
                     )
                 fetched, _cursor = await sync_telegram_channel(
                     channel, connector, factory, limit=limit
                 )
+                fetch_ms = (time.perf_counter() - t_fetch) * 1000
+                t_mc = time.perf_counter()
                 await _collect_media_and_comments_for_source(
                     factory,
                     source_id=source_id,
@@ -158,18 +208,25 @@ async def sync_source(
                     telegram_channel=channel,
                     batch_limit=batch_limit,
                 )
+                media_comments_ms = (time.perf_counter() - t_mc) * 1000
             # Telegram's existing service returns upsert count, not an insert/update split.
-            return SourceSyncResult(
-                source_id, source_type.value, "collected" if fetched else "empty",
-                fetched=fetched, saved=fetched,
+            return _log_sync(
+                SourceSyncResult(
+                    source_id, source_type.value, "collected" if fetched else "empty",
+                    fetched=fetched, saved=fetched,
+                )
             )
 
-        return SourceSyncResult(
-            source_id, source_type.value, "skipped", reason="unsupported source type"
+        return _log_sync(
+            SourceSyncResult(
+                source_id, source_type.value, "skipped", reason="unsupported source type"
+            )
         )
     except Exception as exc:
         logger.exception("Source %s sync failed", source_id)
-        return SourceSyncResult(source_id, source_type.value, "failed", reason=type(exc).__name__)
+        return _log_sync(
+            SourceSyncResult(source_id, source_type.value, "failed", reason=type(exc).__name__)
+        )
 
 
 async def sync_active_sources(
@@ -250,10 +307,18 @@ async def _collect_media_and_comments_for_source(
 
     settings = get_settings()
     yt_api_key = settings.youtube_api_key.get_secret_value()
+    total_images_ms = 0.0
+    total_comments_ms = 0.0
+    images_saved = 0
+    comments_saved = 0
 
     for item_id, ext_id, payload in snapshots:
         image_candidates: list[RawImageCandidate] = []
         raw_comments: list[RawComment] = []
+        item_images_ms = 0.0
+        item_comments_ms = 0.0
+        item_images_saved = 0
+        item_comments_saved = 0
 
         try:
             if source_type is SourceType.YOUTUBE:
@@ -261,18 +326,30 @@ async def _collect_media_and_comments_for_source(
                 if isinstance(thumb, str) and thumb:
                     image_candidates = [RawImageCandidate(source_url=thumb)]
                 if yt_api_key:
-                    raw_comments = fetch_youtube_comments(ext_id, api_key=yt_api_key)
+                    t_c = time.perf_counter()
+                    try:
+                        raw_comments = fetch_youtube_comments(ext_id, api_key=yt_api_key)
+                    finally:
+                        item_comments_ms += (time.perf_counter() - t_c) * 1000
 
             elif source_type is SourceType.HABR:
                 urls = HabrClient.extract_image_urls(payload if isinstance(payload, dict) else None)
                 image_candidates = [RawImageCandidate(source_url=u) for u in urls]
-                raw_comments = await HabrClient().get_article_comments(ext_id)
+                t_c = time.perf_counter()
+                try:
+                    raw_comments = await HabrClient().get_article_comments(ext_id)
+                finally:
+                    item_comments_ms += (time.perf_counter() - t_c) * 1000
 
             elif source_type is SourceType.REDDIT:
                 urls = extract_reddit_image_urls(payload if isinstance(payload, dict) else None)
                 image_candidates = [RawImageCandidate(source_url=u) for u in urls]
-                with RedditClient() as rc:
-                    raw_comments = rc.fetch_post_comments(ext_id)
+                t_c = time.perf_counter()
+                try:
+                    with RedditClient() as rc:
+                        raw_comments = rc.fetch_post_comments(ext_id)
+                finally:
+                    item_comments_ms += (time.perf_counter() - t_c) * 1000
 
             elif (
                 source_type is SourceType.TELEGRAM
@@ -283,15 +360,23 @@ async def _collect_media_and_comments_for_source(
                 if not msg_ids and isinstance(payload, dict) and payload.get("message_id"):
                     msg_ids = [payload["message_id"]]
                 if isinstance(msg_ids, list) and msg_ids:
-                    photos = await telegram_connector.download_post_photos(
-                        telegram_channel,  # type: ignore[arg-type]
-                        [int(m) for m in msg_ids],
-                    )
+                    t_i = time.perf_counter()
+                    try:
+                        photos = await telegram_connector.download_post_photos(
+                            telegram_channel,  # type: ignore[arg-type]
+                            [int(m) for m in msg_ids],
+                        )
+                    finally:
+                        item_images_ms += (time.perf_counter() - t_i) * 1000
                     image_candidates = [RawImageCandidate(raw_bytes=b) for b in photos]
-                    raw_comments = await telegram_connector.fetch_post_comments(
-                        telegram_channel,  # type: ignore[arg-type]
-                        int(msg_ids[-1]),
-                    )
+                    t_c = time.perf_counter()
+                    try:
+                        raw_comments = await telegram_connector.fetch_post_comments(
+                            telegram_channel,  # type: ignore[arg-type]
+                            int(msg_ids[-1]),
+                        )
+                    finally:
+                        item_comments_ms += (time.perf_counter() - t_c) * 1000
         except Exception as exc:
             logger.warning(
                 "Ошибка первичного сбора медиа/комментариев для feed_item_id=%s (%s): %s",
@@ -303,9 +388,22 @@ async def _collect_media_and_comments_for_source(
         try:
             with factory() as session:
                 if image_candidates:
-                    ingest_item_images(session, feed_item_id=item_id, candidates=image_candidates)
+                    t_i = time.perf_counter()
+                    try:
+                        saved_images = ingest_item_images(
+                            session, feed_item_id=item_id, candidates=image_candidates
+                        )
+                        item_images_saved = len(saved_images)
+                    finally:
+                        item_images_ms += (time.perf_counter() - t_i) * 1000
                 if raw_comments:
-                    upsert_item_comments(session, feed_item_id=item_id, raw_comments=raw_comments)
+                    t_c = time.perf_counter()
+                    try:
+                        item_comments_saved = upsert_item_comments(
+                            session, feed_item_id=item_id, raw_comments=raw_comments
+                        )
+                    finally:
+                        item_comments_ms += (time.perf_counter() - t_c) * 1000
                 item_row = session.get(FeedItem, item_id)
                 if item_row is not None:
                     item_row.last_comments_synced_at = datetime.now(UTC)
@@ -316,3 +414,31 @@ async def _collect_media_and_comments_for_source(
                 item_id,
                 exc,
             )
+
+        total_images_ms += item_images_ms
+        total_comments_ms += item_comments_ms
+        images_saved += item_images_saved
+        comments_saved += item_comments_saved
+        logger.info(
+            "Тайминг медиа/комментариев элемента: source_id=%s type=%s item_id=%s "
+            "images_ms=%.1f comments_ms=%.1f images_count=%s comments_count=%s",
+            source_id,
+            source_type.value,
+            item_id,
+            item_images_ms,
+            item_comments_ms,
+            item_images_saved,
+            item_comments_saved,
+        )
+
+    logger.info(
+        "Тайминг медиа/комментариев источника: source_id=%s type=%s items=%s "
+        "images_ms=%.1f comments_ms=%.1f images_saved=%s comments_saved=%s",
+        source_id,
+        source_type.value,
+        len(snapshots),
+        total_images_ms,
+        total_comments_ms,
+        images_saved,
+        comments_saved,
+    )

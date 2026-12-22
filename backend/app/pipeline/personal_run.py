@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -206,32 +207,83 @@ async def run_personal_pipeline(
     do_normalize = normalize_fn if normalize_fn is not None else _normalize_and_cluster
     context = run_context if run_context is not None else f"user_id={user_id}"
 
+    run_started = time.perf_counter()
+    lock_acquire_ms: float | None = None
+    collect_ms: float | None = None
+    normalize_cluster_ms: float | None = None
+    common_analysis_ms: float | None = None
+    community_opinion_ms: float | None = None
+    personal_relevance_ms: float | None = None
+    ready_units_count = 0
+    counters = PersonalRunCounters()
+    outcome_status = "unknown"
+    outcome_reason: str | None = None
+
+    def _log_timing(status: str, reason_code: str | None) -> None:
+        logger.info(
+            "Тайминг %s: %s status=%s reason_code=%s "
+            "lock_acquire_ms=%s collect_ms=%s normalize_cluster_ms=%s "
+            "common_analysis_ms=%s community_opinion_ms=%s personal_relevance_ms=%s "
+            "total_ms=%.1f sources_total=%s items_collected=%s items_analyzed=%s "
+            "items_reused=%s ready_units=%s",
+            run_label,
+            context,
+            status,
+            reason_code or "-",
+            _fmt_ms(lock_acquire_ms),
+            _fmt_ms(collect_ms),
+            _fmt_ms(normalize_cluster_ms),
+            _fmt_ms(common_analysis_ms),
+            _fmt_ms(community_opinion_ms),
+            _fmt_ms(personal_relevance_ms),
+            (time.perf_counter() - run_started) * 1000,
+            counters.sources_total,
+            counters.items_collected,
+            counters.items_analyzed,
+            counters.items_reused,
+            ready_units_count,
+        )
+
+    def _record_result(result: PersonalRunResult) -> PersonalRunResult:
+        nonlocal outcome_status, outcome_reason
+        outcome_status = result.status
+        outcome_reason = result.reason_code
+        return result
+
     # Не берём общую блокировку и не запускаем сбор, если запись уже устарела.
     if not adapter.is_queued(factory):
-        return _stale_result(
+        result = _stale_result(
             user_id, stale_status=stale_status, run_label=run_label, context=context
         )
+        _log_timing(result.status, result.reason_code)
+        return result
 
     active_source_ids = _load_active_source_ids(factory, user_id)
     if not active_source_ids:
-        return _finalize_or_stale(
+        result = _finalize_or_stale(
             factory,
             adapter,
             user_id,
             status=empty_sources_status,
             reason_code="no_active_sources",
-            counters=PersonalRunCounters(sources_total=0),
+            counters=counters,
             stale_status=stale_status,
             run_label=run_label,
             context=context,
         )
+        _log_timing(result.status, result.reason_code)
+        return result
 
     run_lock = _resolve_lock(lock, factory)
-    if not run_lock.acquire():
+    t_lock = time.perf_counter()
+    acquired = run_lock.acquire()
+    lock_acquire_ms = (time.perf_counter() - t_lock) * 1000
+    if not acquired:
         logger.info("Запуск отложен (блокировка занята) [%s]: %s", run_label, context)
+        _log_timing("lock_busy", "waiting_for_lock")
         raise PipelineLockBusy("skipped_locked: общий проход конвейера уже выполняется")
 
-    counters = PersonalRunCounters(sources_total=len(active_source_ids))
+    counters.sources_total = len(active_source_ids)
     claimed = False
     try:
         claimed = adapter.claim(
@@ -240,46 +292,56 @@ async def run_personal_pipeline(
             task_id=task_id,
         )
         if not claimed:
-            return _stale_result(
-                user_id, stale_status=stale_status, run_label=run_label, context=context
+            return _record_result(
+                _stale_result(
+                    user_id, stale_status=stale_status, run_label=run_label, context=context
+                )
             )
 
         # Повторно проверяем активные источники после захвата блокировки.
         active_source_ids = _load_active_source_ids(factory, user_id)
         if not active_source_ids:
             counters.sources_total = 0
-            return _finalize_or_stale(
-                factory,
-                adapter,
-                user_id,
-                status=empty_sources_status,
-                reason_code="no_active_sources",
-                counters=counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _finalize_or_stale(
+                    factory,
+                    adapter,
+                    user_id,
+                    status=empty_sources_status,
+                    reason_code="no_active_sources",
+                    counters=counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         counters.sources_total = len(active_source_ids)
 
         # 1. Сбор публикаций только по активным источникам пользователя.
         ensure_lock(run_lock)
-        collected = await run_with_lock_watchdog(
-            run_lock,
-            do_collect(str(user_id), session_factory=factory, limit=source_limit),
-        )
+        t_collect = time.perf_counter()
+        try:
+            collected = await run_with_lock_watchdog(
+                run_lock,
+                do_collect(str(user_id), session_factory=factory, limit=source_limit),
+            )
+        finally:
+            collect_ms = (time.perf_counter() - t_collect) * 1000
         if not collected.outcomes:
             counters.sources_total = 0
-            return _finalize_or_stale(
-                factory,
-                adapter,
-                user_id,
-                status=empty_sources_status,
-                reason_code="no_active_sources",
-                counters=counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _finalize_or_stale(
+                    factory,
+                    adapter,
+                    user_id,
+                    status=empty_sources_status,
+                    reason_code="no_active_sources",
+                    counters=counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         counters.sources_total = len(collected.outcomes)
@@ -287,44 +349,54 @@ async def run_personal_pipeline(
         counters.sources_failed = collected.failed
         counters.items_collected = sum(row.saved for row in collected.outcomes)
         if not adapter.touch(factory, counters):
-            return _stale_result(
-                user_id,
-                counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _stale_result(
+                    user_id,
+                    counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         if counters.sources_total > 0 and counters.sources_failed == counters.sources_total:
-            return _finalize_or_stale(
-                factory,
-                adapter,
-                user_id,
-                status="failed",
-                reason_code="all_sources_failed",
-                counters=counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _finalize_or_stale(
+                    factory,
+                    adapter,
+                    user_id,
+                    status="failed",
+                    reason_code="all_sources_failed",
+                    counters=counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         effective_source_ids = frozenset(row.source_id for row in collected.outcomes)
 
         # 2. Нормализация публикаций активных источников пользователя, сущности и склейка.
         ensure_lock(run_lock)
-        normalize_stats, _views, _unclustered = do_normalize(
-            factory,
-            limit=_normalize_limit(source_limit, counters.sources_total),
-            dry_run=False,
-            source_ids=effective_source_ids,
-        )
+        t_normalize = time.perf_counter()
+        try:
+            normalize_stats, _views, _unclustered = do_normalize(
+                factory,
+                limit=_normalize_limit(source_limit, counters.sources_total),
+                dry_run=False,
+                source_ids=effective_source_ids,
+            )
+        finally:
+            normalize_cluster_ms = (time.perf_counter() - t_normalize) * 1000
         if not adapter.touch(factory, counters):
-            return _stale_result(
-                user_id,
-                counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _stale_result(
+                    user_id,
+                    counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         # 3. Source-scoped общий AI-этап с переиспользованием уже готовых единиц.
@@ -348,10 +420,14 @@ async def run_personal_pipeline(
             analysis_kwargs["summarization_service"] = summarization_service
         if importance_service is not None:
             analysis_kwargs["importance_service"] = importance_service
-        analysis_stats = await run_with_lock_watchdog(
-            run_lock,
-            run_common_analysis(**analysis_kwargs),
-        )
+        t_analysis = time.perf_counter()
+        try:
+            analysis_stats = await run_with_lock_watchdog(
+                run_lock,
+                run_common_analysis(**analysis_kwargs),
+            )
+        finally:
+            common_analysis_ms = (time.perf_counter() - t_analysis) * 1000
         ensure_lock(run_lock)
 
         ready_units = _load_unit_refs(
@@ -360,18 +436,21 @@ async def run_personal_pipeline(
             limit=ai_limit,
             require_processed_and_importance=False,
         )
+        ready_units_count = len(ready_units)
         counters.items_analyzed = max(0, analysis_stats.succeeded - analysis_stats.reused)
         counters.items_reused = max(
             analysis_stats.reused,
-            min(pre_ready_count, max(0, len(ready_units) - counters.items_analyzed)),
+            min(pre_ready_count, max(0, ready_units_count - counters.items_analyzed)),
         )
         if not adapter.touch(factory, counters):
-            return _stale_result(
-                user_id,
-                counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _stale_result(
+                    user_id,
+                    counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         if (
@@ -379,38 +458,46 @@ async def run_personal_pipeline(
             and analysis_stats.succeeded == 0
             and analysis_stats.failed > 0
         ):
-            return _finalize_or_stale(
-                factory,
-                adapter,
-                user_id,
-                status="failed",
-                reason_code="ai_provider_failed",
-                counters=counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _finalize_or_stale(
+                    factory,
+                    adapter,
+                    user_id,
+                    status="failed",
+                    reason_code="ai_provider_failed",
+                    counters=counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
 
         # 4. «Мнение общества» для свежих видимых единиц пользователя (до ai_limit).
         if ready_units:
             ensure_lock(run_lock)
             opinion = opinion_service or CommunityOpinionService(factory)
-            counters.opinion_failed = await run_with_lock_watchdog(
-                run_lock,
-                _run_community_opinions(
-                    opinion,
-                    ready_units,
-                    concurrency=enrichment_concurrency,
-                    run_label=run_label,
-                ),
-            )
+            t_opinion = time.perf_counter()
+            try:
+                counters.opinion_failed = await run_with_lock_watchdog(
+                    run_lock,
+                    _run_community_opinions(
+                        opinion,
+                        ready_units,
+                        concurrency=enrichment_concurrency,
+                        run_label=run_label,
+                    ),
+                )
+            finally:
+                community_opinion_ms = (time.perf_counter() - t_opinion) * 1000
             if not adapter.touch(factory, counters):
-                return _stale_result(
-                    user_id,
-                    counters,
-                    stale_status=stale_status,
-                    run_label=run_label,
-                    context=context,
+                return _record_result(
+                    _stale_result(
+                        user_id,
+                        counters,
+                        stale_status=stale_status,
+                        run_label=run_label,
+                        context=context,
+                    )
                 )
 
         # 5. Синхронная персональная релевантность до перевода в терминальный статус.
@@ -427,16 +514,22 @@ async def run_personal_pipeline(
                     if relevance_service is not None
                     else _build_relevance_service(factory if uses_custom_factory else None)
                 )
-                counters.relevance_failed, counters.scores_updated = await run_with_lock_watchdog(
-                    run_lock,
-                    _run_personal_relevance(
-                        rel_service,
-                        user_id,
-                        ready_units,
-                        concurrency=enrichment_concurrency,
-                        run_label=run_label,
-                    ),
-                )
+                t_rel = time.perf_counter()
+                try:
+                    counters.relevance_failed, counters.scores_updated = (
+                        await run_with_lock_watchdog(
+                            run_lock,
+                            _run_personal_relevance(
+                                rel_service,
+                                user_id,
+                                ready_units,
+                                concurrency=enrichment_concurrency,
+                                run_label=run_label,
+                            ),
+                        )
+                    )
+                finally:
+                    personal_relevance_ms = (time.perf_counter() - t_rel) * 1000
                 ensure_lock(run_lock)
 
         status, reason_code = _classify_outcome(
@@ -444,54 +537,67 @@ async def run_personal_pipeline(
             normalize=normalize_stats,
             analysis=analysis_stats,
         )
-        return _finalize_or_stale(
-            factory,
-            adapter,
-            user_id,
-            status=status,
-            reason_code=reason_code,
-            counters=counters,
-            stale_status=stale_status,
-            run_label=run_label,
-            context=context,
+        return _record_result(
+            _finalize_or_stale(
+                factory,
+                adapter,
+                user_id,
+                status=status,
+                reason_code=reason_code,
+                counters=counters,
+                stale_status=stale_status,
+                run_label=run_label,
+                context=context,
+            )
         )
     except PipelineLockBusy:
+        outcome_status = "lock_busy"
+        outcome_reason = "waiting_for_lock"
         raise
     except PipelineLockLost:
         logger.warning("Потеряна общая блокировка во время %s: %s", run_label, context)
         if claimed:
-            return _finalize_or_stale(
-                factory,
-                adapter,
-                user_id,
-                status="failed",
-                reason_code="lock_lost",
-                counters=counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _finalize_or_stale(
+                    factory,
+                    adapter,
+                    user_id,
+                    status="failed",
+                    reason_code="lock_lost",
+                    counters=counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
-        return _stale_result(
-            user_id, counters, stale_status=stale_status, run_label=run_label, context=context
+        return _record_result(
+            _stale_result(
+                user_id, counters, stale_status=stale_status, run_label=run_label, context=context
+            )
         )
     except Exception:
         logger.exception("Непредвиденная ошибка %s: %s", run_label, context)
         if claimed:
-            return _finalize_or_stale(
-                factory,
-                adapter,
-                user_id,
-                status="failed",
-                reason_code="internal_error",
-                counters=counters,
-                stale_status=stale_status,
-                run_label=run_label,
-                context=context,
+            return _record_result(
+                _finalize_or_stale(
+                    factory,
+                    adapter,
+                    user_id,
+                    status="failed",
+                    reason_code="internal_error",
+                    counters=counters,
+                    stale_status=stale_status,
+                    run_label=run_label,
+                    context=context,
+                )
             )
-        return _stale_result(
-            user_id, counters, stale_status=stale_status, run_label=run_label, context=context
+        return _record_result(
+            _stale_result(
+                user_id, counters, stale_status=stale_status, run_label=run_label, context=context
+            )
         )
     finally:
+        _log_timing(outcome_status, outcome_reason)
         run_lock.release()
 
 
@@ -745,6 +851,10 @@ def _finalize_or_stale(
         opinion_failed=counters.opinion_failed,
         relevance_failed=counters.relevance_failed,
     )
+
+
+def _fmt_ms(value: float | None) -> str:
+    return f"{value:.1f}" if value is not None else "-"
 
 
 def _stale_result(
