@@ -269,8 +269,10 @@ class RedditClient:
                         context = detail or read_error
                         suffix = f": {context}" if context else ""
                         message = f"Arctic Shift вернул HTTP {status}{suffix}"
-                        retryable = status == 429 or (
-                            status == 422 and _is_retryable_timeout(detail)
+                        retryable = (
+                            status == 429
+                            or 500 <= status < 600
+                            or (status == 422 and _is_retryable_timeout(detail))
                         )
                         if not retryable:
                             raise RedditRequestError(message)

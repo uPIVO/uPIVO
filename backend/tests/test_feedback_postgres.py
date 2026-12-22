@@ -122,15 +122,19 @@ def _source(session: Session, *subscribers: User, enabled: bool = True) -> Sourc
 
 
 def _item(
-    session: Session, source: Source, status: ProcessingStatus = ProcessingStatus.NORMALIZED
+    session: Session,
+    source: Source,
+    status: ProcessingStatus = ProcessingStatus.NORMALIZED,
+    summary: str | None = "Выжимка публикации",
 ) -> FeedItem:
     token = uuid4().hex
     item_id = session.execute(
         text(
             "INSERT INTO feed_items ("
-            "source_id, external_id, title, body_text, original_url, processing_status"
+            "source_id, external_id, title, body_text, summary, original_url, processing_status"
             ") VALUES ("
-            ":source_id, :external_id, :title, :body_text, :original_url, :processing_status"
+            ":source_id, :external_id, :title, :body_text, :summary, "
+            ":original_url, :processing_status"
             ") RETURNING id"
         ),
         {
@@ -138,6 +142,7 @@ def _item(
             "external_id": token,
             "title": "Новость",
             "body_text": "Текст публикации",
+            "summary": summary,
             "original_url": f"https://example.test/{token}",
             "processing_status": status.value,
         },

@@ -48,6 +48,9 @@
      - `AUTH_COOKIE_SECURE=false` — обязательно для работы `HttpOnly` cookie сессии по `http://<ip>:8080`. При будущем подключении домена с HTTPS в `deploy/Caddyfile` замените `:8080` на домен и переключите `AUTH_COOKIE_SECURE=true`.
    - **Фоновый сбор**:
      - `SCHEDULED_PIPELINE_ENABLED=false` выключен по умолчанию, чтобы не расходовать AI-токены автоматически (включается явно установкой `true`).
+   - **Живой гостевой режим**:
+     - `deploy/deploy.py` на каждом деплое полностью атомарно перезаписывает `/opt/upivo/.env` из локального `.env.prod` (без `DEPLOY_*`).
+     - Если не указывать `GUEST_LIVE_RUNS_ENABLED`, `GUEST_LIVE_RUN_IP_RATE_LIMIT_PER_WINDOW`, `GUEST_LIVE_RUN_IP_RATE_WINDOW_SECONDS` и `TRUSTED_PROXY_CIDRS`, действуют дефолты: `GUEST_LIVE_RUNS_ENABLED=true`, `GUEST_LIVE_RUN_IP_RATE_LIMIT_PER_WINDOW=0` (IP-лимит выключен), `GUEST_LIVE_RUN_IP_RATE_WINDOW_SECONDS=3600`, `TRUSTED_PROXY_CIDRS=172.16.0.0/12,192.168.0.0/16,10.0.0.0/8`. Текущий стенд намеренно оставлен на этих дефолтах; перед открытием на широкий публичный трафик следует явно задать `GUEST_LIVE_RUN_IP_RATE_LIMIT_PER_WINDOW > 0` (или отключить `GUEST_LIVE_RUNS_ENABLED=false`) в `.env.prod` и передеплоить.
 
 ## 2. Локальная проверка (`--dry-run`)
 

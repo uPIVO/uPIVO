@@ -8,12 +8,11 @@ from sqlalchemy.orm import Session, undefer
 
 from app.db.introspect import has_column, has_table
 from app.models.content_cluster import ClusterItem, ContentCluster
-from app.models.enums import FavoriteTargetType, ProcessingStatus
+from app.models.enums import FavoriteTargetType
 from app.models.favorite import Favorite
 from app.models.feed_item import FeedItem
 from app.models.folder import Folder
 from app.models.source import Source
-from app.models.user_source import UserSource
 from app.schemas.favorites import (
     FavoriteCreateRequest,
     FavoriteItemResponse,
@@ -22,6 +21,11 @@ from app.schemas.favorites import (
 )
 from app.schemas.feed import FeedItemListItem, SourceBrief
 from app.services.users import require_user
+from app.services.visibility import (
+    cluster_visible,
+    content_unit_has_summary,
+    feed_item_visible,
+)
 from app.utils.text import truncate_complete_sentences
 
 logger = logging.getLogger(__name__)
@@ -71,23 +75,19 @@ class FavoritesService:
         return self.db.scalar(stmt)
 
     def check_feed_item_available(self, user_id: int, feed_item_id: int) -> FeedItem:
-        """
-        Check that the FeedItem exists, is normalized/processed,
-        and its source is currently enabled in user_sources for this user.
+        """Проверяет доступность публикации по общим правилам видимости выдачи.
+
+        Для одиночной публикации требуется непустой `FeedItem.summary`, для участника
+        кластера — непустой `ContentCluster.summary`.
         """
         query = (
             select(FeedItem)
-            .join(
-                UserSource,
-                (UserSource.source_id == FeedItem.source_id)
-                & (UserSource.user_id == user_id)
-                & (UserSource.enabled.is_(True)),
-            )
+            .outerjoin(ClusterItem, ClusterItem.feed_item_id == FeedItem.id)
+            .outerjoin(ContentCluster, ContentCluster.id == ClusterItem.cluster_id)
             .where(
                 FeedItem.id == feed_item_id,
-                FeedItem.processing_status.in_(
-                    (ProcessingStatus.NORMALIZED, ProcessingStatus.PROCESSED)
-                ),
+                feed_item_visible(user_id),
+                content_unit_has_summary(),
             )
         )
         item = self.db.execute(query).scalar_one_or_none()
@@ -98,33 +98,17 @@ class FavoritesService:
         return item
 
     def check_cluster_available(self, user_id: int, cluster_id: int) -> ContentCluster:
-        """
-        Check that the ContentCluster exists and contains at least one
-        feed item from an enabled source of this user with normalized/processed status.
-        """
-        query = (
-            select(ContentCluster)
-            .join(ClusterItem, ClusterItem.cluster_id == ContentCluster.id)
-            .join(FeedItem, FeedItem.id == ClusterItem.feed_item_id)
-            .join(
-                UserSource,
-                (UserSource.source_id == FeedItem.source_id)
-                & (UserSource.user_id == user_id)
-                & (UserSource.enabled.is_(True)),
-            )
-            .where(
-                ContentCluster.id == cluster_id,
-                FeedItem.processing_status.in_(
-                    (ProcessingStatus.NORMALIZED, ProcessingStatus.PROCESSED)
-                ),
-            )
+        """Проверяет доступность инфоповода по общим правилам видимости выдачи."""
+        query = select(ContentCluster).where(
+            ContentCluster.id == cluster_id,
+            cluster_visible(user_id),
         )
-        cluster = self.db.execute(query).first()
+        cluster = self.db.execute(query).scalar_one_or_none()
         if not cluster:
             raise TargetContentUnavailableError(
                 f"ContentCluster {cluster_id} is unavailable or does not exist"
             )
-        return cluster[0]
+        return cluster
 
     def _find_favorite(
         self, user_id: int, target_type: FavoriteTargetType, target_id: int

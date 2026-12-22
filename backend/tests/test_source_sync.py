@@ -431,3 +431,90 @@ def test_sync_source_propagates_limit_to_media_and_comments_batch(
     result = asyncio.run(source_sync.sync_source(55, session_factory=factory, limit=limit))
     assert result.status == "collected"
     assert recorded_batch_limits == [expected_batch_limit]
+
+
+def test_collect_media_skips_textless_telegram_items():
+    items = [
+        SimpleNamespace(
+            id=1,
+            external_id="message:101",
+            body_text="Есть подпись",
+            raw_payload={"message_ids": [101], "ai_eligible": True},
+            last_comments_synced_at=None,
+        ),
+        SimpleNamespace(
+            id=2,
+            external_id="message:102",
+            body_text="   ",
+            raw_payload={"message_ids": [102], "ai_eligible": False},
+            last_comments_synced_at=None,
+        ),
+    ]
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def scalars(self, _statement):
+            # Имитируем WHERE last_comments_synced_at IS NULL ORDER BY id DESC LIMIT 1.
+            pending = sorted(
+                (it for it in items if it.last_comments_synced_at is None),
+                key=lambda it: it.id,
+                reverse=True,
+            )[:1]
+            return SimpleNamespace(all=lambda: pending)
+
+        def get(self, _model, item_id):
+            return next((it for it in items if it.id == item_id), None)
+
+        def commit(self):
+            pass
+
+    class FakeFactory(source_sync.sessionmaker):
+        def __call__(self, **_kwargs):
+            return FakeSession()
+
+    downloaded: list[list[int]] = []
+    comments_fetched: list[int] = []
+
+    class FakeTelegramConnector:
+        async def download_post_photos(self, _channel, msg_ids):
+            downloaded.append(msg_ids)
+            return []
+
+        async def fetch_post_comments(self, _channel, msg_id):
+            comments_fetched.append(msg_id)
+            return []
+
+    # Первый запуск забирает свежий textless-пост (id=2): не скачивает медиа, но помечает его.
+    asyncio.run(
+        source_sync._collect_media_and_comments_for_source(
+            FakeFactory(),
+            source_id=77,
+            source_type=SourceType.TELEGRAM,
+            telegram_connector=FakeTelegramConnector(),
+            telegram_channel=object(),
+            batch_limit=1,
+        )
+    )
+    assert downloaded == []
+    assert comments_fetched == []
+    assert items[1].last_comments_synced_at is not None
+
+    # Второй запуск не застревает на textless-посте и обрабатывает старый пост с текстом (id=1).
+    asyncio.run(
+        source_sync._collect_media_and_comments_for_source(
+            FakeFactory(),
+            source_id=77,
+            source_type=SourceType.TELEGRAM,
+            telegram_connector=FakeTelegramConnector(),
+            telegram_channel=object(),
+            batch_limit=1,
+        )
+    )
+    assert downloaded == [[101]]
+    assert comments_fetched == [101]
+    assert items[0].last_comments_synced_at is not None

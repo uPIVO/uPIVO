@@ -188,14 +188,19 @@ def sqlite_engine():
 
         conn.execute(
             text(
-                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, "
+                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, summary, "
                 "original_url, published_at, collected_at, importance_score, "
                 "processing_status) VALUES "
-                "(1, 1, 'ext1', 'News 1', 'Content 1', 'http://1', :h12, :h12, 9.0, 'normalized'), "
-                "(2, 1, 'ext2', 'News 2', 'Content 2', 'http://2', :h12, :h12, 8.0, 'normalized'), "
-                "(3, 1, 'ext3', 'News 3', 'Content 3', 'http://3', :h48, :h48, 7.0, 'normalized'), "
-                "(4, 1, 'ext4', 'News 4', 'Content 4', 'http://4', :h48, :h48, 6.0, 'normalized'), "
-                "(5, 1, 'ext5', 'News 5', 'Content 5', 'http://5', :h48, :h48, 5.0, 'normalized')"
+                "(1, 1, 'ext1', 'News 1', 'Content 1', 'Summary 1', 'http://1', "
+                ":h12, :h12, 9.0, 'normalized'), "
+                "(2, 1, 'ext2', 'News 2', 'Content 2', 'Summary 2', 'http://2', "
+                ":h12, :h12, 8.0, 'normalized'), "
+                "(3, 1, 'ext3', 'News 3', 'Content 3', 'Summary 3', 'http://3', "
+                ":h48, :h48, 7.0, 'normalized'), "
+                "(4, 1, 'ext4', 'News 4', 'Content 4', 'Summary 4', 'http://4', "
+                ":h48, :h48, 6.0, 'normalized'), "
+                "(5, 1, 'ext5', 'News 5', 'Content 5', 'Summary 5', 'http://5', "
+                ":h48, :h48, 5.0, 'normalized')"
             ),
             {"h12": h12, "h48": h48},
         )

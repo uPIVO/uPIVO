@@ -169,18 +169,23 @@ def sqlite_engine():
         conn.execute(
             text(
                 "INSERT INTO feed_items "
-                "(id, source_id, external_id, title, body_text, original_url, "
+                "(id, source_id, external_id, title, body_text, summary, original_url, "
                 "processing_status, published_at) VALUES "
                 "(1, 1, 'habr-1', 'Python 3.14 Release', 'Article text', "
-                "'https://habr.com/p/1', 'normalized', '2026-10-25 10:00:00'), "
+                "'Summary of Python 3.14 release', 'https://habr.com/p/1', "
+                "'normalized', '2026-10-25 10:00:00'), "
                 "(2, 2, 'red-2', 'Reddit Discussion', 'Reddit post', "
-                "'https://reddit.com/r/python/2', 'normalized', '2026-10-25 11:00:00'), "
+                "'Summary of Reddit discussion', 'https://reddit.com/r/python/2', "
+                "'normalized', '2026-10-25 11:00:00'), "
                 "(3, 1, 'habr-3', 'Unprocessed draft', 'Draft', "
-                "'https://habr.com/p/3', 'pending', '2026-10-25 12:00:00'), "
+                "'Summary of draft', 'https://habr.com/p/3', "
+                "'pending', '2026-10-25 12:00:00'), "
                 "(4, 1, 'habr-4', 'Cluster Item Primary', 'Cluster member 1', "
-                "'https://habr.com/p/4', 'normalized', '2026-10-25 13:00:00'), "
+                "NULL, 'https://habr.com/p/4', "
+                "'normalized', '2026-10-25 13:00:00'), "
                 "(5, 1, 'habr-5', 'Cluster Item Secondary', 'Cluster member 2', "
-                "'https://habr.com/p/5', 'normalized', '2026-10-25 14:00:00')"
+                "NULL, 'https://habr.com/p/5', "
+                "'normalized', '2026-10-25 14:00:00')"
             )
         )
 

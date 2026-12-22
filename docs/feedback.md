@@ -97,12 +97,17 @@ AI-оценок и истории.
 (`FeedService`), и обратной связью, чтобы «что видно» и «что можно оценить» не
 расходились:
 
-- `feed_item_visible(user_id)` — публикация в статусе `normalized`/`processed` и её
-  источник включён в `user_sources` этого пользователя;
-- `standalone_feed_item_visible(user_id)` — то же плюс отсутствие строки в
-  `cluster_items`;
-- `cluster_visible(user_id)` — хотя бы один участник кластера доступен пользователю;
-  подписка на все источники кластера не требуется.
+- `feed_item_visible(user_id)` — базовая доступность публикации: статус
+  `normalized`/`processed`, не Telegram-пост без текста и источник включён в
+  `user_sources` этого пользователя (без требования `feed_items.summary`, чтобы
+  использоваться и для участников кластера);
+- `content_unit_has_summary()` — для одиночной публикации требует непустой
+  `feed_items.summary`, для участника кластера — непустой `content_clusters.summary`;
+- `standalone_feed_item_visible(user_id)` — `feed_item_visible(user_id)`,
+  непустой `feed_items.summary` и отсутствие строки в `cluster_items`;
+- `cluster_visible(user_id)` — непустой `content_clusters.summary` и хотя бы один
+  участник кластера, удовлетворяющий `feed_item_visible(user_id)` (подписка на все
+  источники кластера и наличие `feed_items.summary` у участников не требуются).
 
 `PUT` для отсутствующей, недоступной или уже вошедшей в кластер публикации, а также
 для недоступного кластера возвращает `404` с одинаковым сообщением — причины отказа
