@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -16,10 +17,22 @@ from app.ai.dto import (
     SummaryResult,
     SummaryUsage,
 )
-from app.ai.summary_parser import SummaryParseError, parse_summary_output
+from app.ai.summary_parser import ParsedSummary, SummaryParseError, parse_summary_output
 from app.core.config import Settings
 
+logger = logging.getLogger(__name__)
+
 _PROVIDER = "openrouter"
+_FEED_LEAD_SHORTEN_INSTRUCTION = (
+    "Поле `feed_lead` получилось слишком длинным. "
+    "Сократи только `feed_lead` до 1–2 законченных предложений длиной 220–260 символов "
+    "(строго не длиннее {max_chars} символов), сохранив ключевые факты, цифры "
+    "и второстепенные сюжеты. "
+    "Оставь `title` и `deep_breakdown` без изменений по смыслу и содержанию. "
+    "Верни строго валидный JSON-объект вида "
+    '{{"title": "...", "feed_lead": "...", "deep_breakdown": "..."}} '
+    "без markdown-обёртки и комментариев."
+)
 
 
 class OpenRouterAdapter:
@@ -30,6 +43,8 @@ class OpenRouterAdapter:
         model: str | None = None,
         policy: AnalysisPolicy | None = None,
         client: httpx.AsyncClient | None = None,
+        reasoning_enabled: bool | None = None,
+        feed_lead_max_chars: int | None = None,
     ) -> None:
         provider = settings.llm_provider.strip().lower()
         if provider != _PROVIDER:
@@ -56,10 +71,30 @@ class OpenRouterAdapter:
         selected_policy = load_analysis_policy() if policy is None else policy
         self.policy = validate_analysis_policy(selected_policy)
 
+        resolved_reasoning = (
+            settings.llm_reasoning_enabled if reasoning_enabled is None else reasoning_enabled
+        )
+        if not isinstance(resolved_reasoning, bool):
+            raise LLMError("Некорректное значение llm_reasoning_enabled.")
+
+        resolved_max_chars = (
+            settings.summary_feed_lead_max_chars
+            if feed_lead_max_chars is None
+            else feed_lead_max_chars
+        )
+        if (
+            isinstance(resolved_max_chars, bool)
+            or not isinstance(resolved_max_chars, int)
+            or resolved_max_chars <= 0
+        ):
+            raise LLMError("Некорректное значение summary_feed_lead_max_chars.")
+
         self.provider = _PROVIDER
         self.base_url = str(parsed_url).rstrip("/")
         self.preset = configured_model.strip()
         self.timeout_seconds = float(settings.llm_timeout_seconds)
+        self.reasoning_enabled = resolved_reasoning
+        self.feed_lead_max_chars = resolved_max_chars
         self._api_key = settings.llm_api_key
         self._client = client
         self._owns_client = False
@@ -109,19 +144,18 @@ class OpenRouterAdapter:
     def _new_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=self.timeout_seconds)
 
-    async def _request_summary(
-        self, client: httpx.AsyncClient, unit: ContentUnitInput
-    ) -> SummaryResult:
-        request_body = {
+    def _build_summary_payload(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "model": self.preset,
-            "messages": [
-                {"role": "system", "content": self.policy.summary.system_prompt},
-                {
-                    "role": "user",
-                    "content": self.policy.summary.user_prompt_prefix + self._serialize_unit(unit),
-                },
-            ],
+            "messages": messages,
         }
+        if not self.reasoning_enabled:
+            payload["reasoning"] = {"enabled": False}
+        return payload
+
+    async def _post_chat_completion(
+        self, client: httpx.AsyncClient, request_body: dict[str, Any]
+    ) -> Any:
         try:
             response = await client.post(
                 f"{self.base_url}/chat/completions",
@@ -143,16 +177,41 @@ class OpenRouterAdapter:
             raise LLMError(f"OpenRouter вернул ошибку HTTP {response.status_code}.")
 
         try:
-            payload = response.json()
+            return response.json()
         except (ValueError, json.JSONDecodeError):
             raise LLMError("OpenRouter вернул некорректный JSON-ответ.") from None
 
-        raw_summary = self._read_summary(payload)
+    async def _request_summary(
+        self, client: httpx.AsyncClient, unit: ContentUnitInput
+    ) -> SummaryResult:
+        base_messages: list[dict[str, str]] = [
+            {"role": "system", "content": self.policy.summary.system_prompt},
+            {
+                "role": "user",
+                "content": self.policy.summary.user_prompt_prefix + self._serialize_unit(unit),
+            },
+        ]
+        payload = await self._post_chat_completion(
+            client, self._build_summary_payload(base_messages)
+        )
+        raw_content = self._read_message_content(payload)
         try:
-            parsed = parse_summary_output(raw_summary)
+            parsed = parse_summary_output(raw_content.strip())
         except SummaryParseError as exc:
             raise LLMError(f"OpenRouter вернул некорректный формат выжимки: {exc}") from None
+
         usage, cost = self._read_usage(payload)
+
+        if len(parsed.feed_lead.strip()) > self.feed_lead_max_chars:
+            parsed, usage, cost = await self._try_shorten_feed_lead(
+                client=client,
+                base_messages=base_messages,
+                initial_raw_content=raw_content,
+                initial_parsed=parsed,
+                initial_usage=usage,
+                initial_cost=cost,
+            )
+
         return SummaryResult(
             summary=parsed.feed_lead,
             title=parsed.title,
@@ -163,6 +222,96 @@ class OpenRouterAdapter:
             usage=usage,
             cost_usd=cost,
         )
+
+    async def _try_shorten_feed_lead(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        base_messages: list[dict[str, str]],
+        initial_raw_content: str,
+        initial_parsed: ParsedSummary,
+        initial_usage: SummaryUsage | None,
+        initial_cost: Decimal | None,
+    ) -> tuple[ParsedSummary, SummaryUsage | None, Decimal | None]:
+        followup_messages = [
+            *base_messages,
+            {"role": "assistant", "content": initial_raw_content},
+            {
+                "role": "user",
+                "content": _FEED_LEAD_SHORTEN_INSTRUCTION.format(
+                    max_chars=self.feed_lead_max_chars
+                ),
+            },
+        ]
+        try:
+            followup_payload = await self._post_chat_completion(
+                client, self._build_summary_payload(followup_messages)
+            )
+            followup_raw = self._read_message_content(followup_payload)
+            followup_parsed = parse_summary_output(followup_raw.strip())
+            if not self._has_all_required_fields(followup_parsed):
+                raise SummaryParseError(
+                    "Ответ сокращения должен содержать непустые title, feed_lead и deep_breakdown."
+                )
+        except (LLMError, SummaryParseError) as exc:
+            logger.warning(
+                "Повторный запрос сокращения feed_lead (%d > %d символов) не удался, "
+                "сохраняем исходный валидный ответ: %s",
+                len(initial_parsed.feed_lead.strip()),
+                self.feed_lead_max_chars,
+                exc,
+            )
+            return initial_parsed, initial_usage, initial_cost
+
+        followup_usage, followup_cost = self._read_usage(followup_payload)
+        return (
+            followup_parsed,
+            self._combine_usage(initial_usage, followup_usage),
+            self._combine_cost(initial_cost, followup_cost),
+        )
+
+    @staticmethod
+    def _has_all_required_fields(parsed: ParsedSummary) -> bool:
+        return bool(
+            parsed.title
+            and parsed.title.strip()
+            and parsed.feed_lead
+            and parsed.feed_lead.strip()
+            and parsed.deep_breakdown
+            and parsed.deep_breakdown.strip()
+        )
+
+    @staticmethod
+    def _combine_usage(
+        first: SummaryUsage | None, second: SummaryUsage | None
+    ) -> SummaryUsage | None:
+        if first is None:
+            return second
+        if second is None:
+            return first
+        return SummaryUsage(
+            prompt_tokens=first.prompt_tokens + second.prompt_tokens
+            if first.prompt_tokens is not None and second.prompt_tokens is not None
+            else (first.prompt_tokens if first.prompt_tokens is not None else second.prompt_tokens),
+            completion_tokens=first.completion_tokens + second.completion_tokens
+            if first.completion_tokens is not None and second.completion_tokens is not None
+            else (
+                first.completion_tokens
+                if first.completion_tokens is not None
+                else second.completion_tokens
+            ),
+            total_tokens=first.total_tokens + second.total_tokens
+            if first.total_tokens is not None and second.total_tokens is not None
+            else (first.total_tokens if first.total_tokens is not None else second.total_tokens),
+        )
+
+    @staticmethod
+    def _combine_cost(first: Decimal | None, second: Decimal | None) -> Decimal | None:
+        if first is None:
+            return second
+        if second is None:
+            return first
+        return first + second
 
     @staticmethod
     def _serialize_unit(unit: ContentUnitInput) -> str:
@@ -178,7 +327,7 @@ class OpenRouterAdapter:
             raise LLMError("Не удалось сериализовать данные единицы контента.") from None
 
     @staticmethod
-    def _read_summary(payload: Any) -> str:
+    def _read_message_content(payload: Any) -> str:
         if not isinstance(payload, dict):
             raise LLMError("OpenRouter вернул некорректный ответ.")
         if payload.get("error") is not None:
@@ -197,12 +346,16 @@ class OpenRouterAdapter:
             raise LLMError("OpenRouter вернул некорректную выжимку.")
         if message.get("error") is not None:
             raise LLMError("OpenRouter вернул ошибку в сообщении.")
-        if not isinstance(message.get("content"), str):
+        content = message.get("content")
+        if not isinstance(content, str):
             raise LLMError("OpenRouter вернул некорректную выжимку.")
-        summary = message["content"].strip()
-        if not summary:
+        if not content.strip():
             raise LLMError("OpenRouter вернул пустую выжимку.")
-        return summary
+        return content
+
+    @classmethod
+    def _read_summary(cls, payload: Any) -> str:
+        return cls._read_message_content(payload).strip()
 
     @staticmethod
     def _read_usage(payload: Any) -> tuple[SummaryUsage | None, Decimal | None]:

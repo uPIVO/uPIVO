@@ -761,7 +761,7 @@ def test_manual_run_failure_and_warning_boundaries(monkeypatch: pytest.MonkeyPat
     assert res4.status == "completed_with_warnings"
     assert res4.reason_code == "partial_ai_failure"
 
-    # partial_enrichment_failure (opinion / relevance) -> completed_with_warnings
+    # Мнение общества вынесено в фон: сбой opinion_service не влияет на статус completed.
     u5 = _seed_user(factory, email="u5@test.local", source_ids=[50], interests=["ai"])
     item50 = _seed_item(factory, source_id=50, external_id="enr-1", body_text="enr body")
     _mark_fully_analyzed(factory, kind="feed_item", unit_id=item50)
@@ -770,6 +770,13 @@ def test_manual_run_failure_and_warning_boundaries(monkeypatch: pytest.MonkeyPat
         monkeypatch,
         collect_outcomes=[SourceSyncResult(50, "telegram", "empty", fetched=0, saved=0)],
     )
+    enrichment_dispatched: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        tasks.enrich_content_unit_task,
+        "delay",
+        lambda kind, unit_id: enrichment_dispatched.append((kind, unit_id)),
+    )
+    opinion5 = _FakeOpinionService(failing={("feed_item", item50)})
     res5 = asyncio.run(
         run_manual_pipeline_run(
             u5,
@@ -779,13 +786,16 @@ def test_manual_run_failure_and_warning_boundaries(monkeypatch: pytest.MonkeyPat
             lock=lock,
             summarization_service=_FakeSummarizer(),  # type: ignore[arg-type]
             importance_service=_FakeImportance(),  # type: ignore[arg-type]
-            opinion_service=_FakeOpinionService(failing={("feed_item", item50)}),  # type: ignore[arg-type]
+            opinion_service=opinion5,  # type: ignore[arg-type]
             relevance_service=_FakeRelevanceService(interests=["ai"]),  # type: ignore[arg-type]
             dispatch=lambda _k, _u: None,
         )
     )
-    assert res5.status == "completed_with_warnings"
-    assert res5.reason_code == "partial_enrichment_failure"
+    assert res5.status == "completed"
+    assert res5.reason_code is None
+    assert res5.opinion_failed == 0
+    assert opinion5.calls == []
+    assert enrichment_dispatched == [("feed_item", item50)]
 
     # lock_lost -> failed (без автоповтора)
     u6 = _seed_user(factory, email="u6@test.local", source_ids=[60])

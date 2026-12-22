@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -15,6 +17,7 @@ from app.connectors.base import RawComment, RawImageCandidate
 from app.connectors.habr.client import HabrClient
 from app.connectors.reddit.client import RedditClient, extract_reddit_image_urls
 from app.connectors.telegram.client import TelegramConnector
+from app.connectors.telegram.errors import TelegramConfigurationError
 from app.connectors.youtube import DEFAULT_LIMIT, YouTubeConnector
 from app.connectors.youtube.parser import fetch_youtube_comments
 from app.connectors.youtube.persist import persist_fetch
@@ -49,6 +52,17 @@ class SourceSyncResult:
     reason: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class FeedItemEnrichmentResult:
+    """Итог фонового обогащения медиа и комментариев одной публикации."""
+
+    feed_item_id: int
+    images_saved: int = 0
+    comments_saved: int = 0
+    media_ok: bool = True
+    comments_ok: bool = True
+
+
 def _session_factory(factory: sessionmaker[Session] | None) -> sessionmaker[Session]:
     return factory if factory is not None else sessionmaker(bind=get_engine())
 
@@ -58,6 +72,7 @@ async def sync_source(
     *,
     session_factory: sessionmaker[Session] | None = None,
     limit: int | None = None,
+    include_media_and_comments: bool = True,
 ) -> SourceSyncResult:
     """Run the existing collector service for one catalog source."""
     if limit is not None and limit < 1:
@@ -95,22 +110,26 @@ async def sync_source(
             # HTTP-запросы (RSS и субтитры) идут вне пишущей транзакции: кэш
             # расшифровок читается в отдельных коротких сессиях фабрики.
             t_fetch = time.perf_counter()
-            fetch = YouTubeConnector().fetch(
-                url, limit=limit or DEFAULT_LIMIT, session_factory=factory
+            fetch = await asyncio.to_thread(
+                YouTubeConnector().fetch,
+                url,
+                limit=limit or DEFAULT_LIMIT,
+                session_factory=factory,
             )
             with factory() as session:
                 source = session.get(Source, source_id)
                 stats = persist_fetch(session, fetch, source=source)
                 session.commit()
             fetch_ms = (time.perf_counter() - t_fetch) * 1000
-            t_mc = time.perf_counter()
-            await _collect_media_and_comments_for_source(
-                factory,
-                source_id=source_id,
-                source_type=source_type,
-                batch_limit=batch_limit,
-            )
-            media_comments_ms = (time.perf_counter() - t_mc) * 1000
+            if include_media_and_comments:
+                t_mc = time.perf_counter()
+                await _collect_media_and_comments_for_source(
+                    factory,
+                    source_id=source_id,
+                    source_type=source_type,
+                    batch_limit=batch_limit,
+                )
+                media_comments_ms = (time.perf_counter() - t_mc) * 1000
             return _log_sync(
                 SourceSyncResult(
                     source_id, source_type.value, "collected" if fetch.items else "empty",
@@ -132,14 +151,15 @@ async def sync_source(
                     limit=limit, source_id=source_id, rss_url=url
                 )
             fetch_ms = (time.perf_counter() - t_fetch) * 1000
-            t_mc = time.perf_counter()
-            await _collect_media_and_comments_for_source(
-                factory,
-                source_id=source_id,
-                source_type=source_type,
-                batch_limit=batch_limit,
-            )
-            media_comments_ms = (time.perf_counter() - t_mc) * 1000
+            if include_media_and_comments:
+                t_mc = time.perf_counter()
+                await _collect_media_and_comments_for_source(
+                    factory,
+                    source_id=source_id,
+                    source_type=source_type,
+                    batch_limit=batch_limit,
+                )
+                media_comments_ms = (time.perf_counter() - t_mc) * 1000
             return _log_sync(
                 SourceSyncResult(
                     source_id, source_type.value, "collected" if stats.fetched else "empty",
@@ -155,16 +175,17 @@ async def sync_source(
                     )
                 )
             t_fetch = time.perf_counter()
-            stats = sync_reddit(factory, external_id, limit=limit)
+            stats = await asyncio.to_thread(sync_reddit, factory, external_id, limit=limit)
             fetch_ms = (time.perf_counter() - t_fetch) * 1000
-            t_mc = time.perf_counter()
-            await _collect_media_and_comments_for_source(
-                factory,
-                source_id=source_id,
-                source_type=source_type,
-                batch_limit=batch_limit,
-            )
-            media_comments_ms = (time.perf_counter() - t_mc) * 1000
+            if include_media_and_comments:
+                t_mc = time.perf_counter()
+                await _collect_media_and_comments_for_source(
+                    factory,
+                    source_id=source_id,
+                    source_type=source_type,
+                    batch_limit=batch_limit,
+                )
+                media_comments_ms = (time.perf_counter() - t_mc) * 1000
             return _log_sync(
                 SourceSyncResult(
                     source_id, source_type.value, "collected" if stats.fetched else "empty",
@@ -199,16 +220,17 @@ async def sync_source(
                     channel, connector, factory, limit=limit
                 )
                 fetch_ms = (time.perf_counter() - t_fetch) * 1000
-                t_mc = time.perf_counter()
-                await _collect_media_and_comments_for_source(
-                    factory,
-                    source_id=source_id,
-                    source_type=source_type,
-                    telegram_connector=connector,
-                    telegram_channel=channel,
-                    batch_limit=batch_limit,
-                )
-                media_comments_ms = (time.perf_counter() - t_mc) * 1000
+                if include_media_and_comments:
+                    t_mc = time.perf_counter()
+                    await _collect_media_and_comments_for_source(
+                        factory,
+                        source_id=source_id,
+                        source_type=source_type,
+                        telegram_connector=connector,
+                        telegram_channel=channel,
+                        batch_limit=batch_limit,
+                    )
+                    media_comments_ms = (time.perf_counter() - t_mc) * 1000
             # Telegram's existing service returns upsert count, not an insert/update split.
             return _log_sync(
                 SourceSyncResult(
@@ -263,6 +285,41 @@ async def sync_sources(
         await sync_source(source_id, session_factory=factory, limit=limit)
         for source_id in sorted(set(source_ids))
     ]
+
+
+async def sync_sources_parallel_text_only(
+    source_ids: Iterable[int],
+    *,
+    session_factory: sessionmaker[Session] | None = None,
+    limit: int | None = None,
+) -> AsyncIterator[SourceSyncResult]:
+    """Параллельно синхронизировать текст источников и отдавать результаты по мере готовности."""
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be >= 1")
+    unique_ids = sorted(set(source_ids))
+    if not unique_ids:
+        return
+    factory = _session_factory(session_factory)
+    tasks = [
+        asyncio.create_task(
+            sync_source(
+                source_id,
+                session_factory=factory,
+                limit=limit,
+                include_media_and_comments=False,
+            )
+        )
+        for source_id in unique_ids
+    ]
+    try:
+        for completed in asyncio.as_completed(tasks):
+            yield await completed
+    finally:
+        pending = [task for task in tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _collect_media_and_comments_for_source(
@@ -441,4 +498,278 @@ async def _collect_media_and_comments_for_source(
         total_comments_ms,
         images_saved,
         comments_saved,
+    )
+
+
+def _extract_image_candidates(
+    source_type: SourceType,
+    payload: dict[str, object],
+) -> list[RawImageCandidate]:
+    if source_type is SourceType.YOUTUBE:
+        thumb = payload.get("thumbnail_url")
+        return [RawImageCandidate(source_url=thumb)] if isinstance(thumb, str) and thumb else []
+    if source_type is SourceType.HABR:
+        return [RawImageCandidate(source_url=u) for u in HabrClient.extract_image_urls(payload)]
+    if source_type is SourceType.REDDIT:
+        return [RawImageCandidate(source_url=u) for u in extract_reddit_image_urls(payload)]
+    return []
+
+
+def _fetch_reddit_comments_sync(external_id: str) -> list[RawComment]:
+    with RedditClient() as rc:
+        return rc.fetch_post_comments(external_id)
+
+
+def _persist_item_images_sync(
+    factory: sessionmaker[Session],
+    feed_item_id: int,
+    candidates: list[RawImageCandidate],
+) -> int:
+    with factory() as session:
+        saved = ingest_item_images(session, feed_item_id=feed_item_id, candidates=candidates)
+        session.commit()
+        return len(saved)
+
+
+def _extract_telegram_message_ids(payload: dict[str, object]) -> list[int]:
+    raw_ids = payload.get("message_ids")
+    if not raw_ids and payload.get("message_id") is not None:
+        raw_ids = [payload["message_id"]]
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return []
+    result: list[int] = []
+    for raw_id in raw_ids:
+        if isinstance(raw_id, bool):
+            logger.warning("Некорректный message_id в raw_payload Telegram: %r", raw_id)
+            return []
+        if isinstance(raw_id, int):
+            result.append(raw_id)
+            continue
+        if isinstance(raw_id, str):
+            try:
+                result.append(int(raw_id))
+            except ValueError:
+                logger.warning("Некорректный message_id в raw_payload Telegram: %r", raw_id)
+                return []
+            continue
+        logger.warning("Некорректный message_id в raw_payload Telegram: %r", raw_id)
+        return []
+    return result
+
+
+async def enrich_feed_item_media_and_comments(
+    session_factory: sessionmaker[Session],
+    feed_item_id: int,
+    *,
+    telegram_connector: TelegramConnector | None = None,
+    telegram_channel: object | None = None,
+) -> FeedItemEnrichmentResult:
+    """Фоновое обогащение одной публикации: медиа и ограниченный сбор комментариев.
+
+    Синхронные вызовы YouTube/Reddit и скачивание изображений выносятся в
+    ``asyncio.to_thread``, а ``FeedItem.processing_status`` никогда не меняется.
+    """
+    factory = _session_factory(session_factory)
+    with factory() as session:
+        item = session.get(FeedItem, feed_item_id)
+        if item is None:
+            logger.warning(
+                "Пропуск фонового обогащения: feed_item_id=%s не найден", feed_item_id
+            )
+            return FeedItemEnrichmentResult(
+                feed_item_id=feed_item_id, media_ok=False, comments_ok=False
+            )
+        source = session.get(Source, item.source_id)
+        if source is None:
+            logger.warning(
+                "Пропуск фонового обогащения: source_id=%s не найден для feed_item_id=%s",
+                item.source_id,
+                feed_item_id,
+            )
+            return FeedItemEnrichmentResult(
+                feed_item_id=feed_item_id, media_ok=False, comments_ok=False
+            )
+        source_id = source.id
+        source_type = source.type
+        source_url = source.canonical_url
+        source_external_id = source.external_id
+        ext_id = item.external_id
+        payload: dict[str, object] = (
+            dict(item.raw_payload) if isinstance(item.raw_payload, dict) else {}
+        )
+
+    settings = get_settings()
+    yt_api_key = settings.youtube_api_key.get_secret_value()
+    image_candidates: list[RawImageCandidate] = []
+    raw_comments: list[RawComment] = []
+    media_ok = True
+    comments_ok = True
+    images_saved = 0
+    comments_saved = 0
+    images_ms = 0.0
+    comments_ms = 0.0
+
+    async with AsyncExitStack() as stack:
+        tg_connector = telegram_connector
+        tg_channel = telegram_channel
+        tg_msg_ids: list[int] = []
+        tg_ready = False
+
+        if source_type is SourceType.TELEGRAM:
+            tg_msg_ids = _extract_telegram_message_ids(payload)
+            if not tg_msg_ids:
+                media_ok = False
+                comments_ok = False
+                logger.warning(
+                    "Пропуск фонового обогащения Telegram: отсутствуют message_ids "
+                    "для feed_item_id=%s",
+                    feed_item_id,
+                )
+            else:
+                try:
+                    if tg_connector is None:
+                        tg_connector = await stack.enter_async_context(TelegramConnector())
+                    if tg_channel is None:
+                        channel_ref = source_url or source_external_id
+                        if not channel_ref:
+                            raise ValueError(
+                                "Отсутствует canonical_url/external_id канала Telegram"
+                            )
+                        tg_channel = await tg_connector.resolve_channel(channel_ref)
+                    tg_ready = True
+                except TelegramConfigurationError as exc:
+                    media_ok = False
+                    comments_ok = False
+                    logger.warning(
+                        "Telegram не настроен для фонового обогащения feed_item_id=%s: %s",
+                        feed_item_id,
+                        exc,
+                    )
+                except Exception as exc:
+                    media_ok = False
+                    comments_ok = False
+                    logger.warning(
+                        "Ошибка подключения/разрешения канала Telegram для feed_item_id=%s: %s",
+                        feed_item_id,
+                        exc,
+                    )
+
+        # 1. Подготовка кандидатов изображений (вне транзакции БД).
+        if source_type is SourceType.TELEGRAM:
+            if tg_ready and tg_connector is not None and tg_channel is not None:
+                t_i = time.perf_counter()
+                try:
+                    photos = await tg_connector.download_post_photos(
+                        tg_channel,  # type: ignore[arg-type]
+                        tg_msg_ids,
+                    )
+                    image_candidates = [RawImageCandidate(raw_bytes=b) for b in photos]
+                except Exception as exc:
+                    media_ok = False
+                    logger.warning(
+                        "Ошибка загрузки фото Telegram для feed_item_id=%s: %s",
+                        feed_item_id,
+                        exc,
+                    )
+                finally:
+                    images_ms += (time.perf_counter() - t_i) * 1000
+        else:
+            try:
+                image_candidates = _extract_image_candidates(source_type, payload)
+            except Exception as exc:
+                media_ok = False
+                logger.warning(
+                    "Ошибка извлечения ссылок медиа для feed_item_id=%s (%s): %s",
+                    feed_item_id,
+                    source_type.value,
+                    exc,
+                )
+
+        # 2. Сохранение изображений в отдельном потоке (ingest_item_images делает sync HTTP и IO).
+        if image_candidates:
+            t_i = time.perf_counter()
+            try:
+                images_saved = await asyncio.to_thread(
+                    _persist_item_images_sync, factory, feed_item_id, image_candidates
+                )
+            except Exception as exc:
+                media_ok = False
+                logger.warning(
+                    "Ошибка сохранения медиа для feed_item_id=%s (%s): %s",
+                    feed_item_id,
+                    source_type.value,
+                    exc,
+                )
+            finally:
+                images_ms += (time.perf_counter() - t_i) * 1000
+
+        # 3. Ограниченный сбор комментариев (sync-клиенты вынесены в asyncio.to_thread).
+        t_c = time.perf_counter()
+        try:
+            if source_type is SourceType.YOUTUBE:
+                if yt_api_key:
+                    raw_comments = await asyncio.to_thread(
+                        fetch_youtube_comments, ext_id, api_key=yt_api_key
+                    )
+            elif source_type is SourceType.HABR:
+                raw_comments = await HabrClient().get_article_comments(ext_id)
+            elif source_type is SourceType.REDDIT:
+                raw_comments = await asyncio.to_thread(_fetch_reddit_comments_sync, ext_id)
+            elif source_type is SourceType.TELEGRAM:
+                if tg_ready and tg_connector is not None and tg_channel is not None:
+                    raw_comments = await tg_connector.fetch_post_comments(
+                        tg_channel,  # type: ignore[arg-type]
+                        tg_msg_ids[-1],
+                    )
+        except Exception as exc:
+            comments_ok = False
+            logger.warning(
+                "Ошибка сбора комментариев для feed_item_id=%s (%s): %s",
+                feed_item_id,
+                source_type.value,
+                exc,
+            )
+        finally:
+            comments_ms += (time.perf_counter() - t_c) * 1000
+
+    # 4. Сохранение комментариев и отметки last_comments_synced_at (без изменения status).
+    if comments_ok:
+        try:
+            with factory() as session:
+                if raw_comments:
+                    comments_saved = upsert_item_comments(
+                        session, feed_item_id=feed_item_id, raw_comments=raw_comments
+                    )
+                item_row = session.get(FeedItem, feed_item_id)
+                if item_row is not None:
+                    item_row.last_comments_synced_at = datetime.now(UTC)
+                session.commit()
+        except Exception as exc:
+            comments_ok = False
+            logger.warning(
+                "Ошибка сохранения комментариев для feed_item_id=%s: %s",
+                feed_item_id,
+                exc,
+            )
+
+    logger.info(
+        "Фоновое обогащение медиа/комментариев завершено: source_id=%s type=%s "
+        "feed_item_id=%s images_ms=%.1f comments_ms=%.1f images_saved=%s comments_saved=%s "
+        "media_ok=%s comments_ok=%s",
+        source_id,
+        source_type.value,
+        feed_item_id,
+        images_ms,
+        comments_ms,
+        images_saved,
+        comments_saved,
+        media_ok,
+        comments_ok,
+    )
+    return FeedItemEnrichmentResult(
+        feed_item_id=feed_item_id,
+        images_saved=images_saved,
+        comments_saved=comments_saved,
+        media_ok=media_ok,
+        comments_ok=comments_ok,
     )

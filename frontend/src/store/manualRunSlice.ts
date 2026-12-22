@@ -9,6 +9,7 @@ import {
   triggerManualRun as triggerManualRunRequest,
   type ManualRunActiveSource,
   type ManualRunBlockReason,
+  type ManualRunStatus,
   type ManualRunStatusResponse,
 } from '../api/manualRunApi';
 import {
@@ -120,6 +121,17 @@ export interface ManualRunTriggerError {
   dailyRunsRemaining?: number;
   dailyQuotaResetsAt?: string;
   retryAfterSeconds?: number;
+}
+
+export interface ManualRunStreamProgressPayload {
+  run_id: number;
+  status: ManualRunStatus;
+  sources_total: number;
+  sources_processed: number;
+  sources_failed: number;
+  items_collected: number;
+  items_analyzed: number;
+  items_reused: number;
 }
 
 export interface ManualRunState {
@@ -306,6 +318,54 @@ const manualRunSlice = createSlice({
   name: 'manualRun',
   initialState,
   reducers: {
+    applyManualRunStreamProgress(
+      state,
+      action: PayloadAction<ManualRunStreamProgressPayload>,
+    ) {
+      const lastRun = state.status?.last_run;
+      const incoming = action.payload;
+      if (!state.status || !lastRun || !lastRun.is_active) {
+        return;
+      }
+      if (incoming.run_id !== lastRun.id) {
+        return;
+      }
+      if (incoming.status !== 'queued' && incoming.status !== 'running') {
+        return;
+      }
+      const nextStatus =
+        lastRun.status === 'running' && incoming.status === 'queued'
+          ? lastRun.status
+          : incoming.status;
+      state.status = {
+        ...state.status,
+        last_run: {
+          ...lastRun,
+          status: nextStatus,
+          sources_total: Math.max(
+            lastRun.sources_total,
+            incoming.sources_total,
+          ),
+          sources_processed: Math.max(
+            lastRun.sources_processed,
+            incoming.sources_processed,
+          ),
+          sources_failed: Math.max(
+            lastRun.sources_failed,
+            incoming.sources_failed,
+          ),
+          items_collected: Math.max(
+            lastRun.items_collected,
+            incoming.items_collected,
+          ),
+          items_analyzed: Math.max(
+            lastRun.items_analyzed,
+            incoming.items_analyzed,
+          ),
+          items_reused: Math.max(lastRun.items_reused, incoming.items_reused),
+        },
+      };
+    },
     markManualRunSeen(
       state,
       action: PayloadAction<{ userId: number; runId: number }>,
@@ -441,6 +501,7 @@ const manualRunSlice = createSlice({
 });
 
 export const {
+  applyManualRunStreamProgress,
   markManualRunSeen,
   clearManualRunError,
   resetManualRunState,

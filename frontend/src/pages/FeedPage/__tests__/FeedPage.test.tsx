@@ -702,12 +702,17 @@ describe('FeedPage', () => {
         await Promise.resolve();
       });
 
-      // Feed automatically reloaded with preserved query and filters
-      expect(feedUrls).toHaveLength(2);
-      const reloadParams = new URLSearchParams(feedUrls[1].split('?')[1] ?? '');
-      expect(reloadParams.get('q')).toBe('postgres');
-      expect(reloadParams.getAll('source_type')).toEqual(['habr']);
-      expect(reloadParams.getAll('source_id')).toEqual(['7']);
+      // In fallback_polling (no EventSource), feed refreshes on visibilitychange,
+      // 3s polling ticks, and once more after terminal completion — every call
+      // must preserve the active query and filters.
+      expect(feedUrls.length).toBeGreaterThanOrEqual(2);
+      for (const polledUrl of feedUrls) {
+        const params = new URLSearchParams(polledUrl.split('?')[1] ?? '');
+        expect(params.get('q')).toBe('postgres');
+        expect(params.getAll('source_type')).toEqual(['habr']);
+        expect(params.getAll('source_id')).toEqual(['7']);
+      }
+      expect(feedUrls).toHaveLength(4);
       expect(
         screen.getByText('Первичная синхронизация завершена'),
       ).toBeInTheDocument();

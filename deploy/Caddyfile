@@ -7,6 +7,16 @@
 		Referrer-Policy "strict-origin-when-cross-origin"
 	}
 
+	@sse {
+		path /api/feed/stream /api/feed/*/events
+	}
+
+	handle @sse {
+		reverse_proxy api:8000 {
+			flush_interval -1
+		}
+	}
+
 	@backend {
 		path /api/* /media/* /health /health/*
 	}

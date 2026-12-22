@@ -208,6 +208,24 @@ export interface PaginatedFeedResponse {
   offset: number;
 }
 
+export type EnrichmentMediaStatus =
+  | 'idle'
+  | 'pending'
+  | 'completed'
+  | 'failed';
+
+export type EnrichmentOpinionStatus =
+  | 'idle'
+  | 'pending'
+  | 'completed'
+  | 'not_applicable'
+  | 'failed';
+
+export interface FeedItemEnrichmentStatus {
+  media: EnrichmentMediaStatus;
+  opinion: EnrichmentOpinionStatus;
+}
+
 export interface FeedItemDetail {
   id: number;
   title: string;
@@ -227,6 +245,7 @@ export interface FeedItemDetail {
   images: FeedItemImage[];
   community_opinion?: CommunityOpinion | null;
   comments?: SourceComment[];
+  enrichment?: FeedItemEnrichmentStatus;
 }
 
 export interface FavoriteCreateRequest {

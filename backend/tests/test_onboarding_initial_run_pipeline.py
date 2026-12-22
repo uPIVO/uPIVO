@@ -685,6 +685,13 @@ def test_onboarding_run_reuses_shared_ai_and_respects_5_15_limits(
     )
     lock = FakeRunLock()
 
+    enrichment_dispatched: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        tasks.enrich_content_unit_task,
+        "delay",
+        lambda kind, unit_id: enrichment_dispatched.append((kind, unit_id)),
+    )
+
     result = asyncio.run(
         run_onboarding_initial_run(
             user_id,
@@ -706,7 +713,8 @@ def test_onboarding_run_reuses_shared_ai_and_respects_5_15_limits(
     assert result.reason_code is None
     assert result.items_analyzed == 0
     assert result.items_reused == 15
-    assert len(opinion.calls) == 15
+    assert opinion.calls == []
+    assert len(enrichment_dispatched) == 15
     assert len(relevance.calls) == 15
     assert status_during_relevance and all(s == "running" for s in status_during_relevance)
 
@@ -734,7 +742,13 @@ def test_onboarding_run_dispatches_other_users_excluding_current_and_skips_relev
     def fake_delay(kind: str, unit_id: int, exclude_user_ids: list[int] | None = None):
         dispatched.append((kind, unit_id, exclude_user_ids))
 
+    enrichment_dispatched: list[tuple[str, int]] = []
     monkeypatch.setattr(tasks.score_content_unit_for_eligible_users_task, "delay", fake_delay)
+    monkeypatch.setattr(
+        tasks.enrich_content_unit_task,
+        "delay",
+        lambda kind, unit_id: enrichment_dispatched.append((kind, unit_id)),
+    )
     _patch_stages(
         monkeypatch,
         collect_outcomes=[SourceSyncResult(10, "telegram", "collected", fetched=1, saved=1)],
@@ -762,7 +776,8 @@ def test_onboarding_run_dispatches_other_users_excluding_current_and_skips_relev
     assert result.items_analyzed == 1
     assert result.items_reused == 0
     assert dispatched == [("feed_item", item_id, [user_id])]
-    assert opinion.calls == [("feed_item", item_id)]
+    assert opinion.calls == []
+    assert enrichment_dispatched == [("feed_item", item_id)]
     assert relevance.calls == []
 
 
@@ -905,6 +920,13 @@ def test_outcome_partial_enrichment_failures(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch,
         collect_outcomes=[SourceSyncResult(20, "telegram", "collected", fetched=1, saved=1)],
     )
+    enrichment_dispatched: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        tasks.enrich_content_unit_task,
+        "delay",
+        lambda kind, unit_id: enrichment_dispatched.append((kind, unit_id)),
+    )
+    opinion_op = _FakeOpinionService(failing={("feed_item", item_op)})
     res_op = asyncio.run(
         run_onboarding_initial_run(
             uid_op,
@@ -914,13 +936,15 @@ def test_outcome_partial_enrichment_failures(monkeypatch: pytest.MonkeyPatch) ->
             lock=FakeRunLock(),
             summarization_service=_FakeSummarizer(),  # type: ignore[arg-type]
             importance_service=_FakeImportance(),  # type: ignore[arg-type]
-            opinion_service=_FakeOpinionService(failing={("feed_item", item_op)}),  # type: ignore[arg-type]
+            opinion_service=opinion_op,  # type: ignore[arg-type]
             relevance_service=_FakeRelevanceService(),  # type: ignore[arg-type]
         )
     )
-    assert res_op.status == "completed_with_warnings"
-    assert res_op.reason_code == "partial_enrichment_failure"
-    assert res_op.opinion_failed == 1
+    assert res_op.status == "completed"
+    assert res_op.reason_code is None
+    assert res_op.opinion_failed == 0
+    assert opinion_op.calls == []
+    assert enrichment_dispatched == [("feed_item", item_op)]
 
     uid_rel = _seed_user(
         factory, email="rel@example.com", source_ids=[21], interests=["python"]
@@ -1198,6 +1222,13 @@ def test_partial_normalize_failure_and_opinion_exception_warn(
         monkeypatch,
         collect_outcomes=[SourceSyncResult(71, "telegram", "collected", fetched=1, saved=1)],
     )
+    enrichment_dispatched: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        tasks.enrich_content_unit_task,
+        "delay",
+        lambda kind, unit_id: enrichment_dispatched.append((kind, unit_id)),
+    )
+    opinion_exc = _FakeOpinionService(raising={("feed_item", item_exc)})
     res_exc = asyncio.run(
         run_onboarding_initial_run(
             uid_exc,
@@ -1207,13 +1238,15 @@ def test_partial_normalize_failure_and_opinion_exception_warn(
             lock=FakeRunLock(),
             summarization_service=_FakeSummarizer(),  # type: ignore[arg-type]
             importance_service=_FakeImportance(),  # type: ignore[arg-type]
-            opinion_service=_FakeOpinionService(raising={("feed_item", item_exc)}),  # type: ignore[arg-type]
+            opinion_service=opinion_exc,  # type: ignore[arg-type]
             relevance_service=_FakeRelevanceService(),  # type: ignore[arg-type]
         )
     )
-    assert res_exc.status == "completed_with_warnings"
-    assert res_exc.reason_code == "partial_enrichment_failure"
-    assert res_exc.opinion_failed == 1
+    assert res_exc.status == "completed"
+    assert res_exc.reason_code is None
+    assert res_exc.opinion_failed == 0
+    assert opinion_exc.calls == []
+    assert enrichment_dispatched == [("feed_item", item_exc)]
 
 
 def test_onboarding_run_normalizes_user_items_despite_foreign_pending_backlog(
@@ -1278,6 +1311,13 @@ def test_onboarding_run_normalizes_user_items_despite_foreign_pending_backlog(
     opinion = _FakeOpinionService()
     relevance = _FakeRelevanceService(interests=[])
 
+    enrichment_dispatched: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        tasks.enrich_content_unit_task,
+        "delay",
+        lambda kind, unit_id: enrichment_dispatched.append((kind, unit_id)),
+    )
+
     result = asyncio.run(
         run_onboarding_initial_run(
             user_id,
@@ -1297,7 +1337,8 @@ def test_onboarding_run_normalizes_user_items_despite_foreign_pending_backlog(
     assert result.reason_code is None
     assert result.items_analyzed == 1
     assert summarizer.calls == [f"feed_item:{own_id}"]
-    assert opinion.calls == [("feed_item", own_id)]
+    assert opinion.calls == []
+    assert enrichment_dispatched == [("feed_item", own_id)]
 
     with factory() as session:
         own_row = session.get(FeedItem, own_id)
