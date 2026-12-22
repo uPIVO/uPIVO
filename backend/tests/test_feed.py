@@ -161,7 +161,7 @@ def sqlite_engine():
                 "'Краткая сводка: вышел Python с улучшениями.', :p_habr), "
                 "  (102, 2, 'reddit:1', 'Новые игры 2026 года и анонсы', "
                 "'Полный текст про игры осени 2026 года...', 'https://reddit.com/102', "
-                ":pub2, :col2, NULL, :p_red)"
+                ":pub2, :col2, 'Краткая сводка: анонсы игр осени 2026 года.', :p_red)"
             ),
             {
                 "pub1": now,
@@ -215,8 +215,7 @@ def test_personalized_feed_and_detail(client: TestClient):
     assert data2["total"] == 1
     post2 = data2["items"][0]
     assert post2["title"] == "Новые игры 2026 года и анонсы"
-    # Fallback из body_text так как summary=None
-    assert post2["summary"].startswith("Полный текст про игры")
+    assert post2["summary"] == "Краткая сводка: анонсы игр осени 2026 года."
     assert post2["source"]["type"] == "reddit"
 
     # 3. Фильтр по теме (topic="игры")
@@ -375,13 +374,13 @@ def test_feed_ranking_by_user_scores_and_freshness(client, sqlite_engine):
 
         conn.execute(
             text(
-                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, "
+                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, summary, "
                 "original_url, published_at, collected_at, importance_score, processing_status) "
                 "VALUES "
-                "(201, 1, 'ext-201', 'High Rank Item', 'Important body', 'https://habr.com/201', "
-                ":pub1, :pub1, 9.0, 'normalized'), "
-                "(202, 1, 'ext-202', 'Low Rank Item', 'Low body', 'https://habr.com/202', "
-                ":pub2, :pub2, 2.0, 'normalized')"
+                "(201, 1, 'ext-201', 'High Rank Item', 'Important body', 'High rank summary', "
+                "'https://habr.com/201', :pub1, :pub1, 9.0, 'normalized'), "
+                "(202, 1, 'ext-202', 'Low Rank Item', 'Low body', 'Low rank summary', "
+                "'https://habr.com/202', :pub2, :pub2, 2.0, 'normalized')"
             ),
             {"pub1": pub_1, "pub2": pub_2},
         )
@@ -423,16 +422,16 @@ def test_textless_telegram_item_hidden_from_feed_and_detail(client, sqlite_engin
         )
         conn.execute(
             text(
-                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, "
+                "INSERT INTO feed_items (id, source_id, external_id, title, body_text, summary, "
                 "original_url, published_at, collected_at, importance_score, processing_status) "
                 "VALUES "
-                "(301, 3, 'message:301', NULL, '', 'https://t.me/python/301', "
+                "(301, 3, 'message:301', NULL, '', 'Summary 301', 'https://t.me/python/301', "
                 ":pub, :pub, 5.0, 'processed'), "
-                "(302, 3, 'message:302', NULL, '  \n\t ', 'https://t.me/python/302', "
-                ":pub, :pub, 5.0, 'normalized'), "
-                "(303, 3, 'message:303', NULL, 'Полноценный пост Telegram', "
+                "(302, 3, 'message:302', NULL, '  \n\t ', 'Summary 302', "
+                "'https://t.me/python/302', :pub, :pub, 5.0, 'normalized'), "
+                "(303, 3, 'message:303', NULL, 'Полноценный пост Telegram', 'Summary 303', "
                 "'https://t.me/python/303', :pub, :pub, 5.0, 'normalized'), "
-                "(304, 1, 'habr:304', 'Пустой Habr', '  \n\t ', "
+                "(304, 1, 'habr:304', 'Пустой Habr', '  \n\t ', 'Summary 304', "
                 "'https://habr.com/304', :pub, :pub, 5.0, 'normalized')"
             ),
             {"pub": now},

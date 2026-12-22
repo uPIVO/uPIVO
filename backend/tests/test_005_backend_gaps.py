@@ -293,7 +293,7 @@ def _seed_item(
     external_id: str,
     title: str,
     body_text: str,
-    summary: str | None = None,
+    summary: str | None = "AI-выжимка для теста",
     hours_ago: int = 1,
 ) -> int:
     now = datetime.now(UTC).replace(tzinfo=None)
