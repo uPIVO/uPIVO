@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 
@@ -77,6 +78,23 @@ def download_image_bytes(
     finally:
         if own_client:
             http.close()
+
+
+async def download_image_bytes_async(
+    url: str,
+    *,
+    max_bytes: int,
+    client: httpx.Client | None = None,
+    timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
+) -> bytes:
+    """Асинхронная обёртка над потоковой загрузкой изображения через пул потоков."""
+    return await asyncio.to_thread(
+        download_image_bytes,
+        url,
+        max_bytes=max_bytes,
+        client=client,
+        timeout=timeout,
+    )
 
 
 def ingest_item_images(

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -47,6 +47,19 @@ class SourceCommentSchema(BaseModel):
     published_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+EnrichmentMediaStatus = Literal["idle", "pending", "completed", "failed"]
+EnrichmentOpinionStatus = Literal["idle", "pending", "completed", "not_applicable", "failed"]
+
+
+class FeedItemEnrichmentStatus(BaseModel):
+    media: EnrichmentMediaStatus = Field(
+        default="idle", description="Статус фоновой загрузки изображений"
+    )
+    opinion: EnrichmentOpinionStatus = Field(
+        default="idle", description="Статус фонового сбора комментариев и «Мнения общества»"
+    )
 
 
 class FeedItemListItem(BaseModel):
@@ -109,6 +122,10 @@ class FeedItemDetail(BaseModel):
     )
     comments: list[SourceCommentSchema] = Field(
         default_factory=list, description="Сохранённые публичные комментарии"
+    )
+    enrichment: FeedItemEnrichmentStatus = Field(
+        default_factory=FeedItemEnrichmentStatus,
+        description="Состояние фонового обогащения медиа и «Мнения общества»",
     )
 
     model_config = ConfigDict(from_attributes=True)

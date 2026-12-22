@@ -20,7 +20,7 @@ export interface FeedCardProps {
   onUndoHide?: () => void;
 }
 
-const MAX_SUMMARY_LENGTH = 250;
+const MAX_SUMMARY_LENGTH = 360;
 
 function truncateSummary(summary: string): string {
   const trimmed = summary.trim();

@@ -12,12 +12,12 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import Engine, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import Engine, case, func, select
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from app.clustering.cluster import (
     ClusterView,
@@ -28,6 +28,7 @@ from app.clustering.cluster import (
 )
 from app.clustering.persist import cluster_feed
 from app.db.session import get_engine
+from app.models.content_cluster import ClusterItem, ContentCluster
 from app.models.enums import ProcessingStatus
 from app.models.feed_item import FeedItem
 from app.models.source import Source
@@ -495,24 +496,346 @@ def _normalize_and_cluster(
     dry_run: bool,
     source_ids: Collection[int] | None = None,
 ) -> tuple[NormalizeStats, list[ClusterView], int]:
+    t_total = time.perf_counter()
     with session_factory() as session:
+        t0 = time.perf_counter()
         if source_ids is None:
             stats = normalize_pending(session, limit=limit)
         else:
             stats = normalize_pending(session, limit=limit, source_ids=source_ids)
-        _extract_entities(session)
+        normalize_ms = (time.perf_counter() - t0) * 1000
+
+        t0 = time.perf_counter()
+        entities_changed = _extract_entities(session)
+        entities_ms = (time.perf_counter() - t0) * 1000
+
+        t0 = time.perf_counter()
         views, unclustered = cluster_feed(session, write=not dry_run)
+        cluster_ms = (time.perf_counter() - t0) * 1000
+
+        t0 = time.perf_counter()
         if dry_run:
             session.rollback()
         else:
             # Общий AI-этап запускается после commit вызывающей стороной.
             session.commit()
+        commit_ms = (time.perf_counter() - t0) * 1000
+
+        logger.info(
+            "Тайминг нормализации и кластеризации: dry_run=%s normalize_ms=%.1f "
+            "entities_ms=%.1f cluster_ms=%.1f commit_ms=%.1f total_ms=%.1f "
+            "normalized=%s normalize_failed=%s normalize_skipped=%s "
+            "entities_changed=%s clusters=%s unclustered=%s",
+            dry_run,
+            normalize_ms,
+            entities_ms,
+            cluster_ms,
+            commit_ms,
+            (time.perf_counter() - t_total) * 1000,
+            stats.processed,
+            stats.failed,
+            stats.skipped,
+            entities_changed,
+            len(views),
+            unclustered,
+        )
         return stats, views, unclustered
 
 
-def _extract_entities(session: Session) -> int:
+@dataclass(frozen=True, slots=True)
+class SourceBatchClusterResult:
+    """Итоги инкрементальной нормализации и кластеризации одного источника."""
+
+    source_id: int
+    normalize: NormalizeStats
+    units: tuple[tuple[Literal["feed_item", "cluster"], int], ...]
+    overflow_item_ids: tuple[int, ...]
+    clusters: list[ClusterView]
+    unclustered: int
+    newly_normalized_ids: tuple[int, ...] = ()
+    deferred_duplicate_item_ids: tuple[int, ...] = ()
+
+
+def normalize_and_cluster_source_batch(
+    session_factory: sessionmaker[Session],
+    *,
+    source_id: int,
+    limit: int | None = None,
+    claim_quota: Callable[[int], int] | None = None,
+    protected_cluster_ids: Collection[int] = (),
+    dry_run: bool = False,
+) -> SourceBatchClusterResult:
+    """Нормализовать и кластеризовать свежие публикации одного источника.
+
+    При переданном ``claim_quota`` отобранные единицы со статусом ``NORMALIZED``
+    сразу переводятся в ``PROCESSING`` (скрыты из ``GET /api/feed`` до завершения
+    ИИ-анализа), а вновь нормализованные публикации сверх квоты возвращаются в
+    ``PENDING``, чтобы не протекать сырыми карточками в ленту.
+    """
+    t_total = time.perf_counter()
+    with session_factory() as session:
+        pending_ids_before = set(
+            session.scalars(
+                select(FeedItem.id).where(
+                    FeedItem.source_id == source_id,
+                    FeedItem.processing_status == ProcessingStatus.PENDING,
+                )
+            ).all()
+        )
+        t0 = time.perf_counter()
+        stats = normalize_pending(session, limit=limit, source_ids=(source_id,))
+        normalize_ms = (time.perf_counter() - t0) * 1000
+
+        newly_normalized_ids = (
+            set(
+                session.scalars(
+                    select(FeedItem.id).where(
+                        FeedItem.id.in_(pending_ids_before),
+                        FeedItem.processing_status == ProcessingStatus.NORMALIZED,
+                    )
+                ).all()
+            )
+            if pending_ids_before
+            else set()
+        )
+
+        t0 = time.perf_counter()
+        entities_changed = _extract_entities(session, source_ids=(source_id,))
+        entities_ms = (time.perf_counter() - t0) * 1000
+
+        normalized_before_cluster = set(
+            session.scalars(
+                select(FeedItem.id).where(
+                    FeedItem.source_id == source_id,
+                    FeedItem.processing_status == ProcessingStatus.NORMALIZED,
+                )
+            ).all()
+        )
+        t0 = time.perf_counter()
+        views, unclustered = cluster_feed(
+            session, write=not dry_run, protected_cluster_ids=protected_cluster_ids
+        )
+        cluster_ms = (time.perf_counter() - t0) * 1000
+        deferred_duplicate_ids = (
+            sorted(
+                session.scalars(
+                    select(FeedItem.id).where(
+                        FeedItem.id.in_(normalized_before_cluster),
+                        FeedItem.processing_status == ProcessingStatus.PENDING,
+                    )
+                ).all()
+            )
+            if not dry_run and normalized_before_cluster
+            else []
+        )
+
+        candidates = _collect_source_unit_candidates(session, source_id=source_id)
+        if claim_quota is not None:
+            allowed = max(0, min(len(candidates), claim_quota(len(candidates))))
+            selected = candidates[:allowed]
+            overflow = candidates[allowed:]
+        else:
+            selected = candidates
+            overflow = []
+
+        overflow_item_ids: list[int] = []
+        if not dry_run:
+            if claim_quota is not None:
+                mark_units_processing(session, selected)
+            for kind, unit_id in overflow:
+                member_ids = _unit_member_ids(session, kind=kind, unit_id=unit_id)
+                for mid in member_ids:
+                    if mid not in newly_normalized_ids:
+                        continue
+                    item = session.get(FeedItem, mid)
+                    if (
+                        item is not None
+                        and item.processing_status is ProcessingStatus.NORMALIZED
+                        and item.summary is None
+                    ):
+                        item.processing_status = ProcessingStatus.PENDING
+                        overflow_item_ids.append(mid)
+
+        t0 = time.perf_counter()
+        if dry_run:
+            session.rollback()
+        else:
+            session.commit()
+        commit_ms = (time.perf_counter() - t0) * 1000
+
+        logger.info(
+            "Тайминг нормализации и кластеризации источника: source_id=%s dry_run=%s "
+            "normalize_ms=%.1f entities_ms=%.1f cluster_ms=%.1f commit_ms=%.1f total_ms=%.1f "
+            "normalized=%s normalize_failed=%s entities_changed=%s selected=%s overflow=%s",
+            source_id,
+            dry_run,
+            normalize_ms,
+            entities_ms,
+            cluster_ms,
+            commit_ms,
+            (time.perf_counter() - t_total) * 1000,
+            stats.processed,
+            stats.failed,
+            entities_changed,
+            len(selected),
+            len(overflow_item_ids),
+        )
+        return SourceBatchClusterResult(
+            source_id=source_id,
+            normalize=stats,
+            units=tuple(selected),
+            overflow_item_ids=tuple(sorted(set(overflow_item_ids))),
+            clusters=views,
+            unclustered=unclustered,
+            newly_normalized_ids=tuple(sorted(newly_normalized_ids)),
+            deferred_duplicate_item_ids=tuple(deferred_duplicate_ids),
+        )
+
+
+def mark_units_processing(
+    session: Session,
+    units: Collection[tuple[Literal["feed_item", "cluster"], int]],
+) -> list[int]:
+    """Перевести участников выбранных единиц из ``NORMALIZED``/``PENDING`` в ``PROCESSING``."""
+    claimed: list[int] = []
+    for kind, unit_id in units:
+        member_ids = _unit_member_ids(session, kind=kind, unit_id=unit_id)
+        if not member_ids:
+            continue
+        rows = session.scalars(
+            select(FeedItem)
+            .where(
+                FeedItem.id.in_(member_ids),
+                FeedItem.processing_status.in_(
+                    (ProcessingStatus.PENDING, ProcessingStatus.NORMALIZED)
+                ),
+            )
+            .order_by(FeedItem.id)
+        ).all()
+        for row in rows:
+            if row.summary is None:
+                row.processing_status = ProcessingStatus.PROCESSING
+                claimed.append(row.id)
+    return sorted(set(claimed))
+
+
+def revert_processing_items_to_pending(
+    session: Session,
+    item_ids: Collection[int],
+) -> list[int]:
+    """Вернуть застрявшие в ``PROCESSING`` публикации в ``PENDING``, не трогая ``PROCESSED``."""
+    ids = sorted(set(item_ids))
+    if not ids:
+        return []
+    rows = session.scalars(
+        select(FeedItem)
+        .where(
+            FeedItem.id.in_(ids),
+            FeedItem.processing_status == ProcessingStatus.PROCESSING,
+        )
+        .order_by(FeedItem.id)
+    ).all()
+    for row in rows:
+        row.processing_status = ProcessingStatus.PENDING
+    return [row.id for row in rows]
+
+
+def revert_overflow_units_to_pending(
+    session: Session,
+    units: Collection[tuple[Literal["feed_item", "cluster"], int]],
+    *,
+    eligible_item_ids: Collection[int] | None = None,
+) -> list[int]:
+    """Вернуть невошедшие в квоту необработанные публикации в ``PENDING``."""
+    allowed_set = set(eligible_item_ids) if eligible_item_ids is not None else None
+    reverted: list[int] = []
+    for kind, unit_id in units:
+        for mid in _unit_member_ids(session, kind=kind, unit_id=unit_id):
+            if allowed_set is not None and mid not in allowed_set:
+                continue
+            item = session.get(FeedItem, mid)
+            if (
+                item is not None
+                and item.processing_status is ProcessingStatus.NORMALIZED
+                and item.summary is None
+            ):
+                item.processing_status = ProcessingStatus.PENDING
+                reverted.append(mid)
+    return sorted(set(reverted))
+
+
+def _collect_source_unit_candidates(
+    session: Session,
+    *,
+    source_id: int,
+) -> list[tuple[Literal["feed_item", "cluster"], int]]:
+    """Отобрать пригодные кластеры и одиночные публикации источника (новые первыми)."""
+    analyzable = (ProcessingStatus.NORMALIZED, ProcessingStatus.PROCESSED)
+    candidates: list[tuple[Literal["feed_item", "cluster"], int]] = []
+    scoped_item = aliased(FeedItem)
+    scoped_link = aliased(ClusterItem)
+    scoped_cluster = (
+        select(scoped_link.cluster_id)
+        .join(scoped_item, scoped_item.id == scoped_link.feed_item_id)
+        .where(
+            scoped_link.cluster_id == ContentCluster.id,
+            scoped_item.source_id == source_id,
+        )
+    )
+    cluster_ids = session.scalars(
+        select(ContentCluster.id)
+        .join(ClusterItem, ClusterItem.cluster_id == ContentCluster.id)
+        .join(FeedItem, FeedItem.id == ClusterItem.feed_item_id)
+        .where(scoped_cluster.exists())
+        .group_by(ContentCluster.id)
+        .having(
+            func.count(FeedItem.id) >= 2,
+            func.max(case((FeedItem.processing_status.notin_(analyzable), 1), else_=0)) == 0,
+        )
+        .order_by(ContentCluster.id.desc())
+    ).all()
+    for cluster_id in cluster_ids:
+        candidates.append(("cluster", cluster_id))
+
+    member_cluster = select(ClusterItem.cluster_id).where(ClusterItem.feed_item_id == FeedItem.id)
+    item_ids = session.scalars(
+        select(FeedItem.id)
+        .where(
+            FeedItem.source_id == source_id,
+            FeedItem.processing_status.in_(analyzable),
+            ~member_cluster.exists(),
+        )
+        .order_by(FeedItem.id.desc())
+    ).all()
+    for item_id in item_ids:
+        candidates.append(("feed_item", item_id))
+    return candidates
+
+
+def _unit_member_ids(
+    session: Session,
+    *,
+    kind: Literal["feed_item", "cluster"],
+    unit_id: int,
+) -> list[int]:
+    if kind == "feed_item":
+        return [unit_id]
+    return list(
+        session.scalars(
+            select(ClusterItem.feed_item_id)
+            .where(ClusterItem.cluster_id == unit_id)
+            .order_by(ClusterItem.feed_item_id)
+        ).all()
+    )
+
+
+def _extract_entities(
+    session: Session,
+    *,
+    source_ids: Collection[int] | None = None,
+) -> int:
     """Refresh deterministic entities for normalized shared publications."""
-    rows = session.execute(
+    stmt = (
         select(FeedItem, Source.type)
         .join(Source, FeedItem.source_id == Source.id)
         .where(
@@ -520,8 +843,12 @@ def _extract_entities(session: Session) -> int:
                 (ProcessingStatus.NORMALIZED, ProcessingStatus.PROCESSED)
             )
         )
-        .order_by(FeedItem.id)
-    ).all()
+    )
+    if source_ids is not None:
+        if not source_ids:
+            return 0
+        stmt = stmt.where(FeedItem.source_id.in_(source_ids))
+    rows = session.execute(stmt.order_by(FeedItem.id)).all()
     changed = 0
     for item, source_type in rows:
         current = item.extracted_entities

@@ -9,7 +9,7 @@ import {
   fetchInitialRunStatus as fetchInitialRunStatusRequest,
   retryInitialRun as retryInitialRunRequest,
 } from '../api/onboardingApi';
-import type { InitialRunStatusResponse } from '../types/api';
+import type { InitialRunStatus, InitialRunStatusResponse } from '../types/api';
 import {
   completeGuestOnboardingThunk,
   deleteAccountThunk,
@@ -54,6 +54,17 @@ export function clearDismissedInitialRunKey(): void {
   } catch {
     // Игнорируем ошибки доступа к localStorage (приватный режим, квота).
   }
+}
+
+export interface InitialRunStreamProgressPayload {
+  generation: number;
+  status: InitialRunStatus;
+  sources_total: number;
+  sources_processed: number;
+  sources_failed: number;
+  items_collected: number;
+  items_analyzed: number;
+  items_reused: number;
 }
 
 export interface OnboardingState {
@@ -195,6 +206,48 @@ const onboardingSlice = createSlice({
   name: 'onboarding',
   initialState,
   reducers: {
+    applyInitialRunStreamProgress(
+      state,
+      action: PayloadAction<InitialRunStreamProgressPayload>,
+    ) {
+      const current = state.run;
+      const incoming = action.payload;
+      if (!current || !current.is_active) {
+        return;
+      }
+      if (incoming.generation !== current.generation) {
+        return;
+      }
+      if (incoming.status !== 'queued' && incoming.status !== 'running') {
+        return;
+      }
+      const nextStatus =
+        current.status === 'running' && incoming.status === 'queued'
+          ? current.status
+          : incoming.status;
+      state.run = {
+        ...current,
+        status: nextStatus,
+        sources_total: Math.max(current.sources_total, incoming.sources_total),
+        sources_processed: Math.max(
+          current.sources_processed,
+          incoming.sources_processed,
+        ),
+        sources_failed: Math.max(
+          current.sources_failed,
+          incoming.sources_failed,
+        ),
+        items_collected: Math.max(
+          current.items_collected,
+          incoming.items_collected,
+        ),
+        items_analyzed: Math.max(
+          current.items_analyzed,
+          incoming.items_analyzed,
+        ),
+        items_reused: Math.max(current.items_reused, incoming.items_reused),
+      };
+    },
     dismissInitialRunBanner(state, action: PayloadAction<string>) {
       state.dismissedKey = action.payload;
       writeDismissedInitialRunKey(action.payload);
@@ -326,6 +379,7 @@ const onboardingSlice = createSlice({
 });
 
 export const {
+  applyInitialRunStreamProgress,
   dismissInitialRunBanner,
   clearOnboardingError,
   resetOnboardingState,

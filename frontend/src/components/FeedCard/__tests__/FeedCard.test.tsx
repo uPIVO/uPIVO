@@ -53,7 +53,7 @@ describe('FeedCard', () => {
     expect(onOpen).toHaveBeenCalledWith(42);
   });
 
-  it('enforces Без названия fallback, 250-char summary cap, 99+ cluster cap, and inline hidden Undo state', async () => {
+  it('enforces Без названия fallback, 360-char summary cap, 99+ cluster cap, and inline hidden Undo state', async () => {
     const user = userEvent.setup();
     const onUndoHide = vi.fn();
     const longSummary = 'Очень подробное описание новости '.repeat(12);
@@ -76,7 +76,7 @@ describe('FeedCard', () => {
     expect(screen.getByRole('heading', { name: 'Без названия' })).toBeInTheDocument();
     expect(screen.getByText('Объединено · 99+ источников')).toBeInTheDocument();
     const summaryParagraph = screen.getByText(/Очень подробное/);
-    expect((summaryParagraph.textContent ?? '').length).toBeLessThanOrEqual(251);
+    expect((summaryParagraph.textContent ?? '').length).toBeLessThanOrEqual(361);
     expect(summaryParagraph.textContent?.endsWith('…')).toBe(true);
 
     rerender(
