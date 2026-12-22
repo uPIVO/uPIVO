@@ -39,6 +39,9 @@ def api(tmp_path):
             )
         )
         connection.execute(
+            text("CREATE TABLE sources (id INTEGER PRIMARY KEY, type TEXT NOT NULL)")
+        )
+        connection.execute(
             text(
                 "CREATE TABLE user_sources ("
                 "id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, source_id INTEGER NOT NULL, "
@@ -115,6 +118,12 @@ def _seed(connection) -> None:
         text(
             "INSERT INTO users (id, email, password_hash) VALUES "
             "(1, 'u1@test.local', 'h1'), (2, 'u2@test.local', 'h2')"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO sources (id, type) VALUES "
+            "(1, 'habr'), (2, 'reddit'), (3, 'telegram')"
         )
     )
     connection.execute(

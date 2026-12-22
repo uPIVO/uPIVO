@@ -236,7 +236,7 @@ async def _collect_media_and_comments_for_source(
                 ).all()
             )
             snapshots = [
-                (item.id, item.external_id, item.raw_payload or {})
+                (item.id, item.external_id, item.raw_payload or {}, item.body_text or "")
                 for item in items
             ]
     except Exception as exc:
@@ -251,7 +251,7 @@ async def _collect_media_and_comments_for_source(
     settings = get_settings()
     yt_api_key = settings.youtube_api_key.get_secret_value()
 
-    for item_id, ext_id, payload in snapshots:
+    for item_id, ext_id, payload, body_text in snapshots:
         image_candidates: list[RawImageCandidate] = []
         raw_comments: list[RawComment] = []
 
@@ -279,19 +279,25 @@ async def _collect_media_and_comments_for_source(
                 and telegram_connector is not None
                 and telegram_channel is not None
             ):
-                msg_ids = payload.get("message_ids") if isinstance(payload, dict) else None
-                if not msg_ids and isinstance(payload, dict) and payload.get("message_id"):
-                    msg_ids = [payload["message_id"]]
-                if isinstance(msg_ids, list) and msg_ids:
-                    photos = await telegram_connector.download_post_photos(
-                        telegram_channel,  # type: ignore[arg-type]
-                        [int(m) for m in msg_ids],
-                    )
-                    image_candidates = [RawImageCandidate(raw_bytes=b) for b in photos]
-                    raw_comments = await telegram_connector.fetch_post_comments(
-                        telegram_channel,  # type: ignore[arg-type]
-                        int(msg_ids[-1]),
-                    )
+                is_eligible = bool(body_text.strip()) and not (
+                    isinstance(payload, dict) and payload.get("ai_eligible") is False
+                )
+                if is_eligible:
+                    msg_ids = payload.get("message_ids") if isinstance(payload, dict) else None
+                    if not msg_ids and isinstance(payload, dict) and payload.get("message_id"):
+                        msg_ids = [payload["message_id"]]
+                    if isinstance(msg_ids, list) and msg_ids:
+                        photos = await telegram_connector.download_post_photos(
+                            telegram_channel,  # type: ignore[arg-type]
+                            [int(m) for m in msg_ids],
+                        )
+                        image_candidates = [RawImageCandidate(raw_bytes=b) for b in photos]
+                        raw_comments = await telegram_connector.fetch_post_comments(
+                            telegram_channel,  # type: ignore[arg-type]
+                            int(msg_ids[-1]),
+                        )
+                # Для legacy-постов без текста не выходим через continue, чтобы ниже
+                # проставился last_comments_synced_at и они не вытесняли новые посты из batch_limit.
         except Exception as exc:
             logger.warning(
                 "Ошибка первичного сбора медиа/комментариев для feed_item_id=%s (%s): %s",

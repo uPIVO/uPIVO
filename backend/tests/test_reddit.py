@@ -385,6 +385,41 @@ def test_only_matching_422_timeout_and_429_are_retried(status, detail):
     close_client(client)
 
 
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_http_5xx_retries_then_succeeds(status):
+    clock = FakeClock()
+    attempts = 0
+
+    def handler(_):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(status, json={"detail": "server error"})
+        return response([])
+
+    client = make_clock_client(handler, clock)
+    batch = client.fetch_latest("test", 5)
+    assert batch.posts == []
+    assert attempts == client._requests == client._responses == 2
+    assert clock.sleeps == [2]
+    close_client(client)
+
+
+def test_http_500_exhaustion_raises_reddit_request_error():
+    clock = FakeClock()
+    client = make_clock_client(
+        lambda _: httpx.Response(500, json={"detail": "internal error"}),
+        clock,
+    )
+    with pytest.raises(RedditRequestError) as raised:
+        client.fetch_latest("test", 5)
+    assert "HTTP 500" in str(raised.value)
+    assert "попыток: 3" in str(raised.value)
+    assert client._requests == client._responses == 3
+    assert clock.sleeps == [2, 4]
+    close_client(client)
+
+
 @pytest.mark.parametrize("retry_after_kind", ["seconds", "date"])
 def test_http_429_respects_bounded_retry_after(retry_after_kind):
     clock = FakeClock()

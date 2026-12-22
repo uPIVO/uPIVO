@@ -47,10 +47,13 @@ async def sync_telegram_channel(
             channel, after_message_id=starting_cursor, limit=limit
         )
 
+    # Курсор двигаем по всем полученным постам, включая медиа без подписи,
+    # иначе следующие синки застрянут на пропущенных сообщениях.
     maximum_id = max(
         (max(post.message_ids, default=post.message_id) for post in posts),
         default=starting_cursor or 0,
     )
+    text_posts = [post for post in posts if post.text.strip()]
     with session_factory.begin() as session:
         source_insert = insert(Source).values(**source_values)
         source_upsert = source_insert.on_conflict_do_update(
@@ -77,7 +80,7 @@ async def sync_telegram_channel(
                 "публикации не сохранены."
             )
 
-        for post in posts:
+        for post in text_posts:
             item_values = map_post(channel, post)
             item_values["source_id"] = source_id
             item_insert = insert(FeedItem).values(**item_values)
@@ -104,4 +107,4 @@ async def sync_telegram_channel(
             .values(last_synced_at=datetime.now(UTC).replace(tzinfo=None))
         )
 
-    return len(posts), max(starting_cursor or 0, maximum_id)
+    return len(text_posts), max(starting_cursor or 0, maximum_id)
