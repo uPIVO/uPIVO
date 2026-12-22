@@ -18,7 +18,6 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -396,8 +395,8 @@ def resolve_target(
 
 
 def _ssh_control_path() -> str:
-    """Возвращает короткий приватный путь Unix-сокета для мультиплексирования SSH."""
-    runtime_dir = Path(tempfile.gettempdir()) / f"upivo-ssh-{os.getuid()}"
+    """Возвращает короткий приватный путь Unix-сокета (<104 байт для macOS sun_path)."""
+    runtime_dir = Path("/tmp") / f"u-{os.getuid()}"
     runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     return str(runtime_dir / "%C")
 

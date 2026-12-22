@@ -536,5 +536,9 @@ def test_build_ssh_base_cmd_enables_control_master_and_timeouts(tmp_path: Path) 
     assert "ControlPersist=120s" in cmd
     control_path_opts = [item for item in cmd if item.startswith("ControlPath=")]
     assert len(control_path_opts) == 1
-    assert control_path_opts[0].endswith("/%C")
+    control_path = control_path_opts[0].split("=", 1)[1]
+    assert control_path.endswith("/%C")
+    # OpenSSH расширяет %C до 40 hex-символов и добавляет суффикс .<16 символов> (<104 на macOS).
+    expanded_example = control_path.replace("%C", "a" * 40) + "." + "b" * 16
+    assert len(expanded_example.encode("utf-8")) < 104
     assert cmd[-1] == target.host
