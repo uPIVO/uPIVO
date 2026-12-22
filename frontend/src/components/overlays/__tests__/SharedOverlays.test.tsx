@@ -34,6 +34,74 @@ describe('Shared Overlays', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить' }));
 
     expect(onSelect).toHaveBeenCalledWith(1);
+    expect(
+      screen.queryByRole('button', { name: 'Убрать из избранного' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('FolderPickerSheet renders remove button when onRemove is provided and preserves manual pick on async selectedFolderId update', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onRemove = vi.fn();
+    const onClose = vi.fn();
+
+    const folders = [
+      { id: 1, name: 'Фронтенд', count: 3 },
+      { id: 2, name: 'Почитать позже', count: 1 },
+    ];
+
+    const { rerender } = render(
+      <FolderPickerSheet
+        open
+        onClose={onClose}
+        folders={folders}
+        selectedFolderId={null}
+        loadingSelection
+        onSelect={onSelect}
+        onRemove={onRemove}
+      />,
+    );
+
+    expect(screen.getByText('Уточняем текущую папку…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Убрать из избранного' }),
+    ).toBeDisabled();
+
+    // User manually picks folder 2 before async selectedFolderId arrives
+    await user.click(screen.getByRole('button', { name: /Почитать позже/i }));
+    expect(
+      screen.getByRole('button', { name: /Почитать позже/i }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // Async load finishes with selectedFolderId = 1; must NOT overwrite user's manual pick (2)
+    rerender(
+      <FolderPickerSheet
+        open
+        onClose={onClose}
+        folders={folders}
+        selectedFolderId={1}
+        loadingSelection={false}
+        onSelect={onSelect}
+        onRemove={onRemove}
+      />,
+    );
+
+    expect(
+      screen.getByRole('button', { name: /Почитать позже/i }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: 'Убрать из избранного' }),
+    ).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(onSelect).toHaveBeenCalledWith(2);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Убрать из избранного' }),
+    );
+    expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
   it('ShareExportSheet exposes ONLY copy link and markdown export (no Telegram-bot)', async () => {

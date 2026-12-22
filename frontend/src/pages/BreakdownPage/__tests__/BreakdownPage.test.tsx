@@ -102,7 +102,9 @@ describe('BreakdownPage', () => {
     expect(listItems[0]).toHaveTextContent('Первый вывод');
     expect(listItems[1]).toHaveTextContent('Второй вывод');
     expect(
-      screen.getByRole('button', { name: 'Убрать из избранного' }),
+      screen.getByRole('button', {
+        name: 'Изменить папку или убрать из избранного',
+      }),
     ).toHaveAttribute('aria-pressed', 'true');
     expect(
       screen.getByRole('button', { name: 'Интересно' }),

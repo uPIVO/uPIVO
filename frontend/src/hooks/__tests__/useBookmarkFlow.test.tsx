@@ -8,6 +8,8 @@ import { useBookmarkFlow } from '@/hooks/useBookmarkFlow';
 import { createAppStore } from '@/store';
 import { enterDemoMode, loginThunk } from '@/store/authSlice';
 import { setFolders } from '@/store/favoritesSlice';
+import { setBookmarkedKey } from '@/store/feedSlice';
+import { runUndoCallback } from '@/store/uiSlice';
 import { axiosResponse } from '@/test/httpMock';
 
 function createWrapper(store: ReturnType<typeof createAppStore>) {
@@ -212,5 +214,279 @@ describe('useBookmarkFlow', () => {
     expect(result.current.pickerOpen).toBe(true);
     expect(store.getState().ui.toast).toBeNull();
     expect(store.getState().feed.bookmarkedKeys['feed_item:1']).toBe(true);
+  });
+
+  it('loads favorites when opening picker for an active bookmark, moves via PATCH (not POST), and supports Undo', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          items: [
+            {
+              id: 501,
+              user_id: 1,
+              target_type: 'feed_item',
+              target_id: 42,
+              feed_item_id: 42,
+              cluster_id: null,
+              folder_id: 10,
+              folder_name: 'Читать позже',
+              note: null,
+              created_at: '2026-12-10T10:00:00Z',
+              card: {},
+            },
+          ],
+          total: 1,
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 501,
+          user_id: 1,
+          target_type: 'feed_item',
+          target_id: 42,
+          feed_item_id: 42,
+          cluster_id: null,
+          folder_id: null,
+          folder_name: null,
+          note: null,
+          created_at: '2026-12-10T10:00:00Z',
+          card: {},
+        }),
+      )
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 501,
+          user_id: 1,
+          target_type: 'feed_item',
+          target_id: 42,
+          feed_item_id: 42,
+          cluster_id: null,
+          folder_id: 10,
+          folder_name: 'Читать позже',
+          note: null,
+          created_at: '2026-12-10T10:00:00Z',
+          card: {},
+        }),
+      );
+
+    const store = createAuthedStore();
+    store.dispatch(setBookmarkedKey({ key: 'feed_item:42', value: true }));
+
+    const { result } = renderHook(() => useBookmarkFlow(false), {
+      wrapper: createWrapper(store),
+    });
+
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 42, true);
+    });
+
+    expect(result.current.pickerOpen).toBe(true);
+    expect(result.current.isEditMode).toBe(true);
+    expect(result.current.selectedFolderId).toBe(10);
+    expect(result.current.loadingSelection).toBe(false);
+    // Still bookmarked — tapping active bookmark does not remove immediately
+    expect(store.getState().feed.bookmarkedKeys['feed_item:42']).toBe(true);
+
+    // Move to "Без папки" (null)
+    await act(async () => {
+      await result.current.handleSelectFolder(null);
+    });
+
+    expect(result.current.pickerOpen).toBe(false);
+    expect(requestSpy).toHaveBeenCalledTimes(2);
+    expect(requestSpy.mock.calls[0]?.[0].method).toBe('GET');
+    expect(requestSpy.mock.calls[1]?.[0].method).toBe('PATCH');
+    expect(requestSpy.mock.calls[1]?.[0].url).toBe('/api/favorites/501');
+    expect(requestSpy.mock.calls[1]?.[0].data).toEqual({ folder_id: null });
+    expect(store.getState().ui.toast?.message).toBe('Перенесено в «Без папки»');
+    expect(store.getState().ui.toast?.tone).toBe('undo');
+
+    // Undo restores folder 10 via PATCH
+    const undoKey = store.getState().ui.toast?.undoKey;
+    expect(undoKey).toBeTruthy();
+    await act(async () => {
+      if (undoKey) {
+        runUndoCallback(undoKey);
+      }
+      await Promise.resolve();
+    });
+
+    expect(requestSpy).toHaveBeenCalledTimes(3);
+    expect(requestSpy.mock.calls[2]?.[0].method).toBe('PATCH');
+    expect(requestSpy.mock.calls[2]?.[0].data).toEqual({ folder_id: 10 });
+  });
+
+  it('closes without network request when saving the same folder in edit mode, and removes with Undo via handleRemoveBookmark', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockResolvedValueOnce(
+        axiosResponse({
+          items: [
+            {
+              id: 600,
+              user_id: 1,
+              target_type: 'feed_item',
+              target_id: 77,
+              feed_item_id: 77,
+              cluster_id: null,
+              folder_id: 10,
+              folder_name: 'Читать позже',
+              note: null,
+              created_at: '2026-12-10T10:00:00Z',
+              card: {},
+            },
+          ],
+          total: 1,
+        }),
+      )
+      .mockResolvedValueOnce(axiosResponse(undefined, 204))
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 601,
+          user_id: 1,
+          target_type: 'feed_item',
+          target_id: 77,
+          feed_item_id: 77,
+          cluster_id: null,
+          folder_id: 10,
+          folder_name: 'Читать позже',
+          note: null,
+          created_at: '2026-12-10T10:00:00Z',
+          card: {},
+        }),
+      );
+
+    const store = createAuthedStore();
+    store.dispatch(setBookmarkedKey({ key: 'feed_item:77', value: true }));
+
+    const { result } = renderHook(() => useBookmarkFlow(false), {
+      wrapper: createWrapper(store),
+    });
+
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 77, true);
+    });
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+
+    // Same folder (10) -> no-op, closes picker without PATCH
+    await act(async () => {
+      await result.current.handleSelectFolder(10);
+    });
+    expect(result.current.pickerOpen).toBe(false);
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+
+    // Reopen and remove bookmark via sheet button
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 77, true);
+    });
+    await act(async () => {
+      await result.current.handleRemoveBookmark();
+    });
+
+    expect(result.current.pickerOpen).toBe(false);
+    expect(store.getState().feed.bookmarkedKeys['feed_item:77']).toBe(false);
+    expect(requestSpy.mock.calls[1]?.[0].method).toBe('DELETE');
+    expect(store.getState().ui.toast?.message).toBe('Материал убран из избранного');
+
+    // Undo restores bookmark in folder 10
+    const undoKey = store.getState().ui.toast?.undoKey;
+    expect(undoKey).toBeTruthy();
+    await act(async () => {
+      if (undoKey) {
+        runUndoCallback(undoKey);
+      }
+      await Promise.resolve();
+    });
+
+    expect(store.getState().feed.bookmarkedKeys['feed_item:77']).toBe(true);
+    expect(requestSpy.mock.calls[2]?.[0].method).toBe('POST');
+    expect(requestSpy.mock.calls[2]?.[0].data).toEqual({
+      target_type: 'feed_item',
+      target_id: 77,
+      folder_id: 10,
+    });
+  });
+
+  it('blocks handleRemoveBookmark while loadFavoritesThunk is in flight', async () => {
+    let resolveLoad!: (value: unknown) => void;
+    const requestSpy = vi.spyOn(httpClient, 'request').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    const store = createAuthedStore();
+    store.dispatch(setBookmarkedKey({ key: 'feed_item:99', value: true }));
+
+    const { result } = renderHook(() => useBookmarkFlow(false), {
+      wrapper: createWrapper(store),
+    });
+
+    let togglePromise!: Promise<void>;
+    act(() => {
+      togglePromise = result.current.handleToggleBookmark('feed_item', 99, true);
+    });
+
+    expect(result.current.loadingSelection).toBe(true);
+
+    // Must be ignored while loadFavoritesThunk is pending
+    await act(async () => {
+      await result.current.handleRemoveBookmark();
+    });
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState().feed.bookmarkedKeys['feed_item:99']).toBe(true);
+
+    await act(async () => {
+      resolveLoad(axiosResponse({ items: [], total: 0 }));
+      await togglePromise;
+    });
+    expect(result.current.loadingSelection).toBe(false);
+  });
+
+  it('shows error toast when loadFavoritesThunk fails and does not treat selecting Без папки as a no-op', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 700,
+          user_id: 1,
+          target_type: 'feed_item',
+          target_id: 55,
+          feed_item_id: 55,
+          cluster_id: null,
+          folder_id: null,
+          folder_name: null,
+          note: null,
+          created_at: '2026-12-10T10:00:00Z',
+          card: {},
+        }),
+      );
+
+    const store = createAuthedStore();
+    store.dispatch(setBookmarkedKey({ key: 'feed_item:55', value: true }));
+
+    const { result } = renderHook(() => useBookmarkFlow(false), {
+      wrapper: createWrapper(store),
+    });
+
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 55, true);
+    });
+
+    expect(store.getState().ui.toast?.tone).toBe('error');
+    expect(result.current.pickerOpen).toBe(true);
+    expect(result.current.loadingSelection).toBe(false);
+
+    // Selecting null ("Без папки") must NOT be skipped as a false no-op
+    await act(async () => {
+      await result.current.handleSelectFolder(null);
+    });
+
+    expect(requestSpy).toHaveBeenCalledTimes(2);
+    expect(requestSpy.mock.calls[1]?.[0].method).toBe('POST');
+    expect(result.current.pickerOpen).toBe(false);
   });
 });

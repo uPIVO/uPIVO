@@ -39,7 +39,11 @@ export function BookmarkButton({
       )}
       onClick={handleClick}
       aria-pressed={active}
-      aria-label={active ? 'Убрать из избранного' : 'Сохранить в избранное'}
+      aria-label={
+        active
+          ? 'Изменить папку или убрать из избранного'
+          : 'Сохранить в избранное'
+      }
     >
       <Bookmark
         className="size-5"

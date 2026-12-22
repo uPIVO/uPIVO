@@ -29,7 +29,6 @@ import {
   getGuestFoldersList,
   toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
-import { loadGuestState } from '@/guest/guestStorage';
 import { cn } from '@/lib/utils';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
@@ -86,10 +85,12 @@ export function DigestDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savingFolder, setSavingFolder] = useState(false);
+  const [removingBookmark, setRemovingBookmark] = useState(false);
   const [guestNotFound, setGuestNotFound] = useState(false);
 
   const detailReqRef = useRef<{ abort: () => void } | null>(null);
   const foldersReqRef = useRef<{ abort: () => void } | null>(null);
+  const bookmarkBusyRef = useRef(false);
 
   useEffect(() => {
     if (!validId) {
@@ -119,16 +120,10 @@ export function DigestDetailPage() {
 
   const folderOptions = useMemo<FolderPickerOption[]>(() => {
     if (isGuest) {
-      const counts = new Map<number, number>();
-      for (const bookmark of loadGuestState().bookmarks) {
-        if (bookmark.folderId !== null) {
-          counts.set(bookmark.folderId, (counts.get(bookmark.folderId) ?? 0) + 1);
-        }
-      }
       return folders.map((folder) => ({
         id: folder.id,
         name: folder.name,
-        count: counts.get(folder.id) ?? 0,
+        count: folder.feed_item_ids.length,
       }));
     }
     return folders.map((folder) => ({
@@ -180,97 +175,21 @@ export function DigestDetailPage() {
     }
   };
 
-  const handleToggleBookmark = async () => {
+  const handleToggleBookmark = () => {
     if (!digest) return;
-    if (digest.is_favorite) {
-      const prevFolderId = digest.folder_id ?? null;
-      dispatch(
-        updateDigestFavoriteLocal({
-          id: digest.id,
-          isFavorite: false,
-          folderId: null,
-        }),
-      );
-
-      if (isGuest) {
-        toggleGuestDigestFavorite(digest.id, false, null);
-        const undoKey = registerUndoCallback(() => {
-          toggleGuestDigestFavorite(digest.id, true, prevFolderId);
-          dispatch(
-            updateDigestFavoriteLocal({
-              id: digest.id,
-              isFavorite: true,
-              folderId: prevFolderId,
-            }),
-          );
-        });
-        dispatch(
-          showToast({
-            message: 'Материал убран из избранного',
-            tone: 'undo',
-            undoLabel: 'Отменить',
-            undoKey,
-          }),
-        );
-        return;
-      }
-
-      const result = await dispatch(
-        toggleDigestFavoriteThunk({
-          digestId: digest.id,
-          body: { is_favorite: false, folder_id: null },
-        }),
-      );
-      if (toggleDigestFavoriteThunk.rejected.match(result)) {
-        if (!result.meta.aborted) {
-          dispatch(
-            updateDigestFavoriteLocal({
-              id: digest.id,
-              isFavorite: true,
-              folderId: prevFolderId,
-            }),
-          );
-          dispatch(
-            showToast({
-              message: result.payload ?? 'Не удалось обновить избранное',
-              tone: 'error',
-            }),
-          );
-        }
-        return;
-      }
-
-      const undoKey = registerUndoCallback(() => {
-        dispatch(
-          updateDigestFavoriteLocal({
-            id: digest.id,
-            isFavorite: true,
-            folderId: prevFolderId,
-          }),
-        );
-        void dispatch(
-          toggleDigestFavoriteThunk({
-            digestId: digest.id,
-            body: { is_favorite: true, folder_id: prevFolderId },
-          }),
-        );
-      });
-      dispatch(
-        showToast({
-          message: 'Материал убран из избранного',
-          tone: 'undo',
-          undoLabel: 'Отменить',
-          undoKey,
-        }),
-      );
-      return;
-    }
-
     setPickerOpen(true);
   };
 
   const handleSelectFolder = async (folderId: number | null) => {
-    if (!digest) return;
+    if (!digest || bookmarkBusyRef.current) return;
+    const isEdit = digest.is_favorite;
+    const previousFolderId = digest.folder_id ?? null;
+
+    if (isEdit && folderId === previousFolderId) {
+      setPickerOpen(false);
+      return;
+    }
+
     const folderName =
       folderId === null
         ? 'Без папки'
@@ -285,19 +204,46 @@ export function DigestDetailPage() {
           folderId,
         }),
       );
+      dispatch(setFolders(getGuestFoldersList()));
       setPickerOpen(false);
-      dispatch(
-        showToast({
-          message:
-            folderId === null
-              ? 'Дайджест сохранён в избранное'
-              : `Сохранено в «${folderName}»`,
-          tone: 'success',
-        }),
-      );
+      if (isEdit) {
+        const undoKey = registerUndoCallback(() => {
+          toggleGuestDigestFavorite(digest.id, true, previousFolderId);
+          dispatch(
+            updateDigestFavoriteLocal({
+              id: digest.id,
+              isFavorite: true,
+              folderId: previousFolderId,
+            }),
+          );
+          dispatch(setFolders(getGuestFoldersList()));
+        });
+        dispatch(
+          showToast({
+            message:
+              folderId === null
+                ? 'Перенесено в «Без папки»'
+                : `Перенесено в «${folderName}»`,
+            tone: 'undo',
+            undoLabel: 'Отменить',
+            undoKey,
+          }),
+        );
+      } else {
+        dispatch(
+          showToast({
+            message:
+              folderId === null
+                ? 'Дайджест сохранён в избранное'
+                : `Сохранено в «${folderName}»`,
+            tone: 'success',
+          }),
+        );
+      }
       return;
     }
 
+    bookmarkBusyRef.current = true;
     setSavingFolder(true);
     try {
       const result = await dispatch(
@@ -308,15 +254,46 @@ export function DigestDetailPage() {
       );
       if (toggleDigestFavoriteThunk.fulfilled.match(result)) {
         setPickerOpen(false);
-        dispatch(
-          showToast({
-            message:
-              folderId === null
-                ? 'Дайджест сохранён в избранное'
-                : `Сохранено в «${folderName}»`,
-            tone: 'success',
-          }),
-        );
+        if (isEdit) {
+          const undoKey = registerUndoCallback(() => {
+            void dispatch(
+              toggleDigestFavoriteThunk({
+                digestId: digest.id,
+                body: { is_favorite: true, folder_id: previousFolderId },
+              }),
+            ).then((action) => {
+              if (toggleDigestFavoriteThunk.rejected.match(action)) {
+                dispatch(
+                  showToast({
+                    message: 'Не удалось отменить перенос',
+                    tone: 'error',
+                  }),
+                );
+              }
+            });
+          });
+          dispatch(
+            showToast({
+              message:
+                folderId === null
+                  ? 'Перенесено в «Без папки»'
+                  : `Перенесено в «${folderName}»`,
+              tone: 'undo',
+              undoLabel: 'Отменить',
+              undoKey,
+            }),
+          );
+        } else {
+          dispatch(
+            showToast({
+              message:
+                folderId === null
+                  ? 'Дайджест сохранён в избранное'
+                  : `Сохранено в «${folderName}»`,
+              tone: 'success',
+            }),
+          );
+        }
       } else if (!result.meta.aborted) {
         dispatch(
           showToast({
@@ -326,7 +303,117 @@ export function DigestDetailPage() {
         );
       }
     } finally {
+      bookmarkBusyRef.current = false;
       setSavingFolder(false);
+    }
+  };
+
+  const handleRemoveBookmark = async () => {
+    if (!digest || !digest.is_favorite || bookmarkBusyRef.current) {
+      return;
+    }
+    const previousFolderId = digest.folder_id ?? null;
+
+    if (isGuest) {
+      toggleGuestDigestFavorite(digest.id, false, null);
+      dispatch(
+        updateDigestFavoriteLocal({
+          id: digest.id,
+          isFavorite: false,
+          folderId: null,
+        }),
+      );
+      dispatch(setFolders(getGuestFoldersList()));
+      setPickerOpen(false);
+      const undoKey = registerUndoCallback(() => {
+        toggleGuestDigestFavorite(digest.id, true, previousFolderId);
+        dispatch(
+          updateDigestFavoriteLocal({
+            id: digest.id,
+            isFavorite: true,
+            folderId: previousFolderId,
+          }),
+        );
+        dispatch(setFolders(getGuestFoldersList()));
+      });
+      dispatch(
+        showToast({
+          message: 'Материал убран из избранного',
+          tone: 'undo',
+          undoLabel: 'Отменить',
+          undoKey,
+        }),
+      );
+      return;
+    }
+
+    bookmarkBusyRef.current = true;
+    setRemovingBookmark(true);
+    try {
+      const result = await dispatch(
+        toggleDigestFavoriteThunk({
+          digestId: digest.id,
+          body: { is_favorite: false, folder_id: null },
+        }),
+      );
+      if (toggleDigestFavoriteThunk.rejected.match(result)) {
+        if (!result.meta.aborted) {
+          dispatch(
+            showToast({
+              message: result.payload ?? 'Не удалось обновить избранное',
+              tone: 'error',
+            }),
+          );
+        }
+        return;
+      }
+
+      setPickerOpen(false);
+      const undoKey = registerUndoCallback(() => {
+        dispatch(
+          updateDigestFavoriteLocal({
+            id: digest.id,
+            isFavorite: true,
+            folderId: previousFolderId,
+          }),
+        );
+        void dispatch(
+          toggleDigestFavoriteThunk({
+            digestId: digest.id,
+            body: { is_favorite: true, folder_id: previousFolderId },
+          }),
+        ).then((action) => {
+          if (
+            toggleDigestFavoriteThunk.rejected.match(action) &&
+            !action.meta.aborted
+          ) {
+            dispatch(
+              updateDigestFavoriteLocal({
+                id: digest.id,
+                isFavorite: false,
+                folderId: null,
+              }),
+            );
+            dispatch(
+              showToast({
+                message: 'Не удалось восстановить дайджест в избранном',
+                tone: 'error',
+              }),
+            );
+          }
+        });
+      });
+      dispatch(
+        showToast({
+          message: 'Материал убран из избранного',
+          tone: 'undo',
+          undoLabel: 'Отменить',
+          undoKey,
+        }),
+      );
+    } finally {
+      bookmarkBusyRef.current = false;
+      setRemovingBookmark(false);
     }
   };
 
@@ -580,9 +667,7 @@ export function DigestDetailPage() {
                 ? 'border border-accent-favorite bg-accent-favorite-soft text-accent-favorite-text hover:bg-accent-favorite-soft/80'
                 : 'bg-action-primary text-text-on-action hover:bg-action-primary-pressed',
             )}
-            onClick={() => {
-              void handleToggleBookmark();
-            }}
+            onClick={handleToggleBookmark}
           >
             <Bookmark
               className="size-[18px]"
@@ -666,13 +751,31 @@ export function DigestDetailPage() {
 
       <FolderPickerSheet
         open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
+        onClose={() => {
+          if (!bookmarkBusyRef.current && !savingFolder && !removingBookmark) {
+            setPickerOpen(false);
+          }
+        }}
         folders={folderOptions}
         selectedFolderId={digest.folder_id ?? null}
+        title={digest.is_favorite ? 'В избранном' : 'Выбор папки'}
+        subtitle={
+          digest.is_favorite
+            ? 'Выберите папку или уберите материал из избранного'
+            : 'Выберите папку для сохранения материала'
+        }
         saving={savingFolder}
+        removing={removingBookmark}
         onSelect={(folderId) => {
           void handleSelectFolder(folderId);
         }}
+        onRemove={
+          digest.is_favorite
+            ? () => {
+                void handleRemoveBookmark();
+              }
+            : undefined
+        }
       />
     </MobileShell>
   );
