@@ -105,6 +105,7 @@ def get_manual_run_status(
     *,
     settings: Settings | None = None,
     now: datetime | None = None,
+    bypass_limits: bool = False,
 ) -> ManualRunStatusResponse:
     """Возвращает статус последнего ручного запуска и текущую доступность нового запуска.
 
@@ -114,7 +115,13 @@ def get_manual_run_status(
     conf = settings or get_settings()
     current_time = _normalize_utc_naive(now) if now is not None else _utc_now()
     _expire_stale_active_manual_run(session, user_id, settings=conf, now=current_time)
-    snapshot = _build_availability_snapshot(session, user_id, settings=conf, now=current_time)
+    snapshot = _build_availability_snapshot(
+        session,
+        user_id,
+        settings=conf,
+        now=current_time,
+        bypass_limits=bypass_limits,
+    )
     return snapshot.response
 
 
@@ -125,6 +132,7 @@ def trigger_manual_run(
     settings: Settings | None = None,
     dispatcher: ManualRunTaskDispatcher | None = None,
     now: datetime | None = None,
+    bypass_limits: bool = False,
 ) -> ManualRunActionResult:
     """Атомарно проверяет доступность, создаёт ``user_manual_runs`` и ставит задачу в очередь."""
     conf = settings or get_settings()
@@ -144,6 +152,7 @@ def trigger_manual_run(
         settings=conf,
         now=current_time,
         active_sources_count=sources_total,
+        bypass_limits=bypass_limits,
     )
     if not snapshot.response.can_run:
         session.rollback()
@@ -179,6 +188,7 @@ def trigger_manual_run(
             settings=conf,
             now=current_time,
             original_exc=exc,
+            bypass_limits=bypass_limits,
         ) from exc
 
     run_id = row.id
@@ -189,6 +199,7 @@ def trigger_manual_run(
         settings=conf,
         dispatcher=dispatcher or default_manual_task_dispatcher,
         now=now,
+        bypass_limits=bypass_limits,
     )
 
 
@@ -370,6 +381,7 @@ def _dispatch_committed_run(
     settings: Settings,
     dispatcher: ManualRunTaskDispatcher,
     now: datetime | None,
+    bypass_limits: bool = False,
 ) -> ManualRunActionResult:
     """Отправляет уже зафиксированный ручной запуск в брокер вне транзакции БД."""
     try:
@@ -398,7 +410,13 @@ def _dispatch_committed_run(
             )
         )
         session.commit()
-        snapshot = _build_availability_snapshot(session, user_id, settings=settings, now=fail_time)
+        snapshot = _build_availability_snapshot(
+            session,
+            user_id,
+            settings=settings,
+            now=fail_time,
+            bypass_limits=bypass_limits,
+        )
         return ManualRunActionResult(response=snapshot.response, enqueued=False)
 
     if task_id:
@@ -414,7 +432,13 @@ def _dispatch_committed_run(
         session.commit()
 
     response_time = _normalize_utc_naive(now) if now is not None else _utc_now()
-    snapshot = _build_availability_snapshot(session, user_id, settings=settings, now=response_time)
+    snapshot = _build_availability_snapshot(
+        session,
+        user_id,
+        settings=settings,
+        now=response_time,
+        bypass_limits=bypass_limits,
+    )
     return ManualRunActionResult(response=snapshot.response, enqueued=True)
 
 
@@ -425,9 +449,16 @@ def _recover_blocked_after_integrity_error(
     settings: Settings,
     now: datetime,
     original_exc: IntegrityError,
+    bypass_limits: bool = False,
 ) -> ManualRunBlockedError:
     """Превращает гонку по ``uq_user_manual_runs_one_active_per_user`` в честный 409/429."""
-    snapshot = _build_availability_snapshot(session, user_id, settings=settings, now=now)
+    snapshot = _build_availability_snapshot(
+        session,
+        user_id,
+        settings=settings,
+        now=now,
+        bypass_limits=bypass_limits,
+    )
     if not snapshot.response.can_run:
         return _build_blocked_error(snapshot)
     raise original_exc
@@ -469,6 +500,7 @@ def _build_availability_snapshot(
     settings: Settings,
     now: datetime,
     active_sources_count: int | None = None,
+    bypass_limits: bool = False,
 ) -> _AvailabilitySnapshot:
     """Вычисляет статус последнего запуска, cooldown, дневную квоту UTC и блокировку."""
     sources_count = (
@@ -482,31 +514,37 @@ def _build_availability_snapshot(
     onboarding_row = _load_onboarding_run_readonly(session, user_id)
 
     utc_day_start = datetime(now.year, now.month, now.day, 0, 0, 0)
-    daily_quota_resets_at = utc_day_start + timedelta(days=1)
+    utc_day_end = utc_day_start + timedelta(days=1)
+    daily_quota_resets_at: datetime | None = None if bypass_limits else utc_day_end
 
     manual_runs_today = _count_manual_runs_in_window(
         session,
         user_id,
         window_start=utc_day_start,
-        window_end=daily_quota_resets_at,
+        window_end=utc_day_end,
     )
     onboarding_runs_today = _count_onboarding_run_in_window(
         onboarding_row,
         window_start=utc_day_start,
-        window_end=daily_quota_resets_at,
+        window_end=utc_day_end,
     )
     daily_runs_limit = settings.manual_pipeline_run_daily_limit
     daily_runs_used = manual_runs_today + onboarding_runs_today
     daily_runs_remaining = max(0, daily_runs_limit - daily_runs_used)
 
-    cooldown_seconds = settings.manual_pipeline_run_cooldown_seconds
-    cooldown_until, cooldown_remaining_seconds = _compute_cooldown(
-        session,
-        user_id,
-        onboarding_row=onboarding_row,
-        cooldown_seconds=cooldown_seconds,
-        now=now,
-    )
+    if bypass_limits:
+        cooldown_seconds = 0
+        cooldown_until = None
+        cooldown_remaining_seconds = 0
+    else:
+        cooldown_seconds = settings.manual_pipeline_run_cooldown_seconds
+        cooldown_until, cooldown_remaining_seconds = _compute_cooldown(
+            session,
+            user_id,
+            onboarding_row=onboarding_row,
+            cooldown_seconds=cooldown_seconds,
+            now=now,
+        )
 
     onboarding_active = _is_onboarding_active(onboarding_row, settings=settings, now=now)
     block_reason: ManualRunBlockReason | None = None
@@ -521,10 +559,10 @@ def _build_availability_snapshot(
         active_run_source = "onboarding"
     elif sources_count == 0:
         block_reason = "no_active_sources"
-    elif daily_runs_remaining == 0:
+    elif not bypass_limits and daily_runs_remaining == 0:
         block_reason = "daily_limit"
-        retry_after_seconds = max(1, math.ceil((daily_quota_resets_at - now).total_seconds()))
-    elif cooldown_remaining_seconds > 0:
+        retry_after_seconds = max(1, math.ceil((utc_day_end - now).total_seconds()))
+    elif not bypass_limits and cooldown_remaining_seconds > 0:
         block_reason = "cooldown"
         retry_after_seconds = max(1, cooldown_remaining_seconds)
 

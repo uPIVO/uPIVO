@@ -126,6 +126,8 @@ class Settings(BaseSettings):
     manual_pipeline_run_enrichment_concurrency: int = Field(default=4, gt=0)
     # Политика живых гостевых воркспейсов, лимитов и очистки (008-guest-live-pipeline).
     guest_live_runs_enabled: bool = True
+    # Временный режим без гостевых ограничений для демо/защиты (ручной запуск без cooldown/квоты).
+    guest_unrestricted_mode: bool = False
     guest_live_run_ip_rate_limit_per_window: int = Field(default=0, ge=0)
     guest_live_run_ip_rate_window_seconds: int = Field(default=3600, gt=0)
     guest_retention_days: int = Field(default=7, gt=0)

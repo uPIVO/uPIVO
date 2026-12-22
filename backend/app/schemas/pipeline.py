@@ -197,7 +197,7 @@ class ManualRunStatusResponse(BaseModel):
     daily_runs_used: int = Field(ge=0)
     daily_runs_limit: int = Field(ge=1)
     daily_runs_remaining: int = Field(ge=0)
-    daily_quota_resets_at: datetime
+    daily_quota_resets_at: datetime | None = None
     last_run: ManualRunSummary | None = None
 
     @field_validator("cooldown_until", "daily_quota_resets_at", mode="after")
@@ -220,7 +220,7 @@ class ManualRunErrorPayload(BaseModel):
     daily_runs_used: int = Field(ge=0)
     daily_runs_limit: int = Field(ge=1)
     daily_runs_remaining: int = Field(ge=0)
-    daily_quota_resets_at: datetime
+    daily_quota_resets_at: datetime | None = None
 
     @field_validator("cooldown_until", "daily_quota_resets_at", mode="after")
     @classmethod

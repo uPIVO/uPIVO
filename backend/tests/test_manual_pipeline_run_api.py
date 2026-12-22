@@ -511,3 +511,145 @@ def test_get_manual_run_does_not_mutate_stale_onboarding_and_expires_manual_only
         assert ob.status == "running"
         assert ob.reason_code is None
         assert ob.completed_at is None
+
+
+def test_manual_run_guest_unrestricted_mode_bypasses_cooldown_and_daily_limit(
+    env, monkeypatch
+) -> None:
+    client, factory, dispatched = env
+    now = _utc_now()
+
+    # Создаём 10 завершённых запусков гостя сегодня, чтобы обычные cooldown и daily_limit сработали.
+    with factory() as session:
+        for _ in range(10):
+            session.add(
+                UserManualRun(
+                    user_id=4,
+                    status="completed",
+                    sources_total=1,
+                    sources_processed=1,
+                    queued_at=now - timedelta(minutes=2),
+                    completed_at=now - timedelta(seconds=10),
+                    created_at=now - timedelta(minutes=2),
+                    updated_at=now - timedelta(seconds=10),
+                )
+            )
+        session.commit()
+
+    # По умолчанию (guest_unrestricted_mode=False) гость получает 403.
+    assert client.get("/api/pipeline/manual-run", headers=auth_headers(4)).status_code == 403
+    assert client.post("/api/pipeline/manual-run", headers=auth_headers(4)).status_code == 403
+    me_default = client.get("/api/auth/me", headers=auth_headers(4))
+    assert me_default.json()["guest_unrestricted_mode"] is False
+
+    monkeypatch.setenv("GUEST_UNRESTRICTED_MODE", "true")
+    get_settings.cache_clear()
+    try:
+        # /api/auth/me отдаёт флаг guest_unrestricted_mode=True.
+        me_resp = client.get("/api/auth/me", headers=auth_headers(4))
+        assert me_resp.status_code == 200
+        assert me_resp.json()["guest_unrestricted_mode"] is True
+
+        # GET /api/pipeline/manual-run доступен гостю, cooldown и квота сняты.
+        get_resp = client.get("/api/pipeline/manual-run", headers=auth_headers(4))
+        assert get_resp.status_code == 200, get_resp.text
+        gbody = get_resp.json()
+        assert gbody["can_run"] is True
+        assert gbody["block_reason"] is None
+        assert gbody["cooldown_seconds"] == 0
+        assert gbody["cooldown_until"] is None
+        assert gbody["cooldown_remaining_seconds"] == 0
+        assert gbody["daily_quota_resets_at"] is None
+        assert gbody["daily_runs_limit"] >= 1
+        assert gbody["daily_runs_remaining"] >= 0
+
+        # Первый POST -> 202.
+        post1 = client.post("/api/pipeline/manual-run", headers=auth_headers(4))
+        assert post1.status_code == 202, post1.text
+        run1_id = post1.json()["last_run"]["id"]
+        assert post1.json()["daily_quota_resets_at"] is None
+        assert dispatched == [(4, run1_id)]
+
+        # Пока запуск активен — active_run всё равно возвращает 409.
+        dup = client.post("/api/pipeline/manual-run", headers=auth_headers(4))
+        assert dup.status_code == 409
+        assert dup.json()["block_reason"] == "active_run"
+        assert dup.json()["active_run_source"] == "manual"
+        assert dup.json()["daily_quota_resets_at"] is None
+
+        # Завершаем запуск прямо сейчас и тут же делаем второй POST -> снова 202 (без 429).
+        with factory() as session:
+            row = session.get(UserManualRun, run1_id)
+            assert row is not None
+            row.status = "completed"
+            row.completed_at = _utc_now()
+            row.updated_at = row.completed_at
+            session.commit()
+
+        post2 = client.post("/api/pipeline/manual-run", headers=auth_headers(4))
+        assert post2.status_code == 202, post2.text
+        run2_id = post2.json()["last_run"]["id"]
+        assert run2_id != run1_id
+        assert len(dispatched) == 2
+
+        # Завершаем второй запуск и отключаем все источники гостя -> no_active_sources 409.
+        with factory() as session:
+            row2 = session.get(UserManualRun, run2_id)
+            assert row2 is not None
+            row2.status = "completed"
+            row2.completed_at = _utc_now()
+            row2.updated_at = row2.completed_at
+            session.execute(text("UPDATE user_sources SET enabled = 0 WHERE user_id = 4"))
+            session.commit()
+
+        no_src = client.post("/api/pipeline/manual-run", headers=auth_headers(4))
+        assert no_src.status_code == 409
+        assert no_src.json()["block_reason"] == "no_active_sources"
+
+        # Для зарегистрированного пользователя обычные лимиты cooldown сохраняются.
+        with factory() as session:
+            session.add(
+                UserManualRun(
+                    user_id=1,
+                    status="completed",
+                    sources_total=2,
+                    sources_processed=2,
+                    queued_at=now - timedelta(minutes=2),
+                    completed_at=now - timedelta(seconds=10),
+                    created_at=now - timedelta(minutes=2),
+                    updated_at=now - timedelta(seconds=10),
+                )
+            )
+            session.commit()
+
+        reg_cd = client.post("/api/pipeline/manual-run", headers=auth_headers(1))
+        assert reg_cd.status_code == 429
+        assert reg_cd.json()["block_reason"] == "cooldown"
+        assert reg_cd.json()["daily_quota_resets_at"].endswith("Z")
+
+        # Для зарегистрированного пользователя дневной лимит (daily_limit) тоже сохраняется.
+        with factory() as session:
+            for _ in range(9):
+                session.add(
+                    UserManualRun(
+                        user_id=1,
+                        status="failed",
+                        reason_code="all_sources_failed",
+                        sources_total=2,
+                        queued_at=now - timedelta(seconds=30),
+                        completed_at=now - timedelta(seconds=30),
+                        created_at=now - timedelta(seconds=30),
+                        updated_at=now - timedelta(seconds=30),
+                    )
+                )
+            session.commit()
+
+        reg_dl = client.post("/api/pipeline/manual-run", headers=auth_headers(1))
+        assert reg_dl.status_code == 429
+        assert reg_dl.json()["block_reason"] == "daily_limit"
+        assert reg_dl.json()["daily_runs_used"] == 10
+        assert reg_dl.json()["daily_runs_remaining"] == 0
+        assert reg_dl.json()["daily_quota_resets_at"].endswith("Z")
+    finally:
+        monkeypatch.delenv("GUEST_UNRESTRICTED_MODE", raising=False)
+        get_settings.cache_clear()

@@ -51,6 +51,7 @@ export interface CurrentUserResponse {
   user_id: number;
   email: string | null;
   is_guest: boolean;
+  guest_unrestricted_mode?: boolean;
 }
 
 export interface ChangePasswordRequest {
@@ -385,6 +386,7 @@ export interface UserSession {
   userId: number;
   email: string | null;
   isGuest: boolean;
+  guestUnrestrictedMode?: boolean;
 }
 
 export interface GuestOnboardingCompleteRequest {
@@ -396,6 +398,7 @@ export interface GuestOnboardingCompleteRequest {
 export interface GuestOnboardingCompleteResponse {
   user_id: number;
   is_guest: boolean;
+  guest_unrestricted_mode?: boolean;
   token: string;
   token_type: string;
   initial_run: InitialRunStatusResponse;

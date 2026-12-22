@@ -12,6 +12,7 @@ import { subscribeFeedStream } from '@/api/feedApi';
 import { BottomTabBar } from '@/components/BottomTabBar/BottomTabBar';
 import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { FeedCard } from '@/components/FeedCard/FeedCard';
+import { GuestRegisterPromptDialog } from '@/components/GuestRegisterPromptDialog/GuestRegisterPromptDialog';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import {
@@ -72,6 +73,7 @@ import {
 import {
   selectActiveFeedFiltersCount,
   selectAuthSession,
+  selectCanUseManualRun,
   selectFeedCardItems,
   selectFeedError,
   selectFeedHasMore,
@@ -85,9 +87,10 @@ import {
   selectInitialRun,
   selectInitialRunDismissKey,
   selectIsDemoMode,
+  selectIsGuestUnrestricted,
   selectIsInitialRunActive,
   selectIsInitialRunBannerDismissed,
-  selectIsRegisteredUser,
+  selectIsLiveGuest,
   selectOnboardingError,
   selectOnboardingRetrying,
   selectSourcesItems,
@@ -162,7 +165,9 @@ export function FeedPage() {
   const dispatch = useAppDispatch();
 
   const isGuest = useAppSelector(selectIsDemoMode);
-  const isRegisteredUser = useAppSelector(selectIsRegisteredUser);
+  const isLiveGuest = useAppSelector(selectIsLiveGuest);
+  const isGuestUnrestricted = useAppSelector(selectIsGuestUnrestricted);
+  const canUseManualRun = useAppSelector(selectCanUseManualRun);
   const authSession = useAppSelector(selectAuthSession);
   const cardItems = useAppSelector(selectFeedCardItems);
   const total = useAppSelector(selectFeedTotal);
@@ -199,6 +204,7 @@ export function FeedPage() {
   >(null);
   const [showManualRunTriggerErrorBanner, setShowManualRunTriggerErrorBanner] =
     useState(false);
+  const [registerPromptOpen, setRegisterPromptOpen] = useState(false);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const activeLoadRef = useRef<{ abort: () => void } | null>(null);
@@ -217,7 +223,7 @@ export function FeedPage() {
   const itemsLengthRef = useRef(0);
   const isSearchOrFilteredRef = useRef(false);
   const reloadAuthFeedRef = useRef<() => void>(() => {});
-  const isRegisteredUserRef = useRef(isRegisteredUser);
+  const canUseManualRunRef = useRef(canUseManualRun);
   const startManualRunStatusFetchRef = useRef<(force: boolean) => void>(() => {});
 
   const bookmarkFlow = useBookmarkFlow(isGuest);
@@ -283,7 +289,7 @@ export function FeedPage() {
 
   const startManualRunStatusFetch = useCallback(
     (force: boolean) => {
-      if (!isMountedRef.current || !isRegisteredUser) {
+      if (!isMountedRef.current || !canUseManualRun) {
         return;
       }
       if (force) {
@@ -301,7 +307,7 @@ export function FeedPage() {
         }
       });
     },
-    [dispatch, isRegisteredUser],
+    [dispatch, canUseManualRun],
   );
 
   useEffect(() => {
@@ -370,9 +376,9 @@ export function FeedPage() {
     };
   }, [isGuest, authSession, isInitialRunActive, streamStatus, dispatch]);
 
-  // Hydrate manual-run status on registered user mount (0 requests for demo/guest_live)
+  // Hydrate manual-run status on mount when user can run manual refresh
   useEffect(() => {
-    if (!isRegisteredUser) {
+    if (!canUseManualRun) {
       return;
     }
 
@@ -389,12 +395,12 @@ export function FeedPage() {
         manualRunLoadRef.current = null;
       }
     };
-  }, [isRegisteredUser, dispatch]);
+  }, [canUseManualRun, dispatch]);
 
   // Visibility-aware 3s polling strictly while manual run is active and SSE is not connected
   useEffect(() => {
     if (
-      !isRegisteredUser ||
+      !canUseManualRun ||
       !isManualRunActive ||
       streamStatus === 'connected'
     ) {
@@ -423,7 +429,7 @@ export function FeedPage() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [
-    isRegisteredUser,
+    canUseManualRun,
     isManualRunActive,
     streamStatus,
     startManualRunStatusFetch,
@@ -438,7 +444,7 @@ export function FeedPage() {
 
   // Auto-unlock timer when cooldown or UTC daily quota deadline passes
   useEffect(() => {
-    if (!isRegisteredUser || !validManualRunStatus) {
+    if (!canUseManualRun || !validManualRunStatus) {
       return;
     }
 
@@ -472,7 +478,7 @@ export function FeedPage() {
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [isRegisteredUser, validManualRunStatus, startManualRunStatusFetch]);
+  }, [canUseManualRun, validManualRunStatus, startManualRunStatusFetch]);
 
   useEffect(() => {
     if (scrollRestoredRef.current) {
@@ -508,8 +514,8 @@ export function FeedPage() {
   }, [reloadAuthFeed]);
 
   useEffect(() => {
-    isRegisteredUserRef.current = isRegisteredUser;
-  }, [isRegisteredUser]);
+    canUseManualRunRef.current = canUseManualRun;
+  }, [canUseManualRun]);
 
   useEffect(() => {
     startManualRunStatusFetchRef.current = startManualRunStatusFetch;
@@ -637,7 +643,7 @@ export function FeedPage() {
             sseReloadedInitialRunGenRef.current = event.generation;
             initialRunLoadRef.current?.abort();
             initialRunLoadRef.current = dispatch(fetchInitialRunStatusThunk());
-          } else if (isRegisteredUserRef.current) {
+          } else if (canUseManualRunRef.current) {
             sseReloadedManualRunIdRef.current = event.run_id;
             startManualRunStatusFetchRef.current(true);
           }
@@ -735,7 +741,7 @@ export function FeedPage() {
     }
 
     if (wasActive && !isInitialRunActive) {
-      if (isRegisteredUser) {
+      if (canUseManualRun) {
         startManualRunStatusFetch(true);
       }
       const alreadyReloadedViaSse =
@@ -754,7 +760,7 @@ export function FeedPage() {
     }
   }, [
     isGuest,
-    isRegisteredUser,
+    canUseManualRun,
     authSession,
     isInitialRunActive,
     initialRun,
@@ -767,7 +773,7 @@ export function FeedPage() {
     const wasActive = prevIsManualRunActiveRef.current;
     prevIsManualRunActiveRef.current = isManualRunActive;
 
-    if (!isRegisteredUser || !manualLastRun) {
+    if (!canUseManualRun || !manualLastRun) {
       return;
     }
 
@@ -783,11 +789,11 @@ export function FeedPage() {
         reloadAuthFeed();
       }
     }
-  }, [isRegisteredUser, isManualRunActive, manualLastRun, reloadAuthFeed]);
+  }, [canUseManualRun, isManualRunActive, manualLastRun, reloadAuthFeed]);
 
   // Surface each terminal manual run once per user (per-user localStorage marker)
   useEffect(() => {
-    if (!isRegisteredUser || !authSession || !manualLastRun || manualLastRun.is_active) {
+    if (!canUseManualRun || !authSession || !manualLastRun || manualLastRun.is_active) {
       return;
     }
 
@@ -813,10 +819,11 @@ export function FeedPage() {
         }),
       );
     }
-  }, [isRegisteredUser, authSession, manualLastRun, manualRunLastSeenMap, dispatch]);
+  }, [canUseManualRun, authSession, manualLastRun, manualRunLastSeenMap, dispatch]);
 
   const handleTriggerManualRun = () => {
-    if (!isRegisteredUser) {
+    if (!canUseManualRun) {
+      setRegisterPromptOpen(true);
       return;
     }
     setVisibleTerminalManualRunId(null);
@@ -831,6 +838,11 @@ export function FeedPage() {
         return;
       }
       const payload = action.payload;
+      if (payload?.status === 403 && authSession?.isGuest) {
+        dispatch(clearManualRunError());
+        setRegisterPromptOpen(true);
+        return;
+      }
       if (
         payload?.blockReason === 'active_run' &&
         payload.activeRunSource === 'manual'
@@ -1098,16 +1110,16 @@ export function FeedPage() {
     showInitialRunActiveBanner &&
     displayedItems.length === 0 &&
     !isSearchOrFiltered;
-  const showManualRunControl = isRegisteredUser;
+  const showManualRunBanners = canUseManualRun;
   const showManualRunActiveBanner =
-    showManualRunControl && isManualRunActive && !showInitialRunActiveBanner;
+    showManualRunBanners && isManualRunActive && !showInitialRunActiveBanner;
   const showManualRunNoSourcesBanner =
-    showManualRunControl &&
+    showManualRunBanners &&
     !showInitialRunActiveBanner &&
     !isManualRunActive &&
     validManualRunStatus?.block_reason === 'no_active_sources';
   const showManualRunTerminalBanner =
-    showManualRunControl &&
+    showManualRunBanners &&
     !showInitialRunActiveBanner &&
     !isManualRunActive &&
     !showManualRunNoSourcesBanner &&
@@ -1127,11 +1139,12 @@ export function FeedPage() {
   const isManualRunBlocked =
     isInitialRunActive ||
     (validManualRunStatus !== null && !validManualRunStatus.can_run);
-  const isManualRunButtonDisabled =
-    manualRunTriggering || isManualRunActive || isManualRunBlocked;
+  const isManualRunButtonDisabled = canUseManualRun
+    ? manualRunTriggering || isManualRunActive || isManualRunBlocked
+    : false;
 
   const manualRunStatusCaption = (() => {
-    if (!showManualRunControl || manualRunTriggering) {
+    if (!canUseManualRun || manualRunTriggering) {
       return null;
     }
     if (
@@ -1167,12 +1180,15 @@ export function FeedPage() {
       case 'active_run':
         return 'Обновление уже выполняется';
       case null:
+        if (isGuestUnrestricted) {
+          return null;
+        }
         return `Осталось ${validManualRunStatus.daily_runs_remaining} из ${validManualRunStatus.daily_runs_limit} на сегодня`;
     }
   })();
 
   const renderManualRunBanner = () => {
-    if (!showManualRunControl) {
+    if (!showManualRunBanners) {
       return null;
     }
     if (showManualRunActiveBanner && manualLastRun) {
@@ -1479,42 +1495,40 @@ export function FeedPage() {
           />
         </form>
 
-        {showManualRunControl && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="min-h-11 min-w-11 shrink-0 gap-2 px-3.5"
-              disabled={isManualRunButtonDisabled}
-              onClick={handleTriggerManualRun}
-            >
-              {isManualRunActive || manualRunTriggering ? (
-                <Loader2
-                  className="size-4 animate-spin"
-                  strokeWidth={1.9}
-                  aria-hidden="true"
-                />
-              ) : (
-                <RefreshCw
-                  className="size-4"
-                  strokeWidth={1.9}
-                  aria-hidden="true"
-                />
-              )}
-              <span>
-                {isManualRunActive || manualRunTriggering
-                  ? 'Обновляем ленту…'
-                  : 'Обновить ленту'}
-              </span>
-            </Button>
-            {manualRunStatusCaption && (
-              <span className="min-w-0 text-caption text-text-muted">
-                {manualRunStatusCaption}
-              </span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 min-w-11 shrink-0 gap-2 px-3.5"
+            disabled={isManualRunButtonDisabled}
+            onClick={handleTriggerManualRun}
+          >
+            {canUseManualRun && (isManualRunActive || manualRunTriggering) ? (
+              <Loader2
+                className="size-4 animate-spin"
+                strokeWidth={1.9}
+                aria-hidden="true"
+              />
+            ) : (
+              <RefreshCw
+                className="size-4"
+                strokeWidth={1.9}
+                aria-hidden="true"
+              />
             )}
-          </div>
-        )}
+            <span>
+              {canUseManualRun && (isManualRunActive || manualRunTriggering)
+                ? 'Обновляем ленту…'
+                : 'Обновить ленту'}
+            </span>
+          </Button>
+          {manualRunStatusCaption && (
+            <span className="min-w-0 text-caption text-text-muted">
+              {manualRunStatusCaption}
+            </span>
+          )}
+        </div>
 
         {hasActiveFilters && (
           <section
@@ -1769,6 +1783,20 @@ export function FeedPage() {
         selectedFolderId={bookmarkFlow.selectedFolderId}
         saving={bookmarkFlow.savingFolder}
         onSelect={(folderId) => void bookmarkFlow.handleSelectFolder(folderId)}
+      />
+
+      <GuestRegisterPromptDialog
+        open={registerPromptOpen}
+        onClose={() => setRegisterPromptOpen(false)}
+        onRegister={() => {
+          setRegisterPromptOpen(false);
+          navigate('/register');
+        }}
+        description={
+          isLiveGuest
+            ? 'Ручное обновление ленты доступно после регистрации. Ваши источники, интересы и избранное сохранятся.'
+            : 'Зарегистрируйтесь, чтобы подключать свои источники и обновлять ленту в любой момент.'
+        }
       />
 
       <BottomTabBar />

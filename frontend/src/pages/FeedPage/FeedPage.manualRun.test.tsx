@@ -133,6 +133,7 @@ function renderFeed(store: ReturnType<typeof createAppStore>) {
         <Routes>
           <Route path="/feed" element={<FeedPage />} />
           <Route path="/sources" element={<div>Страница источников</div>} />
+          <Route path="/register" element={<div>Страница регистрации</div>} />
         </Routes>
       </MemoryRouter>
     </Provider>,
@@ -151,28 +152,48 @@ describe('FeedPage manual pipeline run', () => {
     setDocumentVisibility('visible');
   });
 
-  it('hides manual refresh control and makes zero /api/pipeline requests in demo mode', async () => {
+  it('shows manual refresh button in demo mode, makes zero /api/pipeline requests, and opens registration prompt', async () => {
+    const user = userEvent.setup();
     const requestSpy = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
     store.dispatch(enterDemoMode());
 
     renderFeed(store);
 
+    const refreshButton = screen.getByRole('button', {
+      name: /Обновить ленту/i,
+    });
+    expect(refreshButton).toBeInTheDocument();
+    expect(refreshButton).not.toBeDisabled();
+
+    await user.click(refreshButton);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: /Обновить ленту/i }),
-    ).not.toBeInTheDocument();
+      screen.getByText('Зарегистрируйтесь, чтобы обновить ленту'),
+    ).toBeInTheDocument();
     expect(
       requestSpy.mock.calls.filter(([cfg]) =>
         (cfg.url ?? '').includes('/api/pipeline'),
       ),
     ).toHaveLength(0);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Зарегистрироваться' }),
+    );
+    expect(screen.getByText('Страница регистрации')).toBeInTheDocument();
   });
 
-  it('hides manual refresh control and makes zero /api/pipeline requests for live guest even when initial run finishes', async () => {
+  it('shows manual refresh button for restricted live guest with zero /api/pipeline calls and opens registration dialog on click', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const store = createAppStore();
     vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
-      axiosResponse({ user_id: 99, email: null, is_guest: true }),
+      axiosResponse({
+        user_id: 99,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: false,
+      }),
     );
     await store.dispatch(checkSessionThunk());
     vi.restoreAllMocks();
@@ -232,14 +253,180 @@ describe('FeedPage manual pipeline run', () => {
 
     expect(store.getState().auth.mode).toBe('guest_live');
     expect(store.getState().auth.session?.isGuest).toBe(true);
+    const refreshButton = screen.getByRole('button', {
+      name: /Обновить ленту/i,
+    });
+    expect(refreshButton).toBeInTheDocument();
+
+    await user.click(refreshButton);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: /Обновить ленту/i }),
-    ).not.toBeInTheDocument();
+      screen.getByText(/Ваши источники, интересы и избранное сохранятся/i),
+    ).toBeInTheDocument();
     expect(
       requestSpy.mock.calls.filter(([cfg]) =>
         (cfg.url ?? '').includes('/api/pipeline'),
       ),
     ).toHaveLength(0);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Зарегистрироваться' }),
+    );
+    expect(screen.getByText('Страница регистрации')).toBeInTheDocument();
+  });
+
+  it('allows unrestricted live guest to fetch status and trigger real manual run without quota caption', async () => {
+    const user = userEvent.setup();
+    const store = createAppStore();
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({
+        user_id: 105,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: true,
+      }),
+    );
+    await store.dispatch(checkSessionThunk());
+    vi.restoreAllMocks();
+
+    let manualGetCalls = 0;
+    let manualPostCalls = 0;
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      const url = config.url ?? '';
+      const method = (config.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        return Promise.resolve(axiosResponse(makeInitialRun()));
+      }
+      if (url === '/api/pipeline/manual-run' && method === 'GET') {
+        manualGetCalls += 1;
+        return Promise.resolve(
+          axiosResponse(
+            makeManualStatus({
+              can_run: true,
+              cooldown_seconds: 0,
+              cooldown_until: null,
+              cooldown_remaining_seconds: 0,
+              daily_quota_resets_at: null,
+            }),
+          ),
+        );
+      }
+      if (url === '/api/pipeline/manual-run' && method === 'POST') {
+        manualPostCalls += 1;
+        return Promise.resolve(
+          axiosResponse(
+            makeManualStatus({
+              can_run: false,
+              block_reason: 'active_run',
+              active_run_source: 'manual',
+              cooldown_seconds: 0,
+              daily_quota_resets_at: null,
+              last_run: makeManualRunSummary({
+                id: 301,
+                status: 'running',
+                is_active: true,
+                message: 'Собираем свежие публикации для гостя.',
+              }),
+            }),
+            202,
+          ),
+        );
+      }
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        return Promise.resolve(
+          axiosResponse({
+            items: [makeFeedItem(501, 'Гостевая новость')],
+            total: 1,
+            limit: 20,
+            offset: 0,
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    renderFeed(store);
+
+    expect(await screen.findByText('Гостевая новость')).toBeInTheDocument();
+    await waitFor(() => expect(manualGetCalls).toBe(1));
+    expect(screen.queryByText(/Осталось .* на сегодня/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Обновить ленту' }));
+    await waitFor(() => expect(manualPostCalls).toBe(1));
+    expect(
+      await screen.findByText('Собираем свежие публикации для гостя.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens registration dialog as defensive fallback when guest manual run POST returns 403', async () => {
+    const user = userEvent.setup();
+    const store = createAppStore();
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({
+        user_id: 106,
+        email: null,
+        is_guest: true,
+        guest_unrestricted_mode: true,
+      }),
+    );
+    await store.dispatch(checkSessionThunk());
+    vi.restoreAllMocks();
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      const url = config.url ?? '';
+      const method = (config.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        return Promise.resolve(axiosResponse(makeInitialRun()));
+      }
+      if (url === '/api/pipeline/manual-run' && method === 'GET') {
+        return Promise.resolve(
+          axiosResponse(
+            makeManualStatus({
+              can_run: true,
+              cooldown_seconds: 0,
+              daily_quota_resets_at: null,
+            }),
+          ),
+        );
+      }
+      if (url === '/api/pipeline/manual-run' && method === 'POST') {
+        return Promise.reject(
+          axiosHttpError(
+            { detail: 'Ручное обновление ленты доступно только после регистрации.' },
+            403,
+          ),
+        );
+      }
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    renderFeed(store);
+
+    const refreshButton = await screen.findByRole('button', {
+      name: 'Обновить ленту',
+    });
+    await user.click(refreshButton);
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(
+      screen.getByText('Зарегистрируйтесь, чтобы обновить ленту'),
+    ).toBeInTheDocument();
   });
 
   it('triggers manual run, keeps existing cards readable, polls every 3s, stops on completion, and reloads feed preserving query/filters', async () => {

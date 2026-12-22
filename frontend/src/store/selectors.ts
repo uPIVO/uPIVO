@@ -22,10 +22,16 @@ export const selectIsDemoMode = (state: RootState) =>
   state.auth.mode === 'demo' && !state.auth.session;
 export const selectIsLiveGuest = (state: RootState) =>
   state.auth.mode === 'guest_live' && state.auth.session?.isGuest === true;
+export const selectIsGuestUnrestricted = (state: RootState) =>
+  state.auth.mode === 'guest_live' &&
+  state.auth.session?.isGuest === true &&
+  state.auth.session.guestUnrestrictedMode === true;
 export const selectIsRegisteredUser = (state: RootState) =>
   state.auth.mode === 'authenticated' &&
   state.auth.session !== null &&
   !state.auth.session.isGuest;
+export const selectCanUseManualRun = (state: RootState) =>
+  selectIsRegisteredUser(state) || selectIsGuestUnrestricted(state);
 export const selectHasServerSession = (state: RootState) =>
   state.auth.session !== null;
 export const selectGuestExpiredNotice = (state: RootState) =>

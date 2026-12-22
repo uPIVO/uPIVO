@@ -16,7 +16,7 @@ from app.core.auth import (
     security,
     set_auth_cookie,
 )
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.auth import (
@@ -179,8 +179,8 @@ def get_me(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
     session: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> CurrentUserResponse | JSONResponse:
-    settings = get_settings()
     try:
         user = authenticate_request(request, credentials, session)
     except HTTPException as exc:
@@ -193,7 +193,12 @@ def get_me(
             clear_auth_cookie(error_response, settings=settings)
             return error_response
         raise
-    return CurrentUserResponse(user_id=user.id, email=user.email, is_guest=user.is_guest)
+    return CurrentUserResponse(
+        user_id=user.id,
+        email=user.email,
+        is_guest=user.is_guest,
+        guest_unrestricted_mode=settings.guest_unrestricted_mode,
+    )
 
 
 @router.post(

@@ -10,7 +10,7 @@ export interface ApiErrorExtra {
   dailyRunsUsed?: number;
   dailyRunsLimit?: number;
   dailyRunsRemaining?: number;
-  dailyQuotaResetsAt?: string;
+  dailyQuotaResetsAt?: string | null;
 }
 
 export class ApiError extends Error {
@@ -27,7 +27,7 @@ export class ApiError extends Error {
   dailyRunsUsed?: number;
   dailyRunsLimit?: number;
   dailyRunsRemaining?: number;
-  dailyQuotaResetsAt?: string;
+  dailyQuotaResetsAt?: string | null;
 
   constructor(
     status: number,
@@ -203,7 +203,10 @@ function extractStructuredErrorFields(data: unknown): ApiErrorExtra {
   const dailyRunsUsed = parseNonNegativeInt(record.daily_runs_used);
   const dailyRunsLimit = parseNonNegativeInt(record.daily_runs_limit);
   const dailyRunsRemaining = parseNonNegativeInt(record.daily_runs_remaining);
-  const dailyQuotaResetsAt = parseNonEmptyString(record.daily_quota_resets_at);
+  const dailyQuotaResetsAt =
+    record.daily_quota_resets_at === null
+      ? null
+      : parseNonEmptyString(record.daily_quota_resets_at);
   return {
     code,
     existingSourceId,

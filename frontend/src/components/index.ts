@@ -12,6 +12,10 @@ export {
   type PasswordFieldProps,
 } from './FormField/FormField';
 export {
+  GuestRegisterPromptDialog,
+  type GuestRegisterPromptDialogProps,
+} from './GuestRegisterPromptDialog/GuestRegisterPromptDialog';
+export {
   InfoBanner,
   type InfoBannerProps,
   type InfoBannerTone,

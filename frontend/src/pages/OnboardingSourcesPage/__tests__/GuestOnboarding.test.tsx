@@ -180,6 +180,7 @@ describe('Guest onboarding flow', () => {
       userId: 42,
       email: null,
       isGuest: true,
+      guestUnrestrictedMode: false,
     });
     expect(store.getState().onboarding.run?.status).toBe('queued');
   });

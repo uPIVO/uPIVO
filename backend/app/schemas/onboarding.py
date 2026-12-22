@@ -188,6 +188,7 @@ class GuestOnboardingCompleteResponse(BaseModel):
 
     user_id: int
     is_guest: bool = True
+    guest_unrestricted_mode: bool = False
     token: str
     token_type: str = "bearer"
     initial_run: InitialRunStatusResponse

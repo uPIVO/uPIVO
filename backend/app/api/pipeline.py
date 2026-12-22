@@ -22,16 +22,17 @@ from app.services.manual_pipeline_run import (
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 
 
-def require_registered_user_id(
+def require_manual_run_user(
     user: Annotated[User, Depends(get_current_user)],
-) -> int:
-    """Возвращает user_id зарегистрированного пользователя; гостям возвращает 403."""
-    if user.is_guest:
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> User:
+    """Возвращает пользователя с правом на ручной запуск; обычным гостям возвращает 403."""
+    if user.is_guest and not settings.guest_unrestricted_mode:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Ручное обновление ленты доступно только после регистрации.",
         )
-    return user.id
+    return user
 
 
 def get_manual_task_dispatcher() -> ManualRunTaskDispatcher:
@@ -48,12 +49,18 @@ def get_manual_task_dispatcher() -> ManualRunTaskDispatcher:
     summary="Получить статус и доступность ручного обновления ленты",
 )
 def get_manual_run_route(
-    user_id: Annotated[int, Depends(require_registered_user_id)],
+    user: Annotated[User, Depends(require_manual_run_user)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ManualRunStatusResponse:
     """Возвращает последний ручной запуск, cooldown и дневную квоту (read-only к сбору/AI)."""
-    return get_manual_run_status(db, user_id, settings=settings)
+    bypass_limits = user.is_guest and settings.guest_unrestricted_mode
+    return get_manual_run_status(
+        db,
+        user.id,
+        settings=settings,
+        bypass_limits=bypass_limits,
+    )
 
 
 @router.post(
@@ -69,19 +76,21 @@ def get_manual_run_route(
     summary="Запустить ручное персональное обновление ленты",
 )
 def trigger_manual_run_route(
-    user_id: Annotated[int, Depends(require_registered_user_id)],
+    user: Annotated[User, Depends(require_manual_run_user)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     dispatcher: Annotated[ManualRunTaskDispatcher, Depends(get_manual_task_dispatcher)],
     response: Response,
 ) -> ManualRunStatusResponse | JSONResponse:
     """Ставит персональное обновление в очередь (202/200) или возвращает 409/429."""
+    bypass_limits = user.is_guest and settings.guest_unrestricted_mode
     try:
         result = trigger_manual_run(
             db,
-            user_id,
+            user.id,
             settings=settings,
             dispatcher=dispatcher,
+            bypass_limits=bypass_limits,
         )
     except ManualRunBlockedError as exc:
         headers: dict[str, str] = {}

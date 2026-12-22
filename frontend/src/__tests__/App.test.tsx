@@ -130,6 +130,7 @@ describe('App startup session hydration', () => {
       userId: 7,
       email: 'user@example.com',
       isGuest: false,
+      guestUnrestrictedMode: false,
     });
     expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
     expect(
@@ -244,6 +245,7 @@ describe('App startup session hydration', () => {
       userId: 7,
       email: 'user@example.com',
       isGuest: false,
+      guestUnrestrictedMode: false,
     });
     expect(
       await screen.findByText(/В\s+ленте пока пусто/),
@@ -308,6 +310,7 @@ describe('App startup session hydration', () => {
       userId: 7,
       email: 'user@example.com',
       isGuest: false,
+      guestUnrestrictedMode: false,
     });
   });
 

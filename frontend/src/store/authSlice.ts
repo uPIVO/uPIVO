@@ -139,6 +139,7 @@ export const checkSessionThunk = createAsyncThunk<
             userId: user.user_id,
             email: user.email,
             isGuest: Boolean(user.is_guest),
+            guestUnrestrictedMode: Boolean(user.guest_unrestricted_mode),
           };
         } catch (err: unknown) {
           if (isAbortError(err)) {
@@ -201,6 +202,7 @@ export const loginThunk = createAsyncThunk<
       userId: response.user_id,
       email: response.email,
       isGuest: Boolean(response.is_guest),
+      guestUnrestrictedMode: false,
     };
   } catch (err: unknown) {
     return rejectWithValue(mapLoginError(err));
@@ -245,6 +247,7 @@ export const registerThunk = createAsyncThunk<
         userId: loginRes.user_id,
         email: loginRes.email,
         isGuest: Boolean(loginRes.is_guest),
+        guestUnrestrictedMode: false,
       };
       clearLiveGuestHint();
       let migrationResult: GuestMigrationResult | null = null;
@@ -302,6 +305,7 @@ export const completeGuestOnboardingThunk = createAsyncThunk<
         userId: response.user_id,
         email: null,
         isGuest: true,
+        guestUnrestrictedMode: Boolean(response.guest_unrestricted_mode),
       },
       initialRun: response.initial_run,
     };
@@ -341,6 +345,7 @@ export const upgradeGuestThunk = createAsyncThunk<
       userId: response.user_id,
       email: response.email,
       isGuest: Boolean(response.is_guest),
+      guestUnrestrictedMode: false,
     };
   } catch (err: unknown) {
     if (isAbortError(err)) {
