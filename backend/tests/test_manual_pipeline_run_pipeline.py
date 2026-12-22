@@ -729,6 +729,7 @@ def test_manual_run_failure_and_warning_boundaries(monkeypatch: pytest.MonkeyPat
             importance_service=_FakeImportance(),  # type: ignore[arg-type]
             opinion_service=_FakeOpinionService(),  # type: ignore[arg-type]
             relevance_service=_FakeRelevanceService(),  # type: ignore[arg-type]
+            dispatch=lambda _k, _u: None,
         )
     )
     assert res3.status == "failed"
@@ -754,6 +755,7 @@ def test_manual_run_failure_and_warning_boundaries(monkeypatch: pytest.MonkeyPat
             importance_service=_FakeImportance(),  # type: ignore[arg-type]
             opinion_service=_FakeOpinionService(),  # type: ignore[arg-type]
             relevance_service=_FakeRelevanceService(),  # type: ignore[arg-type]
+            dispatch=lambda _k, _u: None,
         )
     )
     assert res4.status == "completed_with_warnings"
@@ -779,6 +781,7 @@ def test_manual_run_failure_and_warning_boundaries(monkeypatch: pytest.MonkeyPat
             importance_service=_FakeImportance(),  # type: ignore[arg-type]
             opinion_service=_FakeOpinionService(failing={("feed_item", item50)}),  # type: ignore[arg-type]
             relevance_service=_FakeRelevanceService(interests=["ai"]),  # type: ignore[arg-type]
+            dispatch=lambda _k, _u: None,
         )
     )
     assert res5.status == "completed_with_warnings"
