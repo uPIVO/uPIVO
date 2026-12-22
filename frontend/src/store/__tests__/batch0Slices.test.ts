@@ -4,14 +4,20 @@ import { saveGuestState, loadGuestState } from '@/guest/guestStorage';
 import { axiosHttpError, axiosResponse } from '@/test/httpMock';
 import {
   checkSessionThunk,
-  enterGuestMode,
+  enterDemoMode,
+  GUEST_EXPIRED_NOTICE,
   loginThunk,
   registerThunk,
 } from '../authSlice';
+import { setLiveGuestHint } from '@/guest/guestStorage';
 import { setDigests, setDigestSettings, setFavoriteDigests } from '../digestsSlice';
 import { setFavorites, setFolders } from '../favoritesSlice';
 import { createAppStore } from '../index';
-import { selectActiveFeedFiltersCount, selectIsGuestMode } from '../selectors';
+import {
+  selectActiveFeedFiltersCount,
+  selectGuestExpiredNotice,
+  selectIsDemoMode,
+} from '../selectors';
 import { setFeedFilters } from '../feedSlice';
 import { setInterests } from '../interestsSlice';
 import { checkSourceThunk, setSourceCooldown, setSources } from '../sourcesSlice';
@@ -29,8 +35,8 @@ describe('Batch 0 Redux slices', () => {
     vi.restoreAllMocks();
   });
 
-  it('sets guest mode when checkSession returns 401 for onboarded guest', async () => {
-    saveGuestState({ ...loadGuestState(), onboarded: true });
+  it('sets demo mode when checkSession returns 401 for demo visitor', async () => {
+    saveGuestState({ ...loadGuestState(), demoMode: true });
     vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
       axiosHttpError({ detail: 'Unauthorized' }, 401),
     );
@@ -38,14 +44,30 @@ describe('Batch 0 Redux slices', () => {
     const store = createAppStore();
     await store.dispatch(checkSessionThunk());
 
-    expect(selectIsGuestMode(store.getState())).toBe(true);
-    expect(store.getState().auth.mode).toBe('guest');
+    expect(selectIsDemoMode(store.getState())).toBe(true);
+    expect(store.getState().auth.mode).toBe('demo');
   });
 
-  it('enterGuestMode and active feed filters selector work cleanly', () => {
+  it('sets guestExpiredNotice and unauthenticated mode when checkSession returns 401 with live guest hint', async () => {
+    setLiveGuestHint();
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Unauthorized' }, 401),
+    );
+
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
-    expect(selectIsGuestMode(store.getState())).toBe(true);
+    await store.dispatch(checkSessionThunk());
+
+    expect(selectIsDemoMode(store.getState())).toBe(false);
+    expect(store.getState().auth.mode).toBe('unauthenticated');
+    expect(selectGuestExpiredNotice(store.getState())).toBe(
+      GUEST_EXPIRED_NOTICE,
+    );
+  });
+
+  it('enterDemoMode and active feed filters selector work cleanly', () => {
+    const store = createAppStore();
+    store.dispatch(enterDemoMode());
+    expect(selectIsDemoMode(store.getState())).toBe(true);
 
     store.dispatch(
       setFeedFilters({ sourceTypes: ['telegram', 'habr'], sourceIds: [12] }),

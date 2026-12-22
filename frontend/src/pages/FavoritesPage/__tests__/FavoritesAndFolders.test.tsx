@@ -12,7 +12,7 @@ import {
 import { FavoritesPage } from '@/pages/FavoritesPage/FavoritesPage';
 import { FolderDetailPage } from '@/pages/FolderDetailPage/FolderDetailPage';
 import { createAppStore } from '@/store';
-import { enterGuestMode } from '@/store/authSlice';
+import { enterDemoMode } from '@/store/authSlice';
 
 describe('Favorites and Folders flows', () => {
   beforeEach(() => {
@@ -24,7 +24,7 @@ describe('Favorites and Folders flows', () => {
   it('creates, renames, and deletes a folder while preserving items in Без папки', async () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
-    guest.onboarded = true;
+    guest.demoMode = true;
     guest.folders = [{ id: -1, name: 'Базы данных', description: 'PostgreSQL' }];
     guest.bookmarks = [
       {
@@ -43,7 +43,7 @@ describe('Favorites and Folders flows', () => {
     saveGuestState(guest);
 
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     render(
       <Provider store={store}>
@@ -104,7 +104,7 @@ describe('Favorites and Folders flows', () => {
   it('filters FolderDetailPage strictly by Все/Статьи/Дайджесты without С заметкой and supports unbookmark Undo', async () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
-    guest.onboarded = true;
+    guest.demoMode = true;
     guest.bookmarks = [
       {
         targetType: 'feed_item',
@@ -122,7 +122,7 @@ describe('Favorites and Folders flows', () => {
     saveGuestState(guest);
 
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     render(
       <Provider store={store}>

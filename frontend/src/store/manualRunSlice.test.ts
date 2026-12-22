@@ -4,13 +4,16 @@ import type { ManualRunStatusResponse } from '@/api/manualRunApi';
 import { axiosHttpError, axiosResponse } from '@/test/httpMock';
 import {
   checkSessionThunk,
+  completeGuestOnboardingThunk,
   deleteAccountThunk,
-  enterGuestMode,
+  enterDemoMode,
+  exitDemoMode,
   loginThunk,
   logout,
   logoutThunk,
   registerThunk,
   sessionExpired,
+  upgradeGuestThunk,
 } from './authSlice';
 import { createAppStore } from './index';
 import {
@@ -297,8 +300,66 @@ describe('manualRunSlice', () => {
     expect(selectManualRunStatus(store.getState())).toBeNull();
 
     await seedStatus();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
     expect(selectManualRunStatus(store.getState())).toBeNull();
+
+    await seedStatus();
+    store.dispatch(exitDemoMode());
+    expect(selectManualRunStatus(store.getState())).toBeNull();
+
+    await seedStatus();
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse(
+        {
+          user_id: 99,
+          is_guest: true,
+          initial_run: {
+            status: 'queued',
+            is_active: true,
+            generation: 1,
+            sources_total: 1,
+            sources_processed: 0,
+            sources_failed: 0,
+            items_collected: 0,
+            items_analyzed: 0,
+            items_reused: 0,
+            reason_code: null,
+            message: null,
+            can_retry: false,
+            manual_retries_used: 0,
+            manual_retries_remaining: 2,
+            queued_at: null,
+            started_at: null,
+            completed_at: null,
+            updated_at: null,
+          },
+        },
+        201,
+      ),
+    );
+    await store.dispatch(
+      completeGuestOnboardingThunk({
+        client_key: 'guest-test-key-1234',
+        sources: [{ type: 'habr', url: 'https://habr.com/ru/all/' }],
+        interests: [{ text: 'IT' }],
+      }),
+    );
+    expect(selectManualRunStatus(store.getState())).toBeNull();
+
+    await seedStatus();
+    localStorage.setItem(
+      MANUAL_RUN_LAST_SEEN_STORAGE_KEY,
+      JSON.stringify({ '42': 19 }),
+    );
+    requestSpy.mockResolvedValueOnce(
+      axiosResponse({ user_id: 42, email: 'upgraded@b.ru', is_guest: false }),
+    );
+    await store.dispatch(
+      upgradeGuestThunk({ email: 'upgraded@b.ru', password: 'pw' }),
+    );
+    expect(selectManualRunStatus(store.getState())).toBeNull();
+    expect(store.getState().manualRun.activeUserId).toBe(42);
+    expect(selectManualRunLastSeenMap(store.getState())).toEqual({ '42': 19 });
 
     await seedStatus();
     requestSpy.mockResolvedValueOnce(

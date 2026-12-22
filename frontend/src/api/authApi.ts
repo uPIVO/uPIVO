@@ -56,6 +56,17 @@ export function changePassword(
   });
 }
 
+export function upgradeGuest(
+  payload: RegisterRequest,
+  signal?: AbortSignal,
+): Promise<LoginResponse> {
+  return apiRequest<LoginResponse>('/api/auth/guest/upgrade', {
+    method: 'POST',
+    body: payload,
+    signal,
+  });
+}
+
 export function deleteAccount(signal?: AbortSignal): Promise<void> {
   return apiRequest<void>('/api/auth/me', {
     method: 'DELETE',

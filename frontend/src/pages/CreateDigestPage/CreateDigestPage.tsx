@@ -11,7 +11,7 @@ import { useAppDispatch, useAppSelector } from '@/store';
 import { loadDigestSettingsThunk } from '@/store/digestsSlice';
 import {
   selectDigestSettings,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectSourcesItems,
 } from '@/store/selectors';
 import { loadSourcesThunk } from '@/store/sourcesSlice';
@@ -53,7 +53,7 @@ export function CreateDigestPage() {
   const location = useLocation();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const sources = useAppSelector(selectSourcesItems);
   const storedSettings = useAppSelector(selectDigestSettings);
   const routePeriod = readRoutePeriod(location.state);

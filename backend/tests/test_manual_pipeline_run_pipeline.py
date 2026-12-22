@@ -51,8 +51,11 @@ from tests.fake_run_lock import FakeRunLock
 _SCHEMA_SQL = (
     "CREATE TABLE users ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-    "email TEXT NOT NULL UNIQUE, "
-    "password_hash TEXT NOT NULL, "
+    "email TEXT UNIQUE, "
+    "password_hash TEXT, "
+    "is_guest BOOLEAN NOT NULL DEFAULT 0, "
+    "last_active_at DATETIME, "
+    "guest_client_key_hash VARCHAR(64) UNIQUE, "
     "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, "
     "updated_at DATETIME)",
     "CREATE TABLE sources ("
@@ -513,7 +516,16 @@ def _snapshot_onboarding_row(factory: sessionmaker[Session], user_id: int) -> di
 def test_task_registered_and_beat_schedule_stays_empty() -> None:
     assert MANUAL_PIPELINE_RUN_TASK_NAME in celery_app.tasks
     assert Settings().scheduled_pipeline_enabled is False
-    assert build_beat_schedule(Settings(scheduled_pipeline_enabled=False)) == {}
+    disabled = build_beat_schedule(Settings(scheduled_pipeline_enabled=False))
+    assert "shared-pipeline" not in disabled
+    assert "comments-refresh-staged" not in disabled
+    assert all(entry["task"] != MANUAL_PIPELINE_RUN_TASK_NAME for entry in disabled.values())
+    assert (
+        build_beat_schedule(
+            Settings(scheduled_pipeline_enabled=False, guest_cleanup_enabled=False)
+        )
+        == {}
+    )
     enabled = build_beat_schedule(Settings(scheduled_pipeline_enabled=True))
     assert all(entry["task"] != MANUAL_PIPELINE_RUN_TASK_NAME for entry in enabled.values())
 

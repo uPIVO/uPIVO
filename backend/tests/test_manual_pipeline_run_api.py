@@ -33,8 +33,11 @@ def _create_sqlite_schema(engine) -> None:
                 """
                 CREATE TABLE users (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    email TEXT NOT NULL UNIQUE,
-                    password_hash TEXT NOT NULL,
+                    email TEXT UNIQUE,
+                    password_hash TEXT,
+                    is_guest BOOLEAN NOT NULL DEFAULT 0,
+                    last_active_at DATETIME,
+                    guest_client_key_hash VARCHAR(64) UNIQUE,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                     updated_at DATETIME
                 )
@@ -135,14 +138,23 @@ def _create_sqlite_schema(engine) -> None:
 
 
 def _seed_users_and_sources(factory) -> None:
+    now = _utc_now()
     with factory() as session:
         session.execute(
             text(
-                "INSERT INTO users (id, email, password_hash) VALUES "
-                "(1, 'alice@example.test', 'unused'), "
-                "(2, 'bob@example.test', 'unused'), "
-                "(3, 'empty@example.test', 'unused')"
+                "INSERT INTO users (id, email, password_hash, is_guest) VALUES "
+                "(1, 'alice@example.test', 'unused', 0), "
+                "(2, 'bob@example.test', 'unused', 0), "
+                "(3, 'empty@example.test', 'unused', 0)"
             )
+        )
+        session.execute(
+            text(
+                "INSERT INTO users "
+                "(id, email, password_hash, is_guest, last_active_at, guest_client_key_hash) "
+                "VALUES (4, NULL, NULL, 1, :last_active_at, 'guest-key-hash-4')"
+            ),
+            {"last_active_at": now},
         )
         session.execute(
             text(
@@ -156,7 +168,8 @@ def _seed_users_and_sources(factory) -> None:
                 "INSERT INTO user_sources (user_id, source_id, enabled) VALUES "
                 "(1, 10, 1), (1, 11, 1), "
                 "(2, 10, 1), "
-                "(3, 10, 0)"
+                "(3, 10, 0), "
+                "(4, 10, 1)"
             )
         )
         session.commit()
@@ -212,6 +225,17 @@ def test_manual_run_routes_reject_unauthenticated(env, method, url, headers) -> 
     assert resp.status_code == 401
     assert resp.json() == {"detail": "Not authenticated"}
     assert dispatched == []
+
+
+@pytest.mark.parametrize("method,url", PIPELINE_ROUTES)
+def test_manual_run_routes_reject_guest_workspace_with_403(env, method, url) -> None:
+    client, factory, dispatched = env
+    resp = client.request(method, url, headers=auth_headers(4))
+    assert resp.status_code == 403
+    assert resp.json() == {"detail": "Ручное обновление ленты доступно только после регистрации."}
+    assert dispatched == []
+    with factory() as session:
+        assert session.scalar(text("SELECT COUNT(*) FROM user_manual_runs")) == 0
 
 
 @pytest.mark.parametrize("method,url", PIPELINE_ROUTES)

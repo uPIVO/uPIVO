@@ -20,7 +20,7 @@ import {
 } from '@/store/digestsSlice';
 import {
   selectDigestSettings,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectSourcesItems,
 } from '@/store/selectors';
 import { loadSourcesThunk, setSources } from '@/store/sourcesSlice';
@@ -50,7 +50,7 @@ export function DigestSettingsPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const storedSettings = useAppSelector(selectDigestSettings);
   const sources = useAppSelector(selectSourcesItems);
 

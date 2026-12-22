@@ -14,7 +14,7 @@ import {
 } from '@/guest/guestSandboxHelpers';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectSourceCooldownUntil,
   selectSourcesItems,
   selectSourcesLoading,
@@ -37,7 +37,7 @@ export function BrokenSourcePage() {
   const sourceId = Number(sourceIdParam);
   const validId = Number.isInteger(sourceId) && sourceId !== 0;
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const sources = useAppSelector(selectSourcesItems);
   const sourcesLoading = useAppSelector(selectSourcesLoading);
   const cooldownUntil = useAppSelector((state) =>

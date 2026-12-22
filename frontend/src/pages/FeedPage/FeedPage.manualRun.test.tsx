@@ -9,7 +9,11 @@ import type {
   ManualRunSummary,
 } from '@/api/manualRunApi';
 import { createAppStore } from '@/store';
-import { enterGuestMode, loginThunk } from '@/store/authSlice';
+import {
+  checkSessionThunk,
+  enterDemoMode,
+  loginThunk,
+} from '@/store/authSlice';
 import { setFeedFilters, setFeedQuery } from '@/store/feedSlice';
 import {
   MANUAL_RUN_LAST_SEEN_STORAGE_KEY,
@@ -147,13 +151,87 @@ describe('FeedPage manual pipeline run', () => {
     setDocumentVisibility('visible');
   });
 
-  it('hides manual refresh control and makes zero /api/pipeline requests in guest mode', async () => {
+  it('hides manual refresh control and makes zero /api/pipeline requests in demo mode', async () => {
     const requestSpy = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     renderFeed(store);
 
+    expect(
+      screen.queryByRole('button', { name: /Обновить ленту/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      requestSpy.mock.calls.filter(([cfg]) =>
+        (cfg.url ?? '').includes('/api/pipeline'),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('hides manual refresh control and makes zero /api/pipeline requests for live guest even when initial run finishes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const store = createAppStore();
+    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
+      axiosResponse({ user_id: 99, email: null, is_guest: true }),
+    );
+    await store.dispatch(checkSessionThunk());
+    vi.restoreAllMocks();
+
+    let onboardingCalls = 0;
+    const requestSpy = vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      const url = config.url ?? '';
+      if (url.startsWith('/api/onboarding/initial-run')) {
+        onboardingCalls += 1;
+        if (onboardingCalls === 1) {
+          return Promise.resolve(
+            axiosResponse(
+              makeInitialRun({
+                status: 'running',
+                is_active: true,
+                generation: 1,
+                message: 'Идёт первичная синхронизация.',
+              }),
+            ),
+          );
+        }
+        return Promise.resolve(
+          axiosResponse(
+            makeInitialRun({
+              status: 'completed',
+              is_active: false,
+              generation: 1,
+              message: 'Готово.',
+            }),
+          ),
+        );
+      }
+      if (url.startsWith('/api/favorites')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 100, offset: 0 }),
+        );
+      }
+      if (url.startsWith('/api/feed')) {
+        return Promise.resolve(
+          axiosResponse({ items: [], total: 0, limit: 20, offset: 0 }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    renderFeed(store);
+
+    expect(
+      await screen.findByText('Первичная синхронизация'),
+    ).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    await waitFor(() => {
+      expect(onboardingCalls).toBeGreaterThanOrEqual(2);
+    });
+
+    expect(store.getState().auth.mode).toBe('guest_live');
+    expect(store.getState().auth.session?.isGuest).toBe(true);
     expect(
       screen.queryByRole('button', { name: /Обновить ленту/i }),
     ).not.toBeInTheDocument();

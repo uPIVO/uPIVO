@@ -42,12 +42,27 @@ enabled by default outside `development`) is primary and MUST fail closed with 4
 present and invalid/expired without falling back to `Authorization: Bearer`; `Authorization:
 Bearer` fallback is permitted only when no session cookie is present. Only registration
 (`/api/auth/register`), login (`/api/auth/login`), stateless logout (`/api/auth/logout`),
-health endpoints, and the narrow guest-onboarding preview endpoint (`POST /api/sources/preview`)
+health endpoints, the narrow guest-onboarding preview endpoint (`POST /api/sources/preview`),
+and the narrow guest-onboarding completion endpoint (`POST /api/onboarding/guest-complete`)
 may remain public. Public access to `POST /api/sources/preview` MUST enforce strict SSRF
 protections (host/scheme allowlist, manual validated redirects, non-public IP blocking, proxy
 isolation, bounded timeout and response size), Redis caching of verified lookups, strict per-IP
 rate limiting (`429` with `Retry-After`), and MUST NOT expose `existing_source_id` or any
-user/internal state to unauthenticated callers. Cross-origin browser access MUST use explicit
+user/internal state to unauthenticated callers. Public access to
+`POST /api/onboarding/guest-complete` MUST validate sources using those same SSRF protections
+prior to database writes, enforce atomic one-time execution (`UNIQUE(user_id)` plus a
+short-window hashed idempotency key without credential re-issuance after expiry), enforce the
+global pause switch (`GUEST_LIVE_RUNS_ENABLED`) and optional per-IP rate limiting (`429` with
+`Retry-After`, covering both initial guest completion and guest manual retries) before database
+writes or task dispatch, reuse shared per-run collection/AI bounds and shared catalog
+deduplication, and MUST NOT enable `SCHEDULED_PIPELINE_ENABLED`. Anonymous guest workspaces
+(`users.is_guest = true`) MUST enforce the same fail-closed dual-mode HS256 JWT and
+token-owner `401`/`403` isolation, DB-level credential integrity (`CHECK` constraint keeping
+guest `email`/`password_hash` null), prohibition of `/api/auth/login` and
+`/api/auth/change-password`, fail-closed inactivity expiration (`GUEST_RETENTION_DAYS`) with
+stale-cookie clearing on `/api/auth/me`, and maintenance-only personal-layer cleanup
+(`guests.cleanup_expired`) that never deletes shared catalog rows or triggers collection/AI.
+Cross-origin browser access MUST use explicit
 `CORS_ALLOW_ORIGINS` with `allow_credentials=true` and MUST fail fast at startup if `*` is
 configured. Secrets, API keys, passwords, tokens, and Telegram `.session` files MUST NEVER be
 committed, logged, or exposed in API error responses. Database and internal infrastructure
@@ -138,4 +153,4 @@ and strict scope keep the codebase maintainable and defensible.
 - Every implementation plan and PR review MUST verify compliance with these principles;
   any intentional exception MUST be documented with explicit justification in the plan or PR.
 
-**Version**: 1.3.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-21
+**Version**: 1.4.0 | **Ratified**: 2026-12-02 | **Last Amended**: 2026-12-21

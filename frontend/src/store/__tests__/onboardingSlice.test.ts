@@ -5,7 +5,7 @@ import { axiosHttpError, axiosResponse } from '@/test/httpMock';
 import type { InitialRunStatusResponse } from '@/types/api';
 import {
   deleteAccountThunk,
-  enterGuestMode,
+  enterDemoMode,
   loginThunk,
   logout,
   logoutThunk,
@@ -281,12 +281,12 @@ describe('onboardingSlice', () => {
     expect(selectInitialRun(store.getState())).toBeNull();
     expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
 
-    // enterGuestMode
+    // enterDemoMode
     requestSpy.mockResolvedValueOnce(
       axiosResponse(makeRun({ status: 'completed', is_active: false })),
     );
     await store.dispatch(fetchInitialRunStatusThunk());
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
     expect(selectInitialRun(store.getState())).toBeNull();
     expect(selectInitialRunDismissedKey(store.getState())).toBe(dismissKey);
 

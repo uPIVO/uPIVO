@@ -282,12 +282,19 @@ def test_rename_value_migration_keeps_rows(database_0012):
     # новый ORM его не читает, поэтому seed и сверка идут сырым SQL.
     engine = create_engine(url)
     with Session(engine) as session:
-        user = _user(session)
+        user_id = session.execute(
+            text(
+                "INSERT INTO users (email, password_hash) "
+                "VALUES (:email, :password_hash) RETURNING id"
+            ),
+            {"email": f"{uuid4().hex}@example.test", "password_hash": "test-only"},
+        ).scalar_one()
+        user = type("_LegacyUser", (), {"id": user_id})()
         source = _source(session, user)
         item = _item(session, source)
         member = _item(session, source)
         cluster = _cluster(session, [member])
-        user_id, item_id, cluster_id = user.id, item.id, cluster.id
+        item_id, cluster_id = item.id, cluster.id
         session.commit()
         session.execute(
             text(
@@ -323,9 +330,6 @@ def test_rename_value_migration_keeps_rows(database_0012):
                 assert new["cluster_id"] == old["cluster_id"]
                 assert new["created_at"] == old["created_at"]
                 assert new["updated_at"] == old["updated_at"]
-            # Новый ORM читает переименованное значение.
-            feedback = get_feedback(session, user_id, FeedbackKind.FEED_ITEM, item_id)
-            assert feedback.reaction == FeedbackType.INTERESTED
     finally:
         engine.dispose()
 
@@ -349,6 +353,9 @@ def test_rename_value_migration_keeps_rows(database_0012):
             reupgraded = _feedback_rows(session)
             assert [row["reaction"] for row in reupgraded] == ["interested", "interested"]
             assert [row["id"] for row in reupgraded] == [row["id"] for row in before]
+            # Новый ORM читает переименованное значение на актуальной схеме (head).
+            feedback = get_feedback(session, user_id, FeedbackKind.FEED_ITEM, item_id)
+            assert feedback.reaction == FeedbackType.INTERESTED
     finally:
         engine.dispose()
 

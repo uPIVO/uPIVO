@@ -2,13 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_current_user_id
+from app.core.auth import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.models.user import User
 from app.schemas.pipeline import ManualRunErrorPayload, ManualRunStatusResponse
 from app.services.manual_pipeline_run import (
     ManualRunBlockedError,
@@ -21,6 +22,18 @@ from app.services.manual_pipeline_run import (
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 
 
+def require_registered_user_id(
+    user: Annotated[User, Depends(get_current_user)],
+) -> int:
+    """Возвращает user_id зарегистрированного пользователя; гостям возвращает 403."""
+    if user.is_guest:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Ручное обновление ленты доступно только после регистрации.",
+        )
+    return user.id
+
+
 def get_manual_task_dispatcher() -> ManualRunTaskDispatcher:
     """Возвращает функцию постановки фоновой задачи ручного обновления ленты."""
     return default_manual_task_dispatcher
@@ -29,10 +42,13 @@ def get_manual_task_dispatcher() -> ManualRunTaskDispatcher:
 @router.get(
     "/manual-run",
     response_model=ManualRunStatusResponse,
+    responses={
+        status.HTTP_403_FORBIDDEN: {"description": "Доступно только после регистрации"},
+    },
     summary="Получить статус и доступность ручного обновления ленты",
 )
 def get_manual_run_route(
-    user_id: Annotated[int, Depends(get_current_user_id)],
+    user_id: Annotated[int, Depends(require_registered_user_id)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ManualRunStatusResponse:
@@ -46,13 +62,14 @@ def get_manual_run_route(
     responses={
         status.HTTP_202_ACCEPTED: {"model": ManualRunStatusResponse},
         status.HTTP_200_OK: {"model": ManualRunStatusResponse},
+        status.HTTP_403_FORBIDDEN: {"description": "Доступно только после регистрации"},
         status.HTTP_409_CONFLICT: {"model": ManualRunErrorPayload},
         status.HTTP_429_TOO_MANY_REQUESTS: {"model": ManualRunErrorPayload},
     },
     summary="Запустить ручное персональное обновление ленты",
 )
 def trigger_manual_run_route(
-    user_id: Annotated[int, Depends(get_current_user_id)],
+    user_id: Annotated[int, Depends(require_registered_user_id)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     dispatcher: Annotated[ManualRunTaskDispatcher, Depends(get_manual_task_dispatcher)],

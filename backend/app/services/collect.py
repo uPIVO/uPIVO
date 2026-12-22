@@ -20,7 +20,7 @@ class UnknownUserError(ValueError):
 @dataclass
 class UserCollectResult:
     user_id: int
-    email: str
+    email: str | None
     outcomes: list[SourceSyncResult] = field(default_factory=list)
 
     @property

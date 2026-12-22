@@ -17,7 +17,7 @@ import {
   loadInterestsThunk,
   setInterests,
 } from '@/store/interestsSlice';
-import { selectIsGuestMode } from '@/store/selectors';
+import { selectIsDemoMode } from '@/store/selectors';
 import { showToast } from '@/store/uiSlice';
 
 interface DraftInterest {
@@ -30,7 +30,7 @@ export function EditInterestsPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
 
   const [draft, setDraft] = useState<DraftInterest[]>([]);
   const [initialSnapshot, setInitialSnapshot] = useState<DraftInterest[]>([]);

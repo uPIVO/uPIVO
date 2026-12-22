@@ -117,6 +117,15 @@ class Settings(BaseSettings):
     manual_pipeline_run_queued_timeout_seconds: int = Field(default=180, gt=0)
     manual_pipeline_run_running_timeout_seconds: int = Field(default=600, gt=0)
     manual_pipeline_run_enrichment_concurrency: int = Field(default=4, gt=0)
+    # Политика живых гостевых воркспейсов, лимитов и очистки (008-guest-live-pipeline).
+    guest_live_runs_enabled: bool = True
+    guest_live_run_ip_rate_limit_per_window: int = Field(default=0, ge=0)
+    guest_live_run_ip_rate_window_seconds: int = Field(default=3600, gt=0)
+    guest_retention_days: int = Field(default=7, gt=0)
+    guest_activity_touch_interval_seconds: int = Field(default=900, gt=0)
+    guest_cleanup_enabled: bool = True
+    guest_cleanup_interval_seconds: int = Field(default=3600, gt=0)
+    guest_cleanup_batch_size: int = Field(default=100, gt=0, le=1000)
     log_level: str = "INFO"
     auth_token_secret: SecretStr = SecretStr("")
     auth_token_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, gt=0)

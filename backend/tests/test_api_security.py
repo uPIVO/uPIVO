@@ -74,8 +74,10 @@ def client():
     with engine.begin() as connection:
         connection.execute(
             text(
-                "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, "
-                "created_at DATETIME, updated_at DATETIME)"
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE, "
+                "password_hash TEXT, is_guest BOOLEAN NOT NULL DEFAULT 0, "
+                "last_active_at DATETIME, guest_client_key_hash VARCHAR(64) UNIQUE, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)"
             )
         )
         connection.execute(
@@ -173,7 +175,7 @@ def test_cookie_auth_works_and_enforces_ownership(client):
     client.cookies.set(cookie_name, token)
     me = client.get("/api/auth/me")
     assert me.status_code == 200
-    assert me.json() == {"user_id": 1, "email": "first@example.test"}
+    assert me.json() == {"user_id": 1, "email": "first@example.test", "is_guest": False}
 
     forbidden = client.get("/api/users/2/sources")
     assert forbidden.status_code == 403

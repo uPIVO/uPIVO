@@ -13,13 +13,16 @@ import {
 } from '../api/manualRunApi';
 import {
   checkSessionThunk,
+  completeGuestOnboardingThunk,
   deleteAccountThunk,
-  enterGuestMode,
+  enterDemoMode,
+  exitDemoMode,
   loginThunk,
   logout,
   logoutThunk,
   registerThunk,
   sessionExpired,
+  upgradeGuestThunk,
 } from './authSlice';
 
 export const MANUAL_RUN_LAST_SEEN_STORAGE_KEY = 'upivo_manual_run_last_seen_v1';
@@ -385,7 +388,7 @@ const manualRunSlice = createSlice({
         }
       })
       .addCase(checkSessionThunk.fulfilled, (state, action) => {
-        if (action.payload) {
+        if (action.payload && !action.payload.isGuest) {
           state.activeUserId = action.payload.userId;
           state.lastSeenRunIdByUser = readManualRunLastSeenMap();
         } else {
@@ -401,8 +404,19 @@ const manualRunSlice = createSlice({
       .addCase(sessionExpired, (state) => {
         resetInMemoryState(state);
       })
-      .addCase(enterGuestMode, (state) => {
+      .addCase(enterDemoMode, (state) => {
         resetInMemoryState(state);
+      })
+      .addCase(exitDemoMode, (state) => {
+        resetInMemoryState(state);
+      })
+      .addCase(completeGuestOnboardingThunk.fulfilled, (state) => {
+        resetInMemoryState(state);
+      })
+      .addCase(upgradeGuestThunk.fulfilled, (state, action) => {
+        resetInMemoryState(state);
+        state.activeUserId = action.payload.userId;
+        state.lastSeenRunIdByUser = readManualRunLastSeenMap();
       })
       .addCase(loginThunk.fulfilled, (state, action) => {
         resetInMemoryState(state);

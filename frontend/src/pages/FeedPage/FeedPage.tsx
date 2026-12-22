@@ -75,9 +75,10 @@ import {
   selectFeedTotal,
   selectInitialRun,
   selectInitialRunDismissKey,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectIsInitialRunActive,
   selectIsInitialRunBannerDismissed,
+  selectIsRegisteredUser,
   selectOnboardingError,
   selectOnboardingRetrying,
   selectSourcesItems,
@@ -147,7 +148,8 @@ export function FeedPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
+  const isRegisteredUser = useAppSelector(selectIsRegisteredUser);
   const authSession = useAppSelector(selectAuthSession);
   const cardItems = useAppSelector(selectFeedCardItems);
   const total = useAppSelector(selectFeedTotal);
@@ -259,7 +261,7 @@ export function FeedPage() {
 
   const startManualRunStatusFetch = useCallback(
     (force: boolean) => {
-      if (!isMountedRef.current) {
+      if (!isMountedRef.current || !isRegisteredUser) {
         return;
       }
       if (force) {
@@ -277,7 +279,7 @@ export function FeedPage() {
         }
       });
     },
-    [dispatch],
+    [dispatch, isRegisteredUser],
   );
 
   useEffect(() => {
@@ -341,9 +343,9 @@ export function FeedPage() {
     };
   }, [isGuest, authSession, isInitialRunActive, dispatch]);
 
-  // Hydrate manual-run status on authenticated mount (0 requests for guest)
+  // Hydrate manual-run status on registered user mount (0 requests for demo/guest_live)
   useEffect(() => {
-    if (isGuest || !authSession) {
+    if (!isRegisteredUser) {
       return;
     }
 
@@ -360,11 +362,11 @@ export function FeedPage() {
         manualRunLoadRef.current = null;
       }
     };
-  }, [isGuest, authSession, dispatch]);
+  }, [isRegisteredUser, dispatch]);
 
   // Visibility-aware 3s polling strictly while manual run is active
   useEffect(() => {
-    if (isGuest || !authSession || !isManualRunActive) {
+    if (!isRegisteredUser || !isManualRunActive) {
       return;
     }
 
@@ -389,7 +391,7 @@ export function FeedPage() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isGuest, authSession, isManualRunActive, startManualRunStatusFetch]);
+  }, [isRegisteredUser, isManualRunActive, startManualRunStatusFetch]);
 
   const hasValidManualRunStatus =
     manualRunStatus !== null &&
@@ -400,7 +402,7 @@ export function FeedPage() {
 
   // Auto-unlock timer when cooldown or UTC daily quota deadline passes
   useEffect(() => {
-    if (isGuest || !authSession || !validManualRunStatus) {
+    if (!isRegisteredUser || !validManualRunStatus) {
       return;
     }
 
@@ -434,7 +436,7 @@ export function FeedPage() {
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [isGuest, authSession, validManualRunStatus, startManualRunStatusFetch]);
+  }, [isRegisteredUser, validManualRunStatus, startManualRunStatusFetch]);
 
   useEffect(() => {
     if (scrollRestoredRef.current) {
@@ -462,7 +464,9 @@ export function FeedPage() {
     }
 
     if (wasActive && !isInitialRunActive) {
-      startManualRunStatusFetch(true);
+      if (isRegisteredUser) {
+        startManualRunStatusFetch(true);
+      }
       if (
         initialRun &&
         (initialRun.status === 'completed' ||
@@ -474,6 +478,7 @@ export function FeedPage() {
     }
   }, [
     isGuest,
+    isRegisteredUser,
     authSession,
     isInitialRunActive,
     initialRun,
@@ -486,7 +491,7 @@ export function FeedPage() {
     const wasActive = prevIsManualRunActiveRef.current;
     prevIsManualRunActiveRef.current = isManualRunActive;
 
-    if (isGuest || !authSession || !manualLastRun) {
+    if (!isRegisteredUser || !manualLastRun) {
       return;
     }
 
@@ -498,11 +503,11 @@ export function FeedPage() {
     ) {
       reloadAuthFeed();
     }
-  }, [isGuest, authSession, isManualRunActive, manualLastRun, reloadAuthFeed]);
+  }, [isRegisteredUser, isManualRunActive, manualLastRun, reloadAuthFeed]);
 
   // Surface each terminal manual run once per user (per-user localStorage marker)
   useEffect(() => {
-    if (isGuest || !authSession || !manualLastRun || manualLastRun.is_active) {
+    if (!isRegisteredUser || !authSession || !manualLastRun || manualLastRun.is_active) {
       return;
     }
 
@@ -528,9 +533,12 @@ export function FeedPage() {
         }),
       );
     }
-  }, [isGuest, authSession, manualLastRun, manualRunLastSeenMap, dispatch]);
+  }, [isRegisteredUser, authSession, manualLastRun, manualRunLastSeenMap, dispatch]);
 
   const handleTriggerManualRun = () => {
+    if (!isRegisteredUser) {
+      return;
+    }
     setVisibleTerminalManualRunId(null);
     setShowManualRunTriggerErrorBanner(false);
     dispatch(clearManualRunError());
@@ -813,7 +821,7 @@ export function FeedPage() {
     showInitialRunActiveBanner &&
     displayedItems.length === 0 &&
     !isSearchOrFiltered;
-  const showManualRunControl = !isGuest && Boolean(authSession);
+  const showManualRunControl = isRegisteredUser;
   const showManualRunActiveBanner =
     showManualRunControl && isManualRunActive && !showInitialRunActiveBanner;
   const showManualRunNoSourcesBanner =
@@ -887,6 +895,9 @@ export function FeedPage() {
   })();
 
   const renderManualRunBanner = () => {
+    if (!showManualRunControl) {
+      return null;
+    }
     if (showManualRunActiveBanner && manualLastRun) {
       return (
         <InfoBanner
@@ -1289,6 +1300,37 @@ export function FeedPage() {
             tone="warning"
             icon={<WifiOff className="size-[18px]" strokeWidth={1.9} />}
             description="Нет подключения к сети. Показаны сохранённые на устройстве новости."
+          />
+        )}
+
+        {isGuest && (
+          <InfoBanner
+            tone="primary"
+            title="Демо-режим"
+            description="Показаны примеры публикаций. Добавьте свои источники, чтобы собрать живую ленту."
+            action={
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11 bg-action-primary px-4 text-text-on-action hover:bg-action-primary-pressed"
+                  onClick={() => {
+                    navigate('/onboarding/sources');
+                  }}
+                >
+                  Настроить источники
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 border-border-default bg-surface-elevated px-4 text-text-primary hover:bg-surface-subtle"
+                  onClick={() => navigate('/register')}
+                >
+                  Создать аккаунт
+                </Button>
+              </div>
+            }
           />
         )}
 

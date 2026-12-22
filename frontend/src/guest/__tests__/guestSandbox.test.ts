@@ -17,7 +17,7 @@ import {
   clearGuestState,
   DEFAULT_FONT_SIZE_PX,
   GUEST_STORAGE_KEY,
-  isGuestOnboarded,
+  isDemoModeActive,
   loadFontSizePx,
   loadGuestState,
   loadOfflineFeedCache,
@@ -35,12 +35,12 @@ describe('Guest sandbox storage, demo data, and migration', () => {
   });
 
   it('persists and updates guest state safely and handles corrupt JSON', () => {
-    expect(isGuestOnboarded()).toBe(false);
+    expect(isDemoModeActive()).toBe(false);
     expect(loadGuestState().sources).toEqual([]);
 
     const updated = updateGuestState((curr) => ({
       ...curr,
-      onboarded: true,
+      demoMode: true,
       sources: [
         {
           id: nextGuestNegativeId(curr.sources),
@@ -56,12 +56,21 @@ describe('Guest sandbox storage, demo data, and migration', () => {
     }));
 
     expect(updated.sources[0]?.id).toBe(-1);
-    expect(isGuestOnboarded()).toBe(true);
+    expect(isDemoModeActive()).toBe(true);
     expect(loadGuestState().interests).toEqual([{ id: -1, text: 'TypeScript' }]);
 
     localStorage.setItem(GUEST_STORAGE_KEY, '{broken json');
-    expect(loadGuestState().onboarded).toBe(false);
+    expect(loadGuestState().demoMode).toBe(false);
     expect(loadGuestState().sources).toEqual([]);
+  });
+
+  it('does not treat legacy onboarded: true without demoMode as Demo Mode', () => {
+    localStorage.setItem(
+      GUEST_STORAGE_KEY,
+      JSON.stringify({ onboarded: true, sources: [], interests: [] }),
+    );
+    expect(isDemoModeActive()).toBe(false);
+    expect(loadGuestState().demoMode).toBe(false);
   });
 
   it('clamps and persists reading font size and offline feed cache', () => {
@@ -100,7 +109,7 @@ describe('Guest sandbox storage, demo data, and migration', () => {
   it('migrates guest sources and interests ignoring 409 conflicts and clears storage', async () => {
     saveGuestState({
       ...loadGuestState(),
-      onboarded: true,
+      demoMode: true,
       sources: [
         {
           id: -1,
@@ -146,7 +155,7 @@ describe('Guest sandbox storage, demo data, and migration', () => {
   });
 
   it('discards guest draft cleanly', () => {
-    updateGuestState((curr) => ({ ...curr, onboarded: true }));
+    updateGuestState((curr) => ({ ...curr, demoMode: true }));
     expect(localStorage.getItem(GUEST_STORAGE_KEY)).not.toBeNull();
     discardGuestDraft();
     expect(localStorage.getItem(GUEST_STORAGE_KEY)).toBeNull();
@@ -156,7 +165,7 @@ describe('Guest sandbox storage, demo data, and migration', () => {
   it('stops migration on AbortError and retains unmigrated guest items', async () => {
     saveGuestState({
       ...loadGuestState(),
-      onboarded: true,
+      demoMode: true,
       sources: [
         {
           id: -1,
@@ -196,7 +205,7 @@ describe('Guest sandbox storage, demo data, and migration', () => {
   it('retains non-409 failed guest items in localStorage and counts them', async () => {
     saveGuestState({
       ...loadGuestState(),
-      onboarded: true,
+      demoMode: true,
       sources: [
         {
           id: -1,
@@ -287,7 +296,7 @@ describe('Guest sandbox storage, demo data, and migration', () => {
   it('silently deduplicates active and disabled 409 conflicts while retaining 422/429/503 with Russian details', async () => {
     saveGuestState({
       ...loadGuestState(),
-      onboarded: true,
+      demoMode: true,
       sources: [
         {
           id: -1,

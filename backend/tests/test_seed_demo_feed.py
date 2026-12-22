@@ -41,8 +41,11 @@ def _create_sqlite_session_factory() -> sessionmaker[Session]:
             text(
                 "CREATE TABLE users ("
                 "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                "  email TEXT NOT NULL UNIQUE,"
-                "  password_hash TEXT NOT NULL,"
+                "  email TEXT UNIQUE,"
+                "  password_hash TEXT,"
+                "  is_guest BOOLEAN NOT NULL DEFAULT 0,"
+                "  last_active_at DATETIME,"
+                "  guest_client_key_hash VARCHAR(64) UNIQUE,"
                 "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
                 "  updated_at DATETIME"
                 ")"

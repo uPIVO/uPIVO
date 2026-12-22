@@ -73,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _print_result(result: UserCollectResult) -> None:
-    print(f"user_id={result.user_id} email={result.email}")
+    email_label = result.email or f"guest#{result.user_id}"
+    print(f"user_id={result.user_id} email={email_label}")
     if not result.outcomes:
         print("sources=0")
     for row in result.outcomes:

@@ -40,7 +40,7 @@ from app.services.user_relevance import (
     UserRelevanceStatus,
     build_default_service,
 )
-from app.workers.celery_app import celery_app
+from app.workers.celery_app import GUEST_CLEANUP_TASK_NAME, celery_app
 
 logger = logging.getLogger(__name__)
 
@@ -450,3 +450,31 @@ def refresh_staged_comments_task(limit: int = 50) -> dict[str, int]:
 
     asyncio.run(_run_batch())
     return {"checked": len(work_list), "updated": updated}
+
+
+@celery_app.task(name=GUEST_CLEANUP_TASK_NAME)
+def cleanup_expired_guests_task() -> dict[str, Any]:
+    """Maintenance-задача очистки истёкших невостребованных гостевых воркспейсов.
+
+    Независима от SCHEDULED_PIPELINE_ENABLED: никогда не импортирует и не запускает
+    коллекторы, AI-провайдеров или общий пайплайн; удаляет только персональный слой.
+    """
+    settings = get_settings()
+    if not settings.guest_cleanup_enabled:
+        return {"status": "skipped_disabled", "deleted": 0}
+    from app.services.auth import cleanup_expired_guests
+
+    factory = _default_session_factory()
+    with factory() as session:
+        result = cleanup_expired_guests(
+            session,
+            retention_days=settings.guest_retention_days,
+            batch_size=settings.guest_cleanup_batch_size,
+        )
+    logger.info(
+        "Очистка истёкших гостей: status=%s checked=%s deleted=%s",
+        result["status"],
+        result["checked"],
+        result["deleted"],
+    )
+    return result

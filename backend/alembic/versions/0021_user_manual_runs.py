@@ -1,7 +1,7 @@
 """Таблица состояния ручных персональных запусков обновления ленты.
 
-Revision ID: 0020_user_manual_runs
-Revises: 0019_user_initial_runs
+Revision ID: 0021_user_manual_runs
+Revises: 0020_guest_workspaces
 Create Date: 2026-12-21 19:30:00.000000
 """
 
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0020_user_manual_runs"
-down_revision = "0019_user_initial_runs"
+revision = "0021_user_manual_runs"
+down_revision = "0020_guest_workspaces"
 branch_labels = None
 depends_on = None
 

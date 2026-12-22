@@ -10,8 +10,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -23,7 +24,10 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models.user import User
 from app.models.user_initial_run import UserInitialRun
+from app.models.user_interest import UserInterest
 from app.models.user_source import UserSource
+from app.schemas.catalog import SourceAttachRequest
+from app.schemas.interest import InterestCreateRequest
 from app.schemas.onboarding import (
     ACTIVE_INITIAL_RUN_STATUSES,
     ALLOWED_REASON_CODES,
@@ -34,10 +38,21 @@ from app.schemas.onboarding import (
     TerminalInitialRunStatus,
     resolve_initial_run_message,
 )
+from app.services.source_parsing import parse_source_input
+from app.services.source_verification import GuestIP, verify_and_resolve_source
+from app.services.user_interests import normalize_interest_text
+from app.services.user_sources import (
+    _EXTERNAL_ID_TYPES,
+    _get_or_create_source,
+    _has_health_columns,
+    _identity_from_resolved,
+    _SourceIdentity,
+)
 
 logger = logging.getLogger(__name__)
 
 ONBOARDING_INITIAL_RUN_TASK_NAME = "pipeline.run_onboarding_initial_run"
+GUEST_CLIENT_KEY_REPLAY_WINDOW_SECONDS = 60
 
 TaskDispatcher = Callable[[int, int], str | None]
 
@@ -50,12 +65,37 @@ class InitialRunRetryConflictError(Exception):
         self.detail = detail
 
 
+class GuestOnboardingConflictError(Exception):
+    """Конфликт при завершении гостевого онбординга (HTTP 409)."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
 @dataclass(frozen=True, slots=True)
 class InitialRunActionResult:
     """Результат команды запуска или повтора с признаком реальной постановки в очередь."""
 
     response: InitialRunStatusResponse
     enqueued: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GuestOnboardingActionResult:
+    """Результат завершения гостевого онбординга."""
+
+    user_id: int
+    is_guest: bool
+    response: InitialRunStatusResponse
+    enqueued: bool
+    issue_cookie: bool
+    replayed: bool
+
+
+def resolve_guest_client_key_hash(client_key: str) -> str:
+    """Вычисляет lowercase hex SHA-256 от клиентского ключа идемпотентности."""
+    return hashlib.sha256(client_key.strip().encode("ascii")).hexdigest()
 
 
 def default_task_dispatcher(user_id: int, generation: int) -> str | None:
@@ -183,12 +223,273 @@ def complete_onboarding(
     )
 
 
+def complete_guest_onboarding(
+    session: Session,
+    *,
+    client_key: str,
+    sources: Sequence[SourceAttachRequest],
+    interests: Sequence[InterestCreateRequest],
+    current_user: User | None = None,
+    client_ip: str = "unknown",
+    policy_check: Callable[[], str] | None = None,
+    settings: Settings | None = None,
+    dispatcher: TaskDispatcher | None = None,
+    now: datetime | None = None,
+) -> GuestOnboardingActionResult:
+    """Атомарно создаёт гостевой воркспейс после онбординга и ставит первичный запуск.
+
+    Все проверки политики, валидации и SSRF-защищённой верификации источников выполняются
+    до любых записей в БД и вне открытой write-транзакции.
+    """
+    conf = settings or get_settings()
+    current_time = _normalize_utc_naive(now) if now is not None else _utc_now()
+
+    if current_user is not None:
+        if not current_user.is_guest:
+            raise GuestOnboardingConflictError(
+                "Для зарегистрированного аккаунта используйте /api/onboarding/complete"
+            )
+        return GuestOnboardingActionResult(
+            user_id=current_user.id,
+            is_guest=True,
+            response=get_initial_run_status(
+                session, current_user.id, settings=conf, now=current_time
+            ),
+            enqueued=False,
+            issue_cookie=False,
+            replayed=True,
+        )
+
+    client_key_hash = resolve_guest_client_key_hash(client_key)
+    existing_guest = _find_user_by_guest_client_key_hash(session, client_key_hash)
+    if existing_guest is not None:
+        return _handle_client_key_replay(
+            session, existing_guest, settings=conf, now=current_time
+        )
+
+    # Закрываем read-транзакцию перед проверкой политики и внешними сетевыми вызовами.
+    if session.in_transaction():
+        session.rollback()
+
+    effective_ip = policy_check() if policy_check is not None else client_ip
+
+    source_identities = _verify_and_deduplicate_sources(sources, client_ip=effective_ip)
+    unique_interests = _normalize_unique_interests(interests)
+
+    # Вызываем introspection до первой записи, чтобы на SQLite StaticPool не откатить tx.
+    has_health = _has_health_columns(session) if source_identities else False
+
+    guest_user = User(
+        email=None,
+        password_hash=None,
+        is_guest=True,
+        last_active_at=current_time,
+        guest_client_key_hash=client_key_hash,
+        created_at=current_time,
+    )
+    session.add(guest_user)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        return _recover_guest_after_integrity_error(
+            session, client_key_hash, settings=conf, now=current_time, original_error=exc
+        )
+
+    for identity in source_identities:
+        source = _get_or_create_source(session, identity, has_health=has_health)
+        session.add(
+            UserSource(
+                user_id=guest_user.id,
+                source_id=source.id,
+                enabled=True,
+                created_at=current_time,
+            )
+        )
+
+    for text in unique_interests:
+        session.add(
+            UserInterest(
+                user_id=guest_user.id,
+                text=text,
+                created_at=current_time,
+            )
+        )
+
+    sources_total = len(source_identities)
+    if sources_total == 0:
+        run_row = UserInitialRun(
+            user_id=guest_user.id,
+            status="skipped",
+            generation=1,
+            manual_retry_count=0,
+            lock_retry_count=0,
+            sources_total=0,
+            sources_processed=0,
+            sources_failed=0,
+            items_collected=0,
+            items_analyzed=0,
+            items_reused=0,
+            reason_code="no_active_sources",
+            task_id=None,
+            queued_at=None,
+            started_at=None,
+            completed_at=current_time,
+            created_at=current_time,
+            updated_at=current_time,
+        )
+    else:
+        run_row = UserInitialRun(
+            user_id=guest_user.id,
+            status="queued",
+            generation=1,
+            manual_retry_count=0,
+            lock_retry_count=0,
+            sources_total=sources_total,
+            sources_processed=0,
+            sources_failed=0,
+            items_collected=0,
+            items_analyzed=0,
+            items_reused=0,
+            reason_code=None,
+            task_id=None,
+            queued_at=current_time,
+            started_at=None,
+            completed_at=None,
+            created_at=current_time,
+            updated_at=current_time,
+        )
+    session.add(run_row)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        return _recover_guest_after_integrity_error(
+            session, client_key_hash, settings=conf, now=current_time, original_error=exc
+        )
+
+    guest_user_id = guest_user.id
+    if sources_total == 0:
+        session.refresh(run_row)
+        return GuestOnboardingActionResult(
+            user_id=guest_user_id,
+            is_guest=True,
+            response=_build_status_response(run_row, settings=conf),
+            enqueued=False,
+            issue_cookie=True,
+            replayed=False,
+        )
+
+    action = _dispatch_committed_run(
+        session,
+        user_id=guest_user_id,
+        generation=1,
+        settings=conf,
+        dispatcher=dispatcher or default_task_dispatcher,
+        now=now,
+    )
+    return GuestOnboardingActionResult(
+        user_id=guest_user_id,
+        is_guest=True,
+        response=action.response,
+        enqueued=action.enqueued,
+        issue_cookie=True,
+        replayed=False,
+    )
+
+
+def _find_user_by_guest_client_key_hash(session: Session, client_key_hash: str) -> User | None:
+    return session.scalar(
+        select(User).where(User.guest_client_key_hash == client_key_hash)
+    )
+
+
+def _handle_client_key_replay(
+    session: Session,
+    existing_guest: User,
+    *,
+    settings: Settings,
+    now: datetime,
+) -> GuestOnboardingActionResult:
+    created_at = _normalize_utc_naive(existing_guest.created_at)
+    within_window = (now - created_at) <= timedelta(seconds=GUEST_CLIENT_KEY_REPLAY_WINDOW_SECONDS)
+    if existing_guest.is_guest and within_window:
+        guest_id = existing_guest.id
+        return GuestOnboardingActionResult(
+            user_id=guest_id,
+            is_guest=True,
+            response=get_initial_run_status(session, guest_id, settings=settings, now=now),
+            enqueued=False,
+            issue_cookie=True,
+            replayed=True,
+        )
+    if session.in_transaction():
+        session.rollback()
+    raise GuestOnboardingConflictError(
+        "Сессия уже создана. Войдите в аккаунт или начните настройку заново."
+    )
+
+
+def _recover_guest_after_integrity_error(
+    session: Session,
+    client_key_hash: str,
+    *,
+    settings: Settings,
+    now: datetime,
+    original_error: IntegrityError,
+) -> GuestOnboardingActionResult:
+    existing_guest = _find_user_by_guest_client_key_hash(session, client_key_hash)
+    if existing_guest is None:
+        raise original_error
+    return _handle_client_key_replay(session, existing_guest, settings=settings, now=now)
+
+
+def _verify_and_deduplicate_sources(
+    sources: Sequence[SourceAttachRequest],
+    *,
+    client_ip: str,
+) -> list[_SourceIdentity]:
+    actor = GuestIP(client_ip)
+    identities: list[_SourceIdentity] = []
+    seen: set[tuple[str, str]] = set()
+    for item in sources:
+        parsed = parse_source_input(item.url, expected_platform=item.type)
+        resolved = verify_and_resolve_source(parsed, actor=actor)
+        identity = _identity_from_resolved(resolved, custom_name=item.name)
+        dedup_key = _source_dedup_key(identity)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        identities.append(identity)
+    return identities
+
+
+def _source_dedup_key(identity: _SourceIdentity) -> tuple[str, str]:
+    if identity.external_id is not None and identity.type in _EXTERNAL_ID_TYPES:
+        return (identity.type.value, f"ext:{identity.external_id}")
+    return (identity.type.value, f"url:{identity.canonical_url}")
+
+
+def _normalize_unique_interests(interests: Sequence[InterestCreateRequest]) -> list[str]:
+    unique: list[str] = []
+    seen: set[str] = set()
+    for item in interests:
+        cleaned = normalize_interest_text(item.text)
+        folded = cleaned.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        unique.append(cleaned)
+    return unique
+
+
 def retry_initial_run(
     session: Session,
     user_id: int,
     *,
     settings: Settings | None = None,
     dispatcher: TaskDispatcher | None = None,
+    before_mutate: Callable[[], None] | None = None,
     now: datetime | None = None,
 ) -> InitialRunActionResult:
     """Выполняет ограниченный ручной повтор упавшего первичного запуска."""
@@ -247,6 +548,13 @@ def retry_initial_run(
             response=_build_status_response(refreshed, settings=conf),
             enqueued=False,
         )
+
+    if before_mutate is not None:
+        try:
+            before_mutate()
+        except Exception:
+            session.rollback()
+            raise
 
     next_generation = row.generation + 1
     next_manual_retry = row.manual_retry_count + 1

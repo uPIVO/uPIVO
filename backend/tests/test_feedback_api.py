@@ -32,8 +32,10 @@ def api(tmp_path):
         connection.execute(
             text(
                 "CREATE TABLE users ("
-                "id INTEGER PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL, "
-                "created_at DATETIME, updated_at DATETIME)"
+                "id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, "
+                "is_guest BOOLEAN NOT NULL DEFAULT 0, last_active_at DATETIME, "
+                "guest_client_key_hash VARCHAR(64) UNIQUE, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)"
             )
         )
         connection.execute(
