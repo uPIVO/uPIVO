@@ -603,20 +603,20 @@ def normalize_and_cluster_source_batch(
         entities_changed = _extract_entities(session, source_ids=(source_id,))
         entities_ms = (time.perf_counter() - t0) * 1000
 
-        if stats.processed == 0:
+        normalized_before_cluster = set(
+            session.scalars(
+                select(FeedItem.id).where(
+                    FeedItem.source_id == source_id,
+                    FeedItem.processing_status == ProcessingStatus.NORMALIZED,
+                )
+            ).all()
+        )
+        if stats.processed == 0 and not normalized_before_cluster:
             views = []
             unclustered = 0
             cluster_ms = 0.0
             deferred_duplicate_ids: list[int] = []
         else:
-            normalized_before_cluster = set(
-                session.scalars(
-                    select(FeedItem.id).where(
-                        FeedItem.source_id == source_id,
-                        FeedItem.processing_status == ProcessingStatus.NORMALIZED,
-                    )
-                ).all()
-            )
             t0 = time.perf_counter()
             views, unclustered = cluster_feed(
                 session, write=not dry_run, protected_cluster_ids=protected_cluster_ids

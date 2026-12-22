@@ -1149,6 +1149,43 @@ def test_normalize_and_cluster_source_batch_skips_cluster_feed_when_zero_normali
     assert any("cluster_ms=0.0" in rec.getMessage() for rec in caplog.records)
 
 
+def test_normalize_and_cluster_source_batch_runs_cluster_feed_for_preexisting_normalized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """При normalized == 0 и наличии NORMALIZED-записей cluster_feed должен выполниться."""
+    factory = _make_factory()
+    _seed_user(factory, source_ids=[10])
+    existing_id = _seed_pending_item(
+        factory,
+        source_id=10,
+        external_id="preexisting-norm-1",
+        title="Оставшаяся нормализованная новость",
+        body="Текст новости от предыдущего прерванного прогона",
+    )
+    with factory() as session:
+        row = session.get(FeedItem, existing_id)
+        assert row is not None
+        row.processing_status = ProcessingStatus.NORMALIZED
+        session.commit()
+
+    cluster_calls: list[bool] = []
+    from app.pipeline import run as pipeline_run_mod
+
+    real_cluster_feed = pipeline_run_mod.cluster_feed
+
+    def _spy_cluster_feed(*args: Any, **kwargs: Any) -> Any:
+        cluster_calls.append(True)
+        return real_cluster_feed(*args, **kwargs)
+
+    monkeypatch.setattr("app.pipeline.run.cluster_feed", _spy_cluster_feed)
+
+    batch = normalize_and_cluster_source_batch(factory, source_id=10, limit=5)
+
+    assert batch.normalize.processed == 0
+    assert len(cluster_calls) == 1
+    assert batch.units == (("feed_item", existing_id),)
+
+
 def test_streaming_normalize_and_cluster_runs_off_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
