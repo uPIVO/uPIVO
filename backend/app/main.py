@@ -14,6 +14,7 @@ from app.api.health import router as health_router
 from app.api.interests import router as interests_router
 from app.api.media import router as media_router
 from app.api.onboarding import router as onboarding_router
+from app.api.pipeline import router as pipeline_router
 from app.api.users import source_preview_router, sources_router, topics_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
@@ -59,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(digest_router, prefix="/api")
     application.include_router(favorites_router, prefix="/api")
     application.include_router(onboarding_router, prefix="/api")
+    application.include_router(pipeline_router, prefix="/api")
     return application
 
 

@@ -22,8 +22,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.db.session import get_engine
 from app.pipeline.lock import PipelineLockBusy
+from app.pipeline.manual_run import run_manual_pipeline_run
 from app.pipeline.onboarding_run import run_onboarding_initial_run
 from app.pipeline.run import run_shared_pipeline
+from app.services.manual_pipeline_run import (
+    MANUAL_PIPELINE_RUN_TASK_NAME,
+    finalize_manual_run,
+    record_manual_run_lock_retry,
+)
 from app.services.onboarding_initial_run import (
     ONBOARDING_INITIAL_RUN_TASK_NAME,
     finalize_initial_run,
@@ -251,6 +257,110 @@ def run_onboarding_initial_run_task(self, user_id: int, generation: int) -> dict
             self,
             user_id=user_id,
             generation=generation,
+            retries=retries,
+            task_id=task_id,
+            settings=settings,
+            exc=exc,
+        )
+    return result.as_dict()
+
+
+def _handle_manual_run_lock_busy(
+    task: Any,
+    *,
+    user_id: int,
+    run_id: int,
+    retries: int,
+    task_id: str | None,
+    settings: Settings,
+    exc: PipelineLockBusy,
+) -> dict[str, Any]:
+    """Обработать занятую общую блокировку для ручного запуска с bounded backoff."""
+    factory = _default_session_factory()
+    max_retries = settings.manual_pipeline_run_lock_max_retries
+    if retries >= max_retries:
+        with factory() as session:
+            updated = finalize_manual_run(
+                session,
+                user_id,
+                run_id,
+                status="failed",
+                reason_code="lock_busy_exhausted",
+            )
+        if not updated:
+            return {
+                "user_id": user_id,
+                "run_id": run_id,
+                "status": "stale_run",
+            }
+        logger.warning(
+            "Ручной запуск не дождался блокировки: user_id=%s run_id=%s retries=%s",
+            user_id,
+            run_id,
+            retries,
+        )
+        return {
+            "user_id": user_id,
+            "run_id": run_id,
+            "status": "failed",
+            "reason_code": "lock_busy_exhausted",
+        }
+
+    with factory() as session:
+        retry_count = record_manual_run_lock_retry(
+            session,
+            user_id,
+            run_id,
+            task_id=task_id,
+        )
+    if retry_count is None:
+        return {
+            "user_id": user_id,
+            "run_id": run_id,
+            "status": "stale_run",
+        }
+
+    countdown = min(
+        settings.manual_pipeline_run_lock_backoff_max_seconds,
+        settings.manual_pipeline_run_lock_backoff_base_seconds * (2**retries),
+    )
+    logger.info(
+        "Ручной запуск ждёт общую блокировку: user_id=%s run_id=%s lock_retry=%s countdown=%ss",
+        user_id,
+        run_id,
+        retry_count,
+        countdown,
+    )
+    raise task.retry(exc=exc, countdown=countdown, max_retries=max_retries)
+
+
+@celery_app.task(name=MANUAL_PIPELINE_RUN_TASK_NAME, bind=True)
+def run_manual_pipeline_run_task(self, user_id: int, run_id: int) -> dict[str, Any]:
+    """On-demand ручной персональный запуск обновления ленты.
+
+    Задача намеренно НЕ регистрируется в ``build_beat_schedule()``.
+    Автоматические повторы выполняются только при ``PipelineLockBusy`` с
+    экспоненциальным backoff до ``manual_pipeline_run_lock_max_retries``.
+    """
+    settings = get_settings()
+    request = getattr(self, "request", None)
+    raw_task_id = getattr(request, "id", None)
+    task_id = str(raw_task_id) if raw_task_id is not None else None
+    retries = int(getattr(request, "retries", 0) or 0)
+    try:
+        result = asyncio.run(
+            run_manual_pipeline_run(
+                user_id,
+                run_id,
+                settings=settings,
+                task_id=task_id,
+            )
+        )
+    except PipelineLockBusy as exc:
+        return _handle_manual_run_lock_busy(
+            self,
+            user_id=user_id,
+            run_id=run_id,
             retries=retries,
             task_id=task_id,
             settings=settings,

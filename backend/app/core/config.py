@@ -106,6 +106,17 @@ class Settings(BaseSettings):
     onboarding_initial_run_queued_timeout_seconds: int = Field(default=180, gt=0)
     onboarding_initial_run_running_timeout_seconds: int = Field(default=600, gt=0)
     onboarding_initial_run_enrichment_concurrency: int = Field(default=4, gt=0)
+    # Ручной персональный запуск обновления ленты с /feed (009-manual-pipeline-run).
+    manual_pipeline_run_cooldown_seconds: int = Field(default=900, ge=0)
+    manual_pipeline_run_daily_limit: int = Field(default=10, gt=0)
+    manual_pipeline_run_source_limit: int = Field(default=5, gt=0)
+    manual_pipeline_run_ai_limit: int = Field(default=15, gt=0)
+    manual_pipeline_run_lock_max_retries: int = Field(default=5, ge=0)
+    manual_pipeline_run_lock_backoff_base_seconds: int = Field(default=15, gt=0)
+    manual_pipeline_run_lock_backoff_max_seconds: int = Field(default=120, gt=0)
+    manual_pipeline_run_queued_timeout_seconds: int = Field(default=180, gt=0)
+    manual_pipeline_run_running_timeout_seconds: int = Field(default=600, gt=0)
+    manual_pipeline_run_enrichment_concurrency: int = Field(default=4, gt=0)
     # Политика живых гостевых воркспейсов, лимитов и очистки (008-guest-live-pipeline).
     guest_live_runs_enabled: bool = True
     guest_live_run_ip_rate_limit_per_window: int = Field(default=0, ge=0)
