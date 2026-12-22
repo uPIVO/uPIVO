@@ -20,7 +20,12 @@ import {
   type GuestSource,
 } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
-import { selectAuthSession, selectSourcesItems } from '@/store/selectors';
+import { enterDemoMode, exitDemoMode } from '@/store/authSlice';
+import {
+  selectAuthMode,
+  selectAuthSession,
+  selectSourcesItems,
+} from '@/store/selectors';
 import {
   addSourceThunk,
   deleteSourceThunk,
@@ -48,6 +53,7 @@ export function OnboardingSourcesPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
+  const authMode = useAppSelector(selectAuthMode);
   const authSources = useAppSelector(selectSourcesItems);
   const isGuest = !session;
 
@@ -64,6 +70,7 @@ export function OnboardingSourcesPage() {
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const clearedDemoOnMountRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -73,6 +80,17 @@ export function OnboardingSourcesPage() {
       previewAbortRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (clearedDemoOnMountRef.current) {
+      return;
+    }
+    clearedDemoOnMountRef.current = true;
+    if (authMode === 'demo') {
+      dispatch(exitDemoMode());
+      setGuestSources([]);
+    }
+  }, [authMode, dispatch]);
 
   useEffect(() => {
     if (isGuest) {
@@ -403,6 +421,19 @@ export function OnboardingSourcesPage() {
           >
             Продолжить
           </Button>
+          {isGuest && (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-12 min-h-11 w-full rounded-button border-border-strong bg-surface-elevated px-6 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
+              onClick={() => {
+                dispatch(enterDemoMode());
+                navigate('/feed', { replace: true });
+              }}
+            >
+              Открыть демо без настройки
+            </Button>
+          )}
         </div>
       </main>
     </MobileShell>

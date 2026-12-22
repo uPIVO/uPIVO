@@ -21,6 +21,8 @@ from app.processing.normalize import NormalizeStats
 from app.services.source_sync import SourceSyncResult
 from app.workers import tasks
 from app.workers.celery_app import (
+    GUEST_CLEANUP_TASK_KEY,
+    GUEST_CLEANUP_TASK_NAME,
     SCHEDULED_TASK_NAME,
     build_beat_schedule,
     celery_app,
@@ -73,7 +75,24 @@ def test_schedule_defaults_are_off_with_paid_ai_on():
     assert defaults.scheduled_pipeline_enabled is False
     assert defaults.scheduled_paid_ai_enabled is True
     assert defaults.scheduled_pipeline_interval_seconds == 1800
-    assert build_beat_schedule(Settings(scheduled_pipeline_enabled=False)) == {}
+    assert defaults.guest_cleanup_enabled is True
+    assert defaults.guest_cleanup_interval_seconds == 3600
+
+    default_schedule = build_beat_schedule(Settings(scheduled_pipeline_enabled=False))
+    assert "shared-pipeline" not in default_schedule
+    assert "comments-refresh-staged" not in default_schedule
+    assert default_schedule == {
+        GUEST_CLEANUP_TASK_KEY: {
+            "task": GUEST_CLEANUP_TASK_NAME,
+            "schedule": 3600.0,
+        },
+    }
+    assert (
+        build_beat_schedule(
+            Settings(scheduled_pipeline_enabled=False, guest_cleanup_enabled=False)
+        )
+        == {}
+    )
     assert celery_app.conf.beat_schedule == build_beat_schedule()
 
 
@@ -88,7 +107,15 @@ def test_beat_schedule_uses_configured_interval_in_utc():
             "task": "comments.refresh_staged",
             "schedule": 900.0,
         },
+        GUEST_CLEANUP_TASK_KEY: {
+            "task": GUEST_CLEANUP_TASK_NAME,
+            "schedule": 3600.0,
+        },
     }
+    without_cleanup = build_beat_schedule(_settings(guest_cleanup_enabled=False))
+    assert GUEST_CLEANUP_TASK_KEY not in without_cleanup
+    assert "shared-pipeline" in without_cleanup
+    assert "comments-refresh-staged" in without_cleanup
     assert build_beat_schedule(_settings(scheduled_pipeline_interval_seconds=120))[
         "shared-pipeline"
     ]["schedule"] == 120.0

@@ -48,7 +48,7 @@ import {
   selectFavoritesFolders,
   selectFolderCounts,
   selectFolderCountsReady,
-  selectIsGuestMode,
+  selectIsDemoMode,
 } from '@/store/selectors';
 import { registerUndoCallback, showToast } from '@/store/uiSlice';
 import {
@@ -70,7 +70,7 @@ export function DigestDetailPage() {
   const digestId = Number(id);
   const validId = Number.isInteger(digestId) && digestId > 0;
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const digest = useAppSelector((state) =>
     validId ? selectDigestDetailById(state, digestId) : undefined,
   );

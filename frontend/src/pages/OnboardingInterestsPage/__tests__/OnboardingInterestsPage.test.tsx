@@ -4,7 +4,11 @@ import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpClient } from '@/api/client';
-import { loadGuestState } from '@/guest/guestStorage';
+import {
+  hasLiveGuestHint,
+  loadGuestState,
+  saveGuestState,
+} from '@/guest/guestStorage';
 import { createAppStore } from '@/store';
 import { loginThunk } from '@/store/authSlice';
 import { axiosHttpError, axiosResponse } from '@/test/httpMock';
@@ -42,6 +46,7 @@ function renderPage(authenticated: boolean) {
         {
           userId: 7,
           email: 'user@example.com',
+          isGuest: false,
         },
         'test-login',
         { email: 'user@example.com', password: 'password123' },
@@ -62,6 +67,8 @@ function renderPage(authenticated: boolean) {
             element={<div>ONBOARDING_SOURCES</div>}
           />
           <Route path="/feed" element={<div>FEED_HOME</div>} />
+          <Route path="/register" element={<div>REGISTER_PAGE</div>} />
+          <Route path="/login" element={<div>LOGIN_PAGE</div>} />
         </Routes>
       </MemoryRouter>
     </Provider>,
@@ -209,18 +216,103 @@ describe('OnboardingInterestsPage', () => {
     expect(completeCalls).toHaveLength(1);
   });
 
-  it('issues zero backend requests in guest mode for both CTA buttons', async () => {
+  it('calls POST /api/onboarding/guest-complete for unauthenticated draft "Пропустить" and enters live guest mode', async () => {
     const user = userEvent.setup();
-    const requestSpy = vi.spyOn(httpClient, 'request');
+    saveGuestState({
+      ...loadGuestState(),
+      sources: [
+        {
+          id: -1,
+          type: 'telegram',
+          url: 'https://t.me/pg_news',
+          name: '@pg_news',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-21T19:00:00Z',
+        },
+      ],
+    });
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.url === '/api/onboarding/guest-complete') {
+          return Promise.resolve(
+            axiosResponse(
+              {
+                user_id: 42,
+                is_guest: true,
+                token: 'guest-jwt',
+                token_type: 'bearer',
+                initial_run: makeQueuedRun(),
+              },
+              202,
+            ),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
 
     const store = renderPage(false);
 
     await user.click(screen.getByRole('button', { name: 'Пропустить' }));
 
     expect(await screen.findByText('FEED_HOME')).toBeInTheDocument();
-    expect(loadGuestState().onboarded).toBe(true);
-    expect(store.getState().auth.mode).toBe('guest');
-    expect(requestSpy).not.toHaveBeenCalled();
+    expect(hasLiveGuestHint()).toBe(true);
+    expect(loadGuestState().sources).toHaveLength(0);
+    expect(store.getState().auth.mode).toBe('guest_live');
+    expect(store.getState().onboarding.run?.status).toBe('queued');
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/api/onboarding/guest-complete',
+        method: 'POST',
+      }),
+    );
+  });
+
+  it('stays on screen with recovery actions on 429/503 and preserves local draft', async () => {
+    const user = userEvent.setup();
+    saveGuestState({
+      ...loadGuestState(),
+      sources: [
+        {
+          id: -1,
+          type: 'telegram',
+          url: 'https://t.me/pg_news',
+          name: '@pg_news',
+          enabled: true,
+          status: 'active',
+          createdAt: '2026-12-21T19:00:00Z',
+        },
+      ],
+      interests: [{ id: -1, text: 'PostgreSQL' }],
+    });
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError(
+        {
+          detail:
+            'Превышен лимит гостевых запусков с вашей сети. Создайте аккаунт, войдите или откройте демо.',
+          code: 'guest_live_run_rate_limited',
+          retry_after_seconds: 30,
+        },
+        429,
+      ),
+    );
+
+    renderPage(false);
+
+    await user.click(screen.getByRole('button', { name: 'Перейти в ленту' }));
+
+    expect(await screen.findByText('Слишком много запусков')).toBeInTheDocument();
+    expect(screen.getByText(/30 сек\./)).toBeInTheDocument();
+    expect(loadGuestState().sources).toHaveLength(1);
+    expect(loadGuestState().interests).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Открыть демо' }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Создать аккаунт' }));
+    expect(await screen.findByText('REGISTER_PAGE')).toBeInTheDocument();
   });
 
   it('does not redirect back to /feed when user navigates back during in-flight complete', async () => {

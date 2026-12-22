@@ -13,23 +13,29 @@ SCHEDULED_TASK_KEY = "shared-pipeline"
 COMMENTS_REFRESH_TASK_NAME = "comments.refresh_staged"
 COMMENTS_REFRESH_TASK_KEY = "comments-refresh-staged"
 COMMENTS_REFRESH_INTERVAL_SECONDS = 900.0
+GUEST_CLEANUP_TASK_NAME = "guests.cleanup_expired"
+GUEST_CLEANUP_TASK_KEY = "guests-cleanup-expired"
 
 
 def build_beat_schedule(settings: Settings | None = None) -> dict[str, dict[str, Any]]:
-    """Расписание Beat: общий сбор и поэтапное обновление комментариев (~1ч, ~6ч, ~24ч)."""
+    """Расписание Beat: общий сбор, комментарии и независимая очистка истёкших гостей."""
     conf = settings if settings is not None else get_settings()
-    if not conf.scheduled_pipeline_enabled:
-        return {}
-    return {
-        SCHEDULED_TASK_KEY: {
+    schedule: dict[str, dict[str, Any]] = {}
+    if conf.scheduled_pipeline_enabled:
+        schedule[SCHEDULED_TASK_KEY] = {
             "task": SCHEDULED_TASK_NAME,
             "schedule": float(conf.scheduled_pipeline_interval_seconds),
-        },
-        COMMENTS_REFRESH_TASK_KEY: {
+        }
+        schedule[COMMENTS_REFRESH_TASK_KEY] = {
             "task": COMMENTS_REFRESH_TASK_NAME,
             "schedule": COMMENTS_REFRESH_INTERVAL_SECONDS,
-        },
-    }
+        }
+    if conf.guest_cleanup_enabled:
+        schedule[GUEST_CLEANUP_TASK_KEY] = {
+            "task": GUEST_CLEANUP_TASK_NAME,
+            "schedule": float(conf.guest_cleanup_interval_seconds),
+        }
+    return schedule
 
 
 celery_app = Celery(

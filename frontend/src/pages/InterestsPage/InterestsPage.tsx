@@ -14,14 +14,14 @@ import {
   selectInterestsError,
   selectInterestsItems,
   selectInterestsLoading,
-  selectIsGuestMode,
+  selectIsDemoMode,
 } from '@/store/selectors';
 
 export function InterestsPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const interests = useAppSelector(selectInterestsItems);
   const loading = useAppSelector(selectInterestsLoading);
   const error = useAppSelector(selectInterestsError);

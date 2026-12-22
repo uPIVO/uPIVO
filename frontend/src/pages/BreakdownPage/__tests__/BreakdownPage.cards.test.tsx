@@ -511,7 +511,7 @@ describe('BreakdownPage (Card 2 format & edge cases)', () => {
   it('loads demo breakdown in guest mode with zero API calls and opens ShareExportSheet without Telegram-bot', async () => {
     const requestMock = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch({ type: 'auth/enterGuestMode' });
+    store.dispatch({ type: 'auth/enterDemoMode' });
 
     const user = userEvent.setup();
     render(

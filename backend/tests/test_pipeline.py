@@ -27,7 +27,9 @@ def users():
         connection.execute(
             text(
                 "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, "
-                "created_at DATETIME, updated_at DATETIME)"
+                "is_guest BOOLEAN NOT NULL DEFAULT 0, last_active_at DATETIME, "
+                "guest_client_key_hash VARCHAR(64) UNIQUE, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)"
             )
         )
         connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY, type TEXT)"))
@@ -370,7 +372,9 @@ def test_run_pipeline_scales_normalize_limit_by_source_count(monkeypatch):
         connection.execute(
             text(
                 "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, "
-                "created_at DATETIME, updated_at DATETIME)"
+                "is_guest BOOLEAN NOT NULL DEFAULT 0, last_active_at DATETIME, "
+                "guest_client_key_hash VARCHAR(64) UNIQUE, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)"
             )
         )
         connection.execute(text("CREATE TABLE sources (id INTEGER PRIMARY KEY, type TEXT)"))

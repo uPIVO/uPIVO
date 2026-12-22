@@ -1,5 +1,24 @@
-import type { InitialRunStatusResponse } from '../types/api';
+import type {
+  GuestOnboardingCompleteRequest,
+  GuestOnboardingCompleteResponse,
+  InitialRunStatusResponse,
+} from '../types/api';
 import { apiRequest } from './client';
+
+export function completeGuestOnboarding(
+  payload: GuestOnboardingCompleteRequest,
+  signal?: AbortSignal,
+): Promise<GuestOnboardingCompleteResponse> {
+  return apiRequest<GuestOnboardingCompleteResponse>(
+    '/api/onboarding/guest-complete',
+    {
+      method: 'POST',
+      body: payload,
+      skipAuth: true,
+      signal,
+    },
+  );
+}
 
 export function completeOnboarding(
   signal?: AbortSignal,

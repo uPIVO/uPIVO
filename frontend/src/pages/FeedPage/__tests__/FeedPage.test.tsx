@@ -8,7 +8,7 @@ import { httpClient } from '../../../api/client';
 import { Toast } from '../../../components/Toast/Toast';
 import { createAppStore } from '../../../store';
 import {
-  enterGuestMode,
+  enterDemoMode,
   loginThunk,
   registerThunk,
 } from '../../../store/authSlice';
@@ -215,7 +215,7 @@ describe('FeedPage', () => {
   it('supports guest sandbox mode with zero API calls, search, empty search, and filter chips reset', async () => {
     const requestMock = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     const user = userEvent.setup();
     render(
@@ -297,7 +297,7 @@ describe('FeedPage', () => {
   it('switches card to inline hidden state on Не интересно with toast and restores on Отменить', async () => {
     const requestMock = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     const user = userEvent.setup();
     render(
@@ -430,7 +430,7 @@ describe('FeedPage', () => {
 
   it('shows offline banner above cached cards when offlineCached is true', async () => {
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
     render(
       <Provider store={store}>
         <MemoryRouter initialEntries={['/feed']}>
@@ -1083,7 +1083,7 @@ describe('FeedPage', () => {
       vi.useFakeTimers();
       const requestMock = vi.spyOn(httpClient, 'request');
       const store = createAppStore();
-      store.dispatch(enterGuestMode());
+      store.dispatch(enterDemoMode());
 
       render(
         <Provider store={store}>
@@ -1110,7 +1110,7 @@ describe('FeedPage', () => {
   it('clears guest demo feed and fetches real /api/feed after register and login', async () => {
     const requestMock = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
 
     const { unmount } = render(
       <Provider store={store}>
@@ -1195,7 +1195,7 @@ describe('FeedPage', () => {
     // Login from guest mode -> /feed must also reset demo feed and call /api/feed
     requestMock.mockClear();
     const store2 = createAppStore();
-    store2.dispatch(enterGuestMode());
+    store2.dispatch(enterDemoMode());
     const { unmount: unmountGuest2 } = render(
       <Provider store={store2}>
         <MemoryRouter initialEntries={['/feed']}>

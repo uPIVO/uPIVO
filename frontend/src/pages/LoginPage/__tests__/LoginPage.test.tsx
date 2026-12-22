@@ -151,6 +151,7 @@ describe('LoginPage', () => {
       expect(store.getState().auth.session).toEqual({
         userId: 7,
         email: 'test@example.com',
+        isGuest: false,
       });
     });
     expect(localStorage.length).toBe(0);

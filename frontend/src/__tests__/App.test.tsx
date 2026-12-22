@@ -128,6 +128,7 @@ describe('App startup session hydration', () => {
     expect(store.getState().auth.session).toEqual({
       userId: 7,
       email: 'user@example.com',
+      isGuest: false,
     });
     expect(localStorage.getItem(LEGACY_SESSION_STORAGE_KEY)).toBeNull();
     expect(
@@ -239,6 +240,7 @@ describe('App startup session hydration', () => {
     expect(store.getState().auth.session).toEqual({
       userId: 7,
       email: 'user@example.com',
+      isGuest: false,
     });
     expect(
       await screen.findByText(/В\s+ленте пока пусто/),
@@ -293,11 +295,11 @@ describe('App startup session hydration', () => {
     expect(store.getState().auth.mode).toBe('unauthenticated');
   });
 
-  it('opens offline guest /feed when /api/auth/me fails with network error for onboarded guest', async () => {
+  it('opens offline demo /feed when /api/auth/me fails with network error for demo visitor', async () => {
     localStorage.setItem(
       'upivo_guest_v1',
       JSON.stringify({
-        onboarded: true,
+        demoMode: true,
         sources: [],
         interests: [],
         reactions: {},
@@ -324,7 +326,46 @@ describe('App startup session hydration', () => {
     expect(
       await screen.findByPlaceholderText('Поиск по новостям и источникам'),
     ).toBeInTheDocument();
-    expect(store.getState().auth.mode).toBe('guest');
+    expect(store.getState().auth.mode).toBe('demo');
+  });
+
+  it('redirects unauthenticated direct /feed visit to WelcomePage (/) and shows guestExpiredNotice when live guest hint exists', async () => {
+    localStorage.setItem('upivo_live_guest_hint_v1', '1');
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.url === '/api/auth/me') {
+        return Promise.reject(axiosHttpError({ detail: 'Unauthorized' }, 401));
+      }
+      return Promise.resolve(axiosResponse({}));
+    });
+
+    const store = renderApp('/feed');
+
+    expect(
+      await screen.findByText(
+        'Гостевая сессия истекла — настройте источники заново или войдите в аккаунт',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Начать настройку' }),
+    ).toBeInTheDocument();
+    expect(store.getState().auth.mode).toBe('unauthenticated');
+    expect(localStorage.getItem('upivo_live_guest_hint_v1')).toBeNull();
+  });
+
+  it('redirects Live Guest from /settings/password to /profile', async () => {
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.url === '/api/auth/me') {
+        return Promise.resolve(
+          axiosResponse({ user_id: 42, email: null, is_guest: true }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    renderApp('/settings/password');
+
+    expect(await screen.findByText('Профиль (гость)')).toBeInTheDocument();
+    expect(screen.getByText('Сохраните свою ленту')).toBeInTheDocument();
   });
 
   it('routes authenticated user to /session-expired on mid-use 401 and navigates to /login on button click', async () => {

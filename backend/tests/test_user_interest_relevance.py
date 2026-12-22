@@ -754,8 +754,10 @@ class _RecordingSendTask:
 
 
 _RELEVANCE_TABLES = (
-    "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, "
-    "password_hash TEXT NOT NULL, created_at DATETIME, updated_at DATETIME)",
+    "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, "
+    "password_hash TEXT, is_guest BOOLEAN NOT NULL DEFAULT 0, "
+    "last_active_at DATETIME, guest_client_key_hash VARCHAR(64) UNIQUE, "
+    "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)",
     "CREATE TABLE user_interests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
     "user_id INTEGER NOT NULL, text TEXT NOT NULL, "
     "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)",

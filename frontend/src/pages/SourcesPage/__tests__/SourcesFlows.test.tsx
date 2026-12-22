@@ -13,7 +13,7 @@ import {
 import { BrokenSourcePage } from '@/pages/BrokenSourcePage/BrokenSourcePage';
 import { SourcesPage } from '@/pages/SourcesPage/SourcesPage';
 import { createAppStore } from '@/store';
-import { enterGuestMode, loginThunk } from '@/store/authSlice';
+import { enterDemoMode, loginThunk } from '@/store/authSlice';
 import { setSources } from '@/store/sourcesSlice';
 import { axiosResponse } from '@/test/httpMock';
 import {
@@ -496,7 +496,7 @@ describe('Sources and BrokenSource flows', () => {
       });
 
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
     store.dispatch(setSources(getGuestSourceLinks()));
 
     render(

@@ -63,7 +63,7 @@ import {
   selectFavoritesLoading,
   selectFoldersError,
   selectFoldersLoading,
-  selectIsGuestMode,
+  selectIsDemoMode,
   selectReactionsByKey,
 } from '@/store/selectors';
 import { registerUndoCallback, showToast } from '@/store/uiSlice';
@@ -91,7 +91,7 @@ export function FavoritesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const dispatch = useAppDispatch();
 
-  const isGuest = useAppSelector(selectIsGuestMode);
+  const isGuest = useAppSelector(selectIsDemoMode);
   const favorites = useAppSelector(selectFavoritesItems);
   const favoriteDigests = useAppSelector(selectFavoriteDigests);
   const favoriteDigestsLoading = useAppSelector(selectFavoriteDigestsLoading);

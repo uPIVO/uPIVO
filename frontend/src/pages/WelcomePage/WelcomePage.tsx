@@ -1,17 +1,34 @@
 import { Layers, Sparkle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { useAppDispatch, useAppSelector } from '@/store';
+import { clearGuestExpiredNotice } from '@/store/authSlice';
+import { selectGuestExpiredNotice } from '@/store/selectors';
 
 export function WelcomePage() {
   const navigate = useNavigate();
+  const dispatch = useAppDispatch();
+  const guestExpiredNotice = useAppSelector(selectGuestExpiredNotice);
+
+  const handleNavigate = (path: string) => {
+    if (guestExpiredNotice) {
+      dispatch(clearGuestExpiredNotice());
+    }
+    navigate(path);
+  };
 
   return (
     <MobileShell>
       <main className="flex flex-1 flex-col justify-between gap-6 p-4">
         <section className="flex flex-col gap-4">
+          {guestExpiredNotice && (
+            <InfoBanner tone="warning" description={guestExpiredNotice} />
+          )}
+
           <div className="inline-flex items-center gap-2.5 text-h2 text-text-primary">
             <span
               className="inline-flex size-9 items-center justify-center rounded-[10px] bg-action-primary text-text-on-action"
@@ -72,7 +89,7 @@ export function WelcomePage() {
           <Button
             type="button"
             className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
-            onClick={() => navigate('/onboarding/sources')}
+            onClick={() => handleNavigate('/onboarding/sources')}
           >
             Начать настройку
           </Button>
@@ -80,7 +97,7 @@ export function WelcomePage() {
             type="button"
             variant="outline"
             className="h-[52px] min-h-11 w-full rounded-button border-border-strong bg-surface-elevated px-6 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
-            onClick={() => navigate('/login')}
+            onClick={() => handleNavigate('/login')}
           >
             Войти
           </Button>

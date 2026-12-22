@@ -6,7 +6,7 @@ import { httpClient } from '@/api/client';
 import { loadGuestState } from '@/guest/guestStorage';
 import { useBookmarkFlow } from '@/hooks/useBookmarkFlow';
 import { createAppStore } from '@/store';
-import { enterGuestMode, loginThunk } from '@/store/authSlice';
+import { enterDemoMode, loginThunk } from '@/store/authSlice';
 import { setFolders } from '@/store/favoritesSlice';
 import { axiosResponse } from '@/test/httpMock';
 
@@ -47,7 +47,7 @@ describe('useBookmarkFlow', () => {
 
   it('does not persist a new guest bookmark until save and resets cleanly on close', async () => {
     const store = createAppStore();
-    store.dispatch(enterGuestMode());
+    store.dispatch(enterDemoMode());
     const { result } = renderHook(() => useBookmarkFlow(true), {
       wrapper: createWrapper(store),
     });

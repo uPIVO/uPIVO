@@ -113,9 +113,12 @@ def sqlite_engine():
             text(
                 "CREATE TABLE users ("
                 "  id INTEGER PRIMARY KEY,"
-                "  email TEXT NOT NULL,"
-                "  password_hash TEXT NOT NULL,"
-                "  created_at DATETIME,"
+                "  email TEXT,"
+                "  password_hash TEXT,"
+                "  is_guest BOOLEAN NOT NULL DEFAULT 0,"
+                "  last_active_at DATETIME,"
+                "  guest_client_key_hash VARCHAR(64) UNIQUE,"
+                "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
                 "  updated_at DATETIME"
                 ")"
             )
@@ -1290,8 +1293,10 @@ def test_feed_service_backwards_compatible_without_image_caption_column() -> Non
         conn.execute(
             text(
                 "CREATE TABLE users ("
-                "  id INTEGER PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL,"
-                "  created_at DATETIME, updated_at DATETIME)"
+                "  id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT,"
+                "  is_guest BOOLEAN NOT NULL DEFAULT 0, last_active_at DATETIME,"
+                "  guest_client_key_hash VARCHAR(64) UNIQUE,"
+                "  created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME)"
             )
         )
         conn.execute(

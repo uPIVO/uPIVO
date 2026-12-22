@@ -10,11 +10,15 @@ import {
   getGuestSourceLinks,
   updateGuestSourceLink,
 } from '@/guest/guestSandboxHelpers';
-import { loadGuestState } from '@/guest/guestStorage';
+import {
+  hasLiveGuestHint,
+  loadGuestState,
+} from '@/guest/guestStorage';
 import { OnboardingInterestsPage } from '@/pages/OnboardingInterestsPage/OnboardingInterestsPage';
 import { OnboardingSourcesPage } from '@/pages/OnboardingSourcesPage/OnboardingSourcesPage';
 import { WelcomePage } from '@/pages/WelcomePage/WelcomePage';
 import { createAppStore } from '@/store';
+import { loginThunk } from '@/store/authSlice';
 import { axiosResponse } from '@/test/httpMock';
 import { SOURCE_ERROR_MESSAGES } from '@/utils/sourceUrl';
 
@@ -25,7 +29,7 @@ describe('Guest onboarding flow', () => {
     vi.restoreAllMocks();
   });
 
-  it('completes Welcome -> Sources (guest with server preview) -> Interests (guest) -> /feed', async () => {
+  it('completes Welcome -> Sources (guest with server preview) -> Interests (guest-complete) -> /feed', async () => {
     const user = userEvent.setup();
     const requestSpy = vi
       .spyOn(httpClient, 'request')
@@ -39,6 +43,42 @@ describe('Guest onboarding flow', () => {
               name: '@pg_news',
               existing_source_id: null,
             }),
+          );
+        }
+        if (
+          config.method === 'POST' &&
+          config.url === '/api/onboarding/guest-complete'
+        ) {
+          return Promise.resolve(
+            axiosResponse(
+              {
+                user_id: 42,
+                is_guest: true,
+                token: 'guest-jwt',
+                token_type: 'bearer',
+                initial_run: {
+                  status: 'queued',
+                  is_active: true,
+                  generation: 1,
+                  sources_total: 1,
+                  sources_processed: 0,
+                  sources_failed: 0,
+                  items_collected: 0,
+                  items_analyzed: 0,
+                  items_reused: 0,
+                  reason_code: null,
+                  message: 'Ставим первичную синхронизацию в очередь.',
+                  can_retry: false,
+                  manual_retries_used: 0,
+                  manual_retries_remaining: 2,
+                  queued_at: '2026-12-21T19:00:00Z',
+                  started_at: null,
+                  completed_at: null,
+                  updated_at: '2026-12-21T19:00:00Z',
+                },
+              },
+              202,
+            ),
           );
         }
         return Promise.resolve(axiosResponse([]));
@@ -117,11 +157,82 @@ describe('Guest onboarding flow', () => {
     await user.click(screen.getByRole('button', { name: 'Перейти в ленту' }));
     expect(await screen.findByText('FEED_HOME')).toBeInTheDocument();
 
-    const saved = loadGuestState();
-    expect(saved.onboarded).toBe(true);
-    expect(saved.sources).toHaveLength(1);
-    expect(saved.interests).toHaveLength(1);
-    expect(store.getState().auth.mode).toBe('guest');
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/api/onboarding/guest-complete',
+        data: expect.objectContaining({
+          sources: [
+            {
+              type: 'telegram',
+              url: 'https://t.me/pg_news',
+              name: '@pg_news',
+            },
+          ],
+          interests: [{ text: 'PostgreSQL' }],
+        }),
+      }),
+    );
+    expect(hasLiveGuestHint()).toBe(true);
+    expect(loadGuestState().sources).toHaveLength(0);
+    expect(store.getState().auth.mode).toBe('guest_live');
+    expect(store.getState().auth.session).toEqual({
+      userId: 42,
+      email: null,
+      isGuest: true,
+    });
+    expect(store.getState().onboarding.run?.status).toBe('queued');
+  });
+
+  it('enables Demo Mode button at 0 sources, skips interests with zero API calls, and hides it for authenticated users', async () => {
+    const user = userEvent.setup();
+    const requestSpy = vi.spyOn(httpClient, 'request');
+    const store = createAppStore();
+
+    const guestView = render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/onboarding/sources']}>
+          <Routes>
+            <Route path="/onboarding/sources" element={<OnboardingSourcesPage />} />
+            <Route path="/feed" element={<div>DEMO_FEED</div>} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
+    const demoButton = screen.getByRole('button', {
+      name: 'Открыть демо без настройки',
+    });
+    expect(demoButton).toBeEnabled();
+
+    await user.click(demoButton);
+    expect(await screen.findByText('DEMO_FEED')).toBeInTheDocument();
+    expect(store.getState().auth.mode).toBe('demo');
+    expect(loadGuestState().demoMode).toBe(true);
+    expect(requestSpy).not.toHaveBeenCalled();
+    guestView.unmount();
+
+    const authedStore = createAppStore();
+    authedStore.dispatch(
+      loginThunk.fulfilled(
+        { userId: 7, email: 'user@example.com', isGuest: false },
+        'login',
+        { email: 'user@example.com', password: 'pw' },
+      ),
+    );
+    render(
+      <Provider store={authedStore}>
+        <MemoryRouter initialEntries={['/onboarding/sources']}>
+          <Routes>
+            <Route path="/onboarding/sources" element={<OnboardingSourcesPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Открыть демо без настройки' }),
+    ).toBeNull();
   });
 
   it('resolves YouTube @handle and Habr hub via server preview in guest mode and shows exact 422 detail', async () => {

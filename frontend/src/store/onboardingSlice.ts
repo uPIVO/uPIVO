@@ -11,8 +11,10 @@ import {
 } from '../api/onboardingApi';
 import type { InitialRunStatusResponse } from '../types/api';
 import {
+  completeGuestOnboardingThunk,
   deleteAccountThunk,
-  enterGuestMode,
+  enterDemoMode,
+  exitDemoMode,
   loginThunk,
   logout,
   logoutThunk,
@@ -296,8 +298,18 @@ const onboardingSlice = createSlice({
       .addCase(sessionExpired, (state) => {
         resetInMemoryState(state);
       })
-      .addCase(enterGuestMode, (state) => {
+      .addCase(enterDemoMode, (state) => {
         resetInMemoryState(state);
+      })
+      .addCase(exitDemoMode, (state) => {
+        resetInMemoryState(state);
+      })
+      .addCase(completeGuestOnboardingThunk.fulfilled, (state, action) => {
+        state.completing = false;
+        state.activeFetchRequestId = null;
+        state.run = action.payload.initialRun;
+        state.fetchStatus = 'succeeded';
+        state.error = null;
       })
       .addCase(loginThunk.fulfilled, (state) => {
         resetInMemoryState(state);

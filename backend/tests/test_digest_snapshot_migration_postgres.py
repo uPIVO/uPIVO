@@ -12,7 +12,7 @@ from sqlalchemy import MetaData, Table, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app.models import ClusterItem, ContentCluster, Source, SourceType, User, UserSource
+from app.models import ClusterItem, ContentCluster, Source, SourceType, UserSource
 from app.models.digest import DigestItem
 from app.models.enums import ProcessingStatus
 from app.services.digest import DigestService
@@ -78,7 +78,17 @@ def _seed_legacy_digests(engine):
     long_summary = "  Полная выжимка: " + "важные подробности " * 30 + "  "
     digests = Table("digests", MetaData(), autoload_with=engine)
     with Session(engine) as session, session.begin():
-        users = [User(email=f"legacy-{i}@example.test", password_hash="test") for i in range(2)]
+        user_ids = [
+            session.execute(
+                text(
+                    "INSERT INTO users (email, password_hash) "
+                    "VALUES (:email, :password_hash) RETURNING id"
+                ),
+                {"email": f"legacy-{i}@example.test", "password_hash": "test"},
+            ).scalar_one()
+            for i in range(2)
+        ]
+        users = [type("_LegacyUser", (), {"id": uid})() for uid in user_ids]
         sources = [
             Source(
                 type=source_type,
@@ -90,7 +100,7 @@ def _seed_legacy_digests(engine):
                 [(SourceType.HABR, "Хабр"), (SourceType.TELEGRAM, "Телеграм")]
             )
         ]
-        session.add_all(users + sources)
+        session.add_all(sources)
         session.flush()
         session.add_all(
             UserSource(user_id=user.id, source_id=source.id, enabled=user.id == users[0].id)
@@ -222,18 +232,6 @@ def test_snapshot_upgrade_preserves_existing_user_data(migration_database):
         if column["name"] == "items_snapshot"
     )["nullable"]
 
-    with Session(engine) as session:
-        original = DigestService(session).get_digest_detail(seeded["user_id"], populated)
-        original_json = original.model_dump(mode="json")
-    with engine.begin() as connection:
-        connection.execute(text("UPDATE content_clusters SET title = 'Другой сюжет'"))
-        connection.execute(text("UPDATE sources SET name = 'Новое название'"))
-        connection.execute(text("UPDATE feed_items SET summary = 'Другой текст'"))
-        connection.execute(text("DELETE FROM cluster_items"))
-    with Session(engine) as session:
-        saved = DigestService(session).get_digest_detail(seeded["user_id"], populated)
-        assert saved.model_dump(mode="json") == original_json
-
     before_failed_downgrade = _all_user_data(engine)
     downgraded = _alembic(url, "downgrade", _PREVIOUS_REVISION)
     assert downgraded.returncode != 0
@@ -247,3 +245,17 @@ def test_snapshot_upgrade_preserves_existing_user_data(migration_database):
             dict(connection.execute(text("SELECT id, items_snapshot FROM digests")).all())
             == snapshots
         )
+
+    # Проверяем чтение и неизменяемость снимка через текущий ORM на актуальной схеме (head).
+    assert _alembic(url, "upgrade", "head").returncode == 0
+    with Session(engine) as session:
+        original = DigestService(session).get_digest_detail(seeded["user_id"], populated)
+        original_json = original.model_dump(mode="json")
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE content_clusters SET title = 'Другой сюжет'"))
+        connection.execute(text("UPDATE sources SET name = 'Новое название'"))
+        connection.execute(text("UPDATE feed_items SET summary = 'Другой текст'"))
+        connection.execute(text("DELETE FROM cluster_items"))
+    with Session(engine) as session:
+        saved = DigestService(session).get_digest_detail(seeded["user_id"], populated)
+        assert saved.model_dump(mode="json") == original_json
