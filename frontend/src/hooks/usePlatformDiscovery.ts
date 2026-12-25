@@ -6,6 +6,16 @@ import {
   searchSourceDiscovery,
 } from '@/api/sourceDiscoveryApi';
 import {
+  cancelTelegramImport,
+  deleteImportSession,
+  fetchImportSession,
+  fetchSourceImportCapabilities,
+  startOAuthImport,
+  startTelegramImport,
+  verifyTelegramImportCode,
+  verifyTelegramImportPassword,
+} from '@/api/sourceImportApi';
+import {
   addGuestSourceLink,
   findGuestSourceDuplicate,
   updateGuestSourceLink,
@@ -18,12 +28,33 @@ import {
 } from '@/store/sourcesSlice';
 import { showToast } from '@/store/uiSlice';
 import type {
+  AccountImportPlatform,
   ImportCandidate,
+  ImportSessionResponse,
+  OAuthReturnTo,
   SourceCatalogCategory,
+  SourceImportCapabilities,
   SupportedPlatform,
   TelegramFolderResponse,
+  TelegramImportVerifyCodeRequest,
+  TelegramImportVerifyPasswordRequest,
 } from '@/types/api';
 import { canonicalSourceKey } from '@/utils/sourceUrl';
+
+const GUEST_CAPABILITIES: SourceImportCapabilities = {
+  youtube_oauth: false,
+  reddit_oauth: false,
+  telegram_mtproto: false,
+};
+
+export interface ImportSessionState {
+  importSessionId: string;
+  platform: SupportedPlatform;
+  candidates: ImportCandidate[];
+  skippedCount: number;
+  truncated: boolean;
+  expiresInSeconds: number;
+}
 
 export interface ActiveSourceRef {
   sourceId: number;
@@ -114,11 +145,24 @@ export function usePlatformDiscovery({
   const [initialActiveKeys, setInitialActiveKeys] = useState<
     Map<string, ActiveSourceRef>
   >(() => new Map());
+  const [capabilities, setCapabilities] = useState<SourceImportCapabilities>(
+    GUEST_CAPABILITIES,
+  );
+  const [importSession, setImportSession] =
+    useState<ImportSessionState | null>(null);
+  const [importSessionLoading, setImportSessionLoading] = useState(false);
+  const [oauthStarting, setOauthStarting] = useState(false);
 
   const catalogAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const folderAbortRef = useRef<AbortController | null>(null);
+  const importSessionAbortRef = useRef<AbortController | null>(null);
+  const activeSourcesRef = useRef<ActiveSourceRef[]>(activeSources);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    activeSourcesRef.current = activeSources;
+  }, [activeSources]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -127,8 +171,31 @@ export function usePlatformDiscovery({
       catalogAbortRef.current?.abort();
       searchAbortRef.current?.abort();
       folderAbortRef.current?.abort();
+      importSessionAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (isGuest || !userId) {
+      setCapabilities(GUEST_CAPABILITIES);
+      return;
+    }
+
+    const controller = new AbortController();
+    void fetchSourceImportCapabilities(controller.signal)
+      .then((res) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setCapabilities(res);
+      })
+      .catch((err: unknown) => {
+        if (isAbortError(err) || !mountedRef.current) return;
+        setCapabilities(GUEST_CAPABILITIES);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isGuest, userId]);
 
   const loadCatalog = useCallback(
     async (platform: SupportedPlatform, category?: string) => {
@@ -235,6 +302,8 @@ export function usePlatformDiscovery({
       setSearchItems([]);
       setFolderResult(null);
       setFolderError(null);
+      setImportSession(null);
+      setImportSessionLoading(false);
       setError(null);
       setSearchNotice(null);
       void loadCatalog(platform);
@@ -246,10 +315,163 @@ export function usePlatformDiscovery({
     catalogAbortRef.current?.abort();
     searchAbortRef.current?.abort();
     folderAbortRef.current?.abort();
+    importSessionAbortRef.current?.abort();
     setOpenPlatform(null);
+    setImportSessionLoading(false);
     setLoading(false);
     setError(null);
     setSearchNotice(null);
+  }, []);
+
+  const hydrateImportSession = useCallback(
+    async (importSessionId: string, platform: SupportedPlatform) => {
+      catalogAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
+      folderAbortRef.current?.abort();
+      importSessionAbortRef.current?.abort();
+
+      const nextInitial = new Map<string, ActiveSourceRef>();
+      const nextDraft = new Map<string, DraftSelectionEntry>();
+      for (const src of activeSourcesRef.current) {
+        const key = getSourceRefKey(src);
+        nextInitial.set(key, src);
+        nextDraft.set(key, {
+          key,
+          platform: src.platform,
+          canonicalUrl: src.canonicalUrl,
+          title: src.title,
+          existingSourceId: src.sourceId,
+        });
+      }
+
+      setInitialActiveKeys(nextInitial);
+      setDraftMap(nextDraft);
+      setOpenPlatform(platform);
+      setCategories([]);
+      setActiveCategory(null);
+      setSearchQuery('');
+      setCatalogItems([]);
+      setSearchItems([]);
+      setFolderResult(null);
+      setFolderError(null);
+      setError(null);
+      setSearchNotice(null);
+      setImportSession(null);
+      setImportSessionLoading(true);
+
+      const controller = new AbortController();
+      importSessionAbortRef.current = controller;
+
+      try {
+        const res = await fetchImportSession(
+          importSessionId,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const resolvedPlatform = isSupportedPlatform(res.platform)
+          ? res.platform
+          : platform;
+        setOpenPlatform(resolvedPlatform);
+        setImportSession({
+          importSessionId,
+          platform: resolvedPlatform,
+          candidates: res.candidates,
+          skippedCount: res.skipped_count,
+          truncated: Boolean(res.truncated),
+          expiresInSeconds: res.expires_in_seconds,
+        });
+      } catch (err: unknown) {
+        if (isAbortError(err) || !mountedRef.current) return;
+        const message =
+          err instanceof ApiError
+            ? err.detail
+            : 'Не удалось загрузить список ваших подписок';
+        setError(message);
+        dispatch(showToast({ message, tone: 'error' }));
+        void loadCatalog(platform);
+      } finally {
+        if (importSessionAbortRef.current === controller) {
+          importSessionAbortRef.current = null;
+        }
+        if (mountedRef.current && !controller.signal.aborted) {
+          setImportSessionLoading(false);
+        }
+      }
+    },
+    [dispatch, loadCatalog],
+  );
+
+  const clearImportSession = useCallback(() => {
+    const activeSessionId = importSession?.importSessionId;
+    importSessionAbortRef.current?.abort();
+    setImportSession(null);
+    setImportSessionLoading(false);
+    setSearchQuery('');
+    setError(null);
+    if (activeSessionId) {
+      void deleteImportSession(activeSessionId).catch(() => {
+        // Best-effort cleanup of import session.
+      });
+    }
+    if (openPlatform) {
+      void loadCatalog(openPlatform, activeCategory ?? undefined);
+    }
+  }, [activeCategory, importSession?.importSessionId, loadCatalog, openPlatform]);
+
+  const startOAuth = useCallback(
+    async (platform: AccountImportPlatform, returnTo: OAuthReturnTo) => {
+      if (oauthStarting) return;
+      setOauthStarting(true);
+      setError(null);
+      try {
+        try {
+          window.sessionStorage.setItem('upivo_oauth_return_to', returnTo);
+        } catch {
+          // Storage may be unavailable in restricted contexts.
+        }
+        const res = await startOAuthImport(platform, { return_to: returnTo });
+        window.location.assign(res.authorize_url);
+      } catch (err: unknown) {
+        if (!mountedRef.current) return;
+        setOauthStarting(false);
+        const message =
+          err instanceof ApiError
+            ? err.detail
+            : 'Не удалось начать подключение аккаунта';
+        setError(message);
+        dispatch(showToast({ message, tone: 'error' }));
+      }
+    },
+    [dispatch, oauthStarting],
+  );
+
+  const handleTelegramImportCompleted = useCallback(
+    (importSessionId: string) => {
+      void hydrateImportSession(importSessionId, 'telegram');
+    },
+    [hydrateImportSession],
+  );
+
+  const handleTelegramAccountStart = useCallback((phone: string) => {
+    return startTelegramImport({ phone });
+  }, []);
+
+  const handleTelegramAccountVerifyCode = useCallback(
+    (payload: TelegramImportVerifyCodeRequest) => {
+      return verifyTelegramImportCode(payload);
+    },
+    [],
+  );
+
+  const handleTelegramAccountVerifyPassword = useCallback(
+    (payload: TelegramImportVerifyPasswordRequest) => {
+      return verifyTelegramImportPassword(payload);
+    },
+    [],
+  );
+
+  const handleTelegramAccountCancel = useCallback((handshakeId: string) => {
+    return cancelTelegramImport({ handshake_id: handshakeId });
   }, []);
 
   const handleSelectCategory = useCallback(
@@ -319,6 +541,9 @@ export function usePlatformDiscovery({
   }, []);
 
   const displayedCandidates = useMemo<ImportCandidate[]>(() => {
+    if (importSession) {
+      return importSession.candidates;
+    }
     if (searchQuery.trim().length > 0) {
       return searchItems;
     }
@@ -330,7 +555,20 @@ export function usePlatformDiscovery({
       return [...folderResult.candidates, ...rest];
     }
     return catalogItems;
-  }, [catalogItems, folderResult, openPlatform, searchItems, searchQuery]);
+  }, [catalogItems, folderResult, importSession, openPlatform, searchItems, searchQuery]);
+
+  const importSessionResponse = useMemo<ImportSessionResponse | null>(() => {
+    if (!importSession) {
+      return null;
+    }
+    return {
+      platform: importSession.platform,
+      candidates: importSession.candidates,
+      skipped_count: importSession.skippedCount,
+      expires_in_seconds: importSession.expiresInSeconds,
+      truncated: importSession.truncated,
+    };
+  }, [importSession]);
 
   const selectedIds = useMemo<string[]>(() => {
     return displayedCandidates
@@ -446,6 +684,13 @@ export function usePlatformDiscovery({
         }),
       );
       if (batchSyncSourcesThunk.fulfilled.match(result)) {
+        const activeSessionId = importSession?.importSessionId;
+        if (activeSessionId) {
+          void deleteImportSession(activeSessionId).catch(() => {
+            // Best-effort cleanup after successful save.
+          });
+          setImportSession(null);
+        }
         void dispatch(loadSourcesThunk());
         const msg =
           attachTokens.length > 0
@@ -469,6 +714,7 @@ export function usePlatformDiscovery({
     dispatch,
     draftMap,
     guestDetachMode,
+    importSession?.importSessionId,
     initialActiveKeys,
     isGuest,
     onGuestUpdated,
@@ -495,6 +741,19 @@ export function usePlatformDiscovery({
     folderResult,
     folderLoading,
     folderError,
+    capabilities,
+    importSession,
+    importSessionResponse,
+    importSessionLoading,
+    oauthStarting,
+    startOAuth,
+    hydrateImportSession,
+    clearImportSession,
+    handleTelegramImportCompleted,
+    handleTelegramAccountStart,
+    handleTelegramAccountVerifyCode,
+    handleTelegramAccountVerifyPassword,
+    handleTelegramAccountCancel,
     handleSelectCategory,
     handleSearchQueryChange,
     handleRetry,

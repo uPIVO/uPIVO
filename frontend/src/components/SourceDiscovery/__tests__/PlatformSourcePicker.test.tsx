@@ -187,15 +187,109 @@ describe('PlatformSourcePicker', () => {
       />,
     );
 
-    const toggle = screen.getByRole('button', {
-      name: 'Импорт из папки Telegram',
-    });
-    fireEvent.click(toggle);
+    const folderTab = screen.getByRole('tab', { name: 'Из папки' });
+    fireEvent.click(folderTab);
 
     expect(
       screen.getByText(
         'Войдите или зарегистрируйтесь, чтобы импортировать папку Telegram',
       ),
     ).toBeInTheDocument();
+  });
+
+  it('renders YouTube OAuth card when capability is enabled', () => {
+    const onStartOAuth = vi.fn();
+
+    render(
+      <PlatformSourcePicker
+        open
+        platform="youtube"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={[]}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        capabilities={{
+          youtube_oauth: true,
+          reddit_oauth: false,
+          telegram_mtproto: false,
+        }}
+        onStartOAuth={onStartOAuth}
+      />,
+    );
+
+    const oauthButton = screen.getByRole('button', {
+      name: /Загрузить мои подписки YouTube/i,
+    });
+    expect(oauthButton).toBeInTheDocument();
+
+    fireEvent.click(oauthButton);
+    expect(onStartOAuth).toHaveBeenCalledWith('youtube');
+  });
+
+  it('renders importSession mode with count and truncated banner', () => {
+    const onClearImportSession = vi.fn();
+    const ytCandidates: ImportCandidate[] = [
+      {
+        platform: 'youtube',
+        external_id: 'UC123',
+        canonical_url: 'https://www.youtube.com/channel/UC123',
+        title: 'Tech Channel',
+        subtitle: '@tech',
+        avatar_url: null,
+        subscribers_count: 15_000,
+        category: null,
+        already_added: false,
+        existing_source_id: null,
+        candidate_token: 'tok-yt-1',
+      },
+      {
+        platform: 'youtube',
+        external_id: 'UC456',
+        canonical_url: 'https://www.youtube.com/channel/UC456',
+        title: 'Science Hub',
+        subtitle: '@science',
+        avatar_url: null,
+        subscribers_count: 85_000,
+        category: null,
+        already_added: false,
+        existing_source_id: null,
+        candidate_token: 'tok-yt-2',
+      },
+    ];
+
+    render(
+      <PlatformSourcePicker
+        open
+        platform="youtube"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={ytCandidates}
+        selectedIds={['UC123']}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={1}
+        maxActive={20}
+        importSession={{
+          platform: 'youtube',
+          candidates: ytCandidates,
+          skipped_count: 0,
+          expires_in_seconds: 900,
+          truncated: true,
+        }}
+        onClearImportSession={onClearImportSession}
+      />,
+    );
+
+    expect(screen.getByText('Мои подписки (2)')).toBeInTheDocument();
+    expect(screen.getByText('Показаны первые 200 подписок')).toBeInTheDocument();
+    expect(screen.getByText('Tech Channel')).toBeInTheDocument();
+    expect(screen.getByText('Science Hub')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'К поиску' }));
+    expect(onClearImportSession).toHaveBeenCalledTimes(1);
   });
 });

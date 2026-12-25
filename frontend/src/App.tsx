@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Loader2, WifiOff } from 'lucide-react';
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { completeOAuthImport } from './api/sourceImportApi';
 import { MobileShell } from './components/MobileShell/MobileShell';
 import { Toast } from './components/Toast/Toast';
 import { Button } from './components/ui/button';
@@ -23,6 +24,7 @@ import { FeedPage } from './pages/FeedPage/FeedPage';
 import { FolderDetailPage } from './pages/FolderDetailPage/FolderDetailPage';
 import { InterestsPage } from './pages/InterestsPage/InterestsPage';
 import { LoginPage } from './pages/LoginPage/LoginPage';
+import { OAuthCallbackPage } from './pages/OAuthCallbackPage/OAuthCallbackPage';
 import { OnboardingInterestsPage } from './pages/OnboardingInterestsPage/OnboardingInterestsPage';
 import { OnboardingSourcesPage } from './pages/OnboardingSourcesPage/OnboardingSourcesPage';
 import { ProfilePage } from './pages/ProfilePage/ProfilePage';
@@ -234,6 +236,17 @@ export function App() {
           }
         />
         <Route path="/session-expired" element={<SessionExpiredPage />} />
+
+        <Route
+          path="/oauth/callback/:platform"
+          element={
+            <OAuthCallbackPage
+              completeOAuth={(platform, payload) =>
+                completeOAuthImport(platform, payload)
+              }
+            />
+          }
+        />
 
         <Route
           path="/onboarding/sources"

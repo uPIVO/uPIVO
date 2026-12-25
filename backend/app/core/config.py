@@ -169,6 +169,17 @@ class Settings(BaseSettings):
     source_discovery_folder_user_rate_limit_per_min: int = Field(default=5, gt=0)
     source_discovery_cache_ttl_seconds: int = Field(default=1800, gt=0)
     source_discovery_folder_cache_ttl_seconds: int = Field(default=600, gt=0)
+    # Эфемерный импорт подписок из аккаунта (013-account-subscription-import).
+    youtube_oauth_client_id: str = ""
+    youtube_oauth_client_secret: SecretStr = SecretStr("")
+    youtube_oauth_redirect_uri: str = ""
+    reddit_oauth_client_id: str = ""
+    reddit_oauth_client_secret: SecretStr = SecretStr("")
+    reddit_oauth_redirect_uri: str = ""
+    reddit_oauth_user_agent: str = "Upivo/1.0"
+    telegram_user_import_enabled: bool = False
+    source_import_oauth_rate_limit_per_hour: int = Field(default=10, gt=0)
+    source_import_telegram_rate_limit_per_hour: int = Field(default=3, gt=0)
     trusted_proxy_cidrs: str = ""
     _media_dir_fallback_warned: bool = PrivateAttr(default=False)
 

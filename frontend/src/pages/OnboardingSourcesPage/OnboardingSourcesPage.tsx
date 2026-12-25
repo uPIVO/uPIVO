@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Link2, Trash2 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { GuestRegisterPromptDialog } from '@/components/GuestRegisterPromptDialog/GuestRegisterPromptDialog';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
@@ -56,6 +57,7 @@ function isSupportedPlatform(type: SourceType): type is SupportedPlatform {
 
 export function OnboardingSourcesPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
   const authMode = useAppSelector(selectAuthMode);
@@ -67,6 +69,7 @@ export function OnboardingSourcesPage() {
     isGuest ? loadGuestState().sources : [],
   );
   const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const clearedDemoOnMountRef = useRef(false);
@@ -150,6 +153,52 @@ export function OnboardingSourcesPage() {
       }
     },
   });
+
+  const handledQueryRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const oauthCancelled = searchParams.get('oauth_cancelled');
+    const importSessionId = searchParams.get('import_session');
+    const rawPlatform = searchParams.get('platform');
+
+    if (!oauthCancelled && !importSessionId) {
+      return;
+    }
+
+    const queryKey = `${oauthCancelled ?? ''}|${importSessionId ?? ''}|${rawPlatform ?? ''}`;
+    if (handledQueryRef.current === queryKey) {
+      return;
+    }
+    handledQueryRef.current = queryKey;
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('oauth_cancelled');
+    nextParams.delete('import_session');
+    nextParams.delete('platform');
+    setSearchParams(nextParams, { replace: true });
+
+    if (oauthCancelled === '1') {
+      dispatch(
+        showToast({
+          message:
+            'Подключение отменено. Вы можете выбрать каналы через поиск или подборки.',
+          tone: 'info',
+        }),
+      );
+      return;
+    }
+
+    if (importSessionId) {
+      const targetPlatform: SupportedPlatform =
+        rawPlatform === 'telegram' ||
+        rawPlatform === 'youtube' ||
+        rawPlatform === 'habr' ||
+        rawPlatform === 'reddit'
+          ? rawPlatform
+          : 'youtube';
+      void discovery.hydrateImportSession(importSessionId, targetPlatform);
+    }
+  }, [discovery, dispatch, searchParams, setSearchParams]);
 
   const handleRemove = async (itemId: number) => {
     setError(null);
@@ -333,15 +382,51 @@ export function OnboardingSourcesPage() {
           noticeMessage={discovery.searchNotice}
           onRetry={discovery.handleRetry}
           isGuest={isGuest}
-          onRequestAuth={() => navigate('/login')}
+          onRequestAuth={() => {
+            if (isGuest) {
+              setGuestPromptOpen(true);
+            } else {
+              navigate('/login');
+            }
+          }}
           onLoadTelegramFolder={
             isGuest ? undefined : discovery.handleLoadTelegramFolder
           }
           telegramFolderLoading={discovery.folderLoading}
           telegramFolderError={discovery.folderError}
           telegramFolderResult={discovery.folderResult}
+          capabilities={isGuest ? null : discovery.capabilities}
+          oauthStarting={discovery.oauthStarting}
+          onStartOAuth={(platform) => {
+            void discovery.startOAuth(platform, '/onboarding/sources');
+          }}
+          onTelegramAccountStart={discovery.handleTelegramAccountStart}
+          onTelegramAccountVerifyCode={discovery.handleTelegramAccountVerifyCode}
+          onTelegramAccountVerifyPassword={
+            discovery.handleTelegramAccountVerifyPassword
+          }
+          onTelegramAccountCancel={discovery.handleTelegramAccountCancel}
+          onTelegramAccountCompleted={(result) => {
+            discovery.handleTelegramImportCompleted(result.import_session_id);
+          }}
+          importSession={discovery.importSessionResponse}
+          importSessionLoading={discovery.importSessionLoading}
+          onClearImportSession={discovery.clearImportSession}
         />
       )}
+
+      <GuestRegisterPromptDialog
+        open={guestPromptOpen}
+        onClose={() => setGuestPromptOpen(false)}
+        onRegister={() => {
+          setGuestPromptOpen(false);
+          navigate('/register');
+        }}
+        title="Нужен аккаунт Upivo"
+        description="Чтобы загрузить подписки из вашего аккаунта, сначала создайте аккаунт Upivo — это займёт 20 секунд."
+        registerLabel="Создать аккаунт"
+        cancelLabel="Позже"
+      />
 
       <AddSourceSheet
         open={addSheetOpen}

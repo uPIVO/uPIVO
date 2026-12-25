@@ -160,6 +160,81 @@ export interface SourceBatchSyncResponse {
   max_active: number;
 }
 
+export const SOURCE_IMPORT_ERROR_CODES = {
+  GUEST_NOT_ALLOWED: 'GUEST_NOT_ALLOWED',
+} as const;
+
+export type AccountImportPlatform = 'youtube' | 'reddit';
+
+export type OAuthReturnTo = '/onboarding/sources' | '/sources';
+
+export interface SourceImportCapabilities {
+  youtube_oauth: boolean;
+  reddit_oauth: boolean;
+  telegram_mtproto: boolean;
+}
+
+export interface OAuthStartRequest {
+  return_to: OAuthReturnTo;
+}
+
+export interface OAuthStartResponse {
+  authorize_url: string;
+}
+
+export interface OAuthCompleteRequest {
+  code: string;
+  state: string;
+}
+
+export interface OAuthCompleteResponse {
+  import_session_id: string;
+  return_to: OAuthReturnTo;
+}
+
+export interface TelegramImportStartRequest {
+  phone: string;
+}
+
+export interface TelegramImportStartResponse {
+  handshake_id: string;
+}
+
+export interface TelegramImportVerifyCodeRequest {
+  handshake_id: string;
+  phone: string;
+  code: string;
+}
+
+export interface TelegramImportVerifyPasswordRequest {
+  handshake_id: string;
+  password: string;
+}
+
+export interface TelegramImportCancelRequest {
+  handshake_id: string;
+}
+
+export type TelegramImportVerifyResponse =
+  | {
+      status: 'completed';
+      import_session_id: string;
+      channels_count: number;
+      skipped_non_channel_count: number;
+    }
+  | {
+      status: 'password_required';
+      password_hint: string | null;
+    };
+
+export interface ImportSessionResponse {
+  platform: SupportedPlatform;
+  candidates: ImportCandidate[];
+  skipped_count: number;
+  expires_in_seconds: number;
+  truncated?: boolean;
+}
+
 export interface StructuredErrorPayload {
   detail?: unknown;
   code?: string;

@@ -196,6 +196,24 @@ def get_current_user_id(
     return user.id
 
 
+def require_registered_user(
+    user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Требует аутентифицированного зарегистрированного (не гостевого) пользователя."""
+    if user.is_guest:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "GUEST_NOT_ALLOWED",
+                "message": (
+                    "Чтобы загрузить подписки из вашего аккаунта, "
+                    "сначала создайте аккаунт Upivo — это займёт 20 секунд."
+                ),
+            },
+        )
+    return user
+
+
 def _unauthorized() -> HTTPException:
     return HTTPException(
         status_code=401, detail="Not authenticated", headers={"WWW-Authenticate": "Bearer"}
