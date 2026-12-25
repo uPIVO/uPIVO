@@ -1,45 +1,41 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Link2, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { ApiError, isAbortError } from '@/api/client';
-import { previewSource } from '@/api/sourcesApi';
-import { FormField } from '@/components/FormField/FormField';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
+import {
+  PlatformCardsGrid,
+  PlatformSourcePicker,
+} from '@/components/SourceDiscovery';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
-import {
-  addGuestSourceLink,
-  findGuestSourceDuplicate,
-  updateGuestSourceLink,
-} from '@/guest/guestSandboxHelpers';
 import {
   loadGuestState,
   updateGuestState,
   type GuestSource,
 } from '@/guest/guestStorage';
+import {
+  countActiveByPlatform,
+  usePlatformDiscovery,
+  type ActiveSourceRef,
+} from '@/hooks/usePlatformDiscovery';
+import { AddSourceSheet } from '@/pages/SourcesPage/AddSourceSheet';
 import { useAppDispatch, useAppSelector } from '@/store';
 import { enterDemoMode, exitDemoMode } from '@/store/authSlice';
 import {
   selectAuthMode,
   selectAuthSession,
   selectSourcesItems,
+  selectSourcesQuota,
 } from '@/store/selectors';
 import {
-  addSourceThunk,
   deleteSourceThunk,
+  loadSourceQuotaThunk,
   loadSourcesThunk,
-  updateSourceThunk,
 } from '@/store/sourcesSlice';
-import {
-  SOURCE_CONFLICT_CODES,
-  type SourceType,
-} from '@/types/api';
-import {
-  parseLocalSourceUrl,
-  SOURCE_ERROR_MESSAGES,
-} from '@/utils/sourceUrl';
+import { showToast } from '@/store/uiSlice';
+import type { SourceType, SupportedPlatform } from '@/types/api';
 
 interface DisplaySourceItem {
   id: number;
@@ -49,37 +45,31 @@ interface DisplaySourceItem {
   enabled: boolean;
 }
 
+function isSupportedPlatform(type: SourceType): type is SupportedPlatform {
+  return (
+    type === 'telegram' ||
+    type === 'youtube' ||
+    type === 'habr' ||
+    type === 'reddit'
+  );
+}
+
 export function OnboardingSourcesPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
   const authMode = useAppSelector(selectAuthMode);
   const authSources = useAppSelector(selectSourcesItems);
+  const quota = useAppSelector(selectSourcesQuota);
   const isGuest = !session;
 
   const [guestSources, setGuestSources] = useState<GuestSource[]>(() =>
     isGuest ? loadGuestState().sources : [],
   );
-  const [urlInput, setUrlInput] = useState('');
+  const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [disabledDuplicateId, setDisabledDuplicateId] = useState<number | null>(
-    null,
-  );
-  const [enablingDuplicate, setEnablingDuplicate] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
 
-  const previewAbortRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
   const clearedDemoOnMountRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      previewAbortRef.current?.abort();
-      previewAbortRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (clearedDemoOnMountRef.current) {
@@ -93,173 +83,76 @@ export function OnboardingSourcesPage() {
   }, [authMode, dispatch]);
 
   useEffect(() => {
-    if (isGuest) {
+    if (isGuest || !session) {
       return;
     }
-    const promise = dispatch(loadSourcesThunk());
+    const sourcesPromise = dispatch(loadSourcesThunk());
+    const quotaPromise = dispatch(loadSourceQuotaThunk(session.userId));
     return () => {
-      promise.abort();
+      sourcesPromise.abort();
+      quotaPromise.abort();
     };
-  }, [dispatch, isGuest]);
+  }, [dispatch, isGuest, session]);
 
-  const items: DisplaySourceItem[] = isGuest
-    ? guestSources.map((source) => ({
-        id: source.id,
-        name: source.name,
-        url: source.url,
-        type: source.type,
-        enabled: source.enabled,
-      }))
-    : authSources.map((source) => ({
-        id: source.source_id,
-        name: source.name,
-        url: source.canonical_url,
-        type: source.type,
-        enabled: source.enabled,
-      }));
+  const items: DisplaySourceItem[] = useMemo(
+    () =>
+      isGuest
+        ? guestSources.map((source) => ({
+            id: source.id,
+            name: source.name,
+            url: source.url,
+            type: source.type,
+            enabled: source.enabled,
+          }))
+        : authSources.map((source) => ({
+            id: source.source_id,
+            name: source.name,
+            url: source.canonical_url,
+            type: source.type,
+            enabled: source.enabled,
+          })),
+    [authSources, guestSources, isGuest],
+  );
 
-  const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError(null);
-    setDisabledDuplicateId(null);
+  const activeSources = useMemo<ActiveSourceRef[]>(
+    () =>
+      items
+        .filter((item) => item.enabled && isSupportedPlatform(item.type))
+        .map((item) => ({
+          sourceId: item.id,
+          platform: item.type as SupportedPlatform,
+          canonicalUrl: item.url,
+          title: item.name,
+        })),
+    [items],
+  );
 
-    const trimmed = urlInput.trim();
-    if (!trimmed) {
-      setError(SOURCE_ERROR_MESSAGES.EMPTY);
-      return;
-    }
+  const countsByPlatform = useMemo(
+    () => countActiveByPlatform(activeSources),
+    [activeSources],
+  );
 
-    const parsed = parseLocalSourceUrl(trimmed);
-    if (!parsed.ok) {
-      setError(parsed.error);
-      return;
-    }
+  const maxActive = quota.maxActive || 20;
+  const activeCount = activeSources.length;
 
-    previewAbortRef.current?.abort();
-    const controller = new AbortController();
-    previewAbortRef.current = controller;
-
-    setSubmitting(true);
-    try {
-      const preview = await previewSource({ url: trimmed }, controller.signal);
-      if (!mountedRef.current || controller.signal.aborted) {
-        return;
+  const discovery = usePlatformDiscovery({
+    isGuest,
+    userId: session?.userId,
+    activeSources,
+    maxActive,
+    guestDetachMode: 'remove',
+    onGuestUpdated: () => {
+      setGuestSources(loadGuestState().sources);
+    },
+    onSyncSuccess: (message) => {
+      if (isGuest && message) {
+        dispatch(showToast({ message, tone: 'success' }));
       }
-
-      if (isGuest) {
-        const duplicate = findGuestSourceDuplicate(
-          preview.platform,
-          preview.canonical_url,
-        );
-        if (duplicate) {
-          if (duplicate.enabled) {
-            setError('Вы уже подписаны на этот источник');
-          } else {
-            setError(
-              'Этот источник уже добавлен, но отключён. Включите его повторно.',
-            );
-            setDisabledDuplicateId(duplicate.source_id);
-          }
-          return;
-        }
-
-        addGuestSourceLink(
-          preview.platform,
-          preview.canonical_url,
-          preview.name,
-        );
-        setGuestSources(loadGuestState().sources);
-        setUrlInput('');
-        return;
-      }
-
-      const result = await dispatch(
-        addSourceThunk({
-          type: preview.platform,
-          url: preview.canonical_url,
-          name: preview.name,
-        }),
-      );
-      if (!mountedRef.current || controller.signal.aborted) {
-        return;
-      }
-      if (addSourceThunk.fulfilled.match(result)) {
-        setUrlInput('');
-      } else if (!result.meta.aborted) {
-        const payload = result.payload;
-        setError(payload?.message ?? 'Не удалось добавить источник');
-        if (
-          payload?.status === 409 &&
-          (payload.existingEnabled === false ||
-            payload.code === SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED) &&
-          payload.existingSourceId !== undefined
-        ) {
-          setDisabledDuplicateId(payload.existingSourceId);
-        }
-      }
-    } catch (err: unknown) {
-      if (isAbortError(err) || !mountedRef.current || controller.signal.aborted) {
-        return;
-      }
-      if (err instanceof ApiError) {
-        setError(err.detail);
-      } else {
-        setError('Не удалось проверить ссылку');
-      }
-    } finally {
-      if (previewAbortRef.current === controller) {
-        previewAbortRef.current = null;
-      }
-      if (mountedRef.current && !controller.signal.aborted) {
-        setSubmitting(false);
-      }
-    }
-  };
-
-  const handleEnableDuplicate = async () => {
-    if (disabledDuplicateId === null) {
-      return;
-    }
-
-    if (isGuest) {
-      const updated = updateGuestSourceLink(disabledDuplicateId, {
-        enabled: true,
-      });
-      if (updated) {
-        setGuestSources(loadGuestState().sources);
-      }
-      setError(null);
-      setDisabledDuplicateId(null);
-      setUrlInput('');
-      return;
-    }
-
-    setEnablingDuplicate(true);
-    try {
-      const result = await dispatch(
-        updateSourceThunk({
-          sourceId: disabledDuplicateId,
-          payload: { enabled: true },
-        }),
-      );
-      if (updateSourceThunk.fulfilled.match(result)) {
-        setError(null);
-        setDisabledDuplicateId(null);
-        setUrlInput('');
-      } else if (!result.meta.aborted) {
-        setError(result.payload?.message ?? 'Не удалось включить источник');
-        setDisabledDuplicateId(null);
-      }
-    } finally {
-      if (mountedRef.current) {
-        setEnablingDuplicate(false);
-      }
-    }
-  };
+    },
+  });
 
   const handleRemove = async (itemId: number) => {
     setError(null);
-    setDisabledDuplicateId(null);
     if (isGuest) {
       const nextState = updateGuestState((current) => ({
         ...current,
@@ -308,56 +201,36 @@ export function OnboardingSourcesPage() {
           tone="success"
           className="items-center py-2.5"
           icon={<Check className="size-[18px]" strokeWidth={2} />}
-          description="Добавьте первые каналы и блоги"
+          description="Выберите каналы и блоги на нужных платформах"
         />
 
-        <form className="flex flex-col gap-2.5" onSubmit={handleAdd} noValidate>
-          <FormField
-            id="onboarding-source-url"
-            label="Ссылка на источник"
-            type="text"
-            inputMode="url"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            leftElement={<Link2 className="size-4" strokeWidth={1.8} aria-hidden="true" />}
-            placeholder="@channel, t.me/..., habr.com/..., r/..., youtube.com/@..."
-            hint="Telegram (@channel или t.me/...), Habr, Reddit (r/name) и YouTube (@handle или /channel/UC...)"
-            value={urlInput}
-            error={error}
-            disabled={submitting || enablingDuplicate}
-            onChange={(event) => {
-              setUrlInput(event.target.value);
-              if (error) setError(null);
-              if (disabledDuplicateId !== null) setDisabledDuplicateId(null);
-            }}
-          />
-          {disabledDuplicateId !== null && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={enablingDuplicate}
-              onClick={() => {
-                void handleEnableDuplicate();
-              }}
-              className="h-11 min-h-11 w-full rounded-button border-border-default bg-surface-elevated px-4 text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
-            >
-              {enablingDuplicate ? 'Включаем…' : 'Включить источник'}
-            </Button>
-          )}
-          <Button
-            type="submit"
-            disabled={submitting || enablingDuplicate}
-            className="h-12 min-h-11 w-full rounded-button border-0 bg-surface-subtle px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-muted"
-          >
-            {submitting ? 'Проверяем…' : 'Добавить источник'}
-          </Button>
-        </form>
+        <PlatformCardsGrid
+          countsByPlatform={countsByPlatform}
+          activeCount={activeCount}
+          maxActive={maxActive}
+          quotaLabelPrefix="Выбрано"
+          onSelectPlatform={discovery.openPicker}
+          disabled={discovery.saving}
+        />
 
-        <section className="flex flex-col gap-2" aria-label="Добавленные источники">
+        <button
+          type="button"
+          onClick={() => setAddSheetOpen(true)}
+          className="inline-flex min-h-11 items-center justify-center gap-1.5 self-center rounded-button px-3 text-ui-medium text-text-secondary transition-colors hover:bg-surface-subtle hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+        >
+          <Link2 className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+          <span>Есть прямая ссылка? Добавить вручную</span>
+        </button>
+
+        {error && <InfoBanner tone="danger" description={error} />}
+
+        <section
+          className="flex flex-col gap-2"
+          aria-label="Добавленные источники"
+        >
           <div className="flex items-center justify-between">
             <h2 className="m-0 text-body-semibold text-text-primary">
-              Добавленные источники
+              Выбранные источники
             </h2>
             <span className="text-caption text-text-muted tabular-nums">
               {items.length}
@@ -366,8 +239,8 @@ export function OnboardingSourcesPage() {
 
           {items.length === 0 ? (
             <p className="m-0 rounded-card border border-border-default bg-surface-card p-4 text-ui text-text-secondary">
-              Пока ничего не добавлено. Добавьте хотя бы один источник, чтобы
-              продолжить настройку ленты.
+              Пока ничего не выбрано. Нажмите на платформу выше, чтобы добавить
+              хотя бы один источник.
             </p>
           ) : (
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -414,8 +287,8 @@ export function OnboardingSourcesPage() {
         <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
           <Button
             type="button"
-            disabled={items.length === 0 || submitting}
-            aria-disabled={items.length === 0 || submitting}
+            disabled={activeCount === 0 || discovery.saving}
+            aria-disabled={activeCount === 0 || discovery.saving}
             className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed disabled:opacity-50"
             onClick={() => navigate('/onboarding/interests')}
           >
@@ -436,6 +309,51 @@ export function OnboardingSourcesPage() {
           )}
         </div>
       </main>
+
+      {discovery.openPlatform !== null && (
+        <PlatformSourcePicker
+          open
+          platform={discovery.openPlatform}
+          onClose={discovery.closePicker}
+          onConfirm={() => {
+            void discovery.handleConfirm();
+          }}
+          categories={discovery.categories}
+          activeCategory={discovery.activeCategory}
+          onSelectCategory={discovery.handleSelectCategory}
+          searchQuery={discovery.searchQuery}
+          onSearchQueryChange={discovery.handleSearchQueryChange}
+          candidates={discovery.displayedCandidates}
+          selectedIds={discovery.selectedIds}
+          onToggleCandidate={discovery.handleToggleCandidate}
+          totalSelectedCount={discovery.totalSelectedCount}
+          maxActive={maxActive}
+          loading={discovery.loading || discovery.saving}
+          error={discovery.error}
+          noticeMessage={discovery.searchNotice}
+          onRetry={discovery.handleRetry}
+          isGuest={isGuest}
+          onRequestAuth={() => navigate('/login')}
+          onLoadTelegramFolder={
+            isGuest ? undefined : discovery.handleLoadTelegramFolder
+          }
+          telegramFolderLoading={discovery.folderLoading}
+          telegramFolderError={discovery.folderError}
+          telegramFolderResult={discovery.folderResult}
+        />
+      )}
+
+      <AddSourceSheet
+        open={addSheetOpen}
+        onClose={() => setAddSheetOpen(false)}
+        isGuest={isGuest}
+        onSuccess={() => {
+          if (isGuest) {
+            setGuestSources(loadGuestState().sources);
+          }
+          dispatch(showToast({ message: 'Источник добавлен', tone: 'success' }));
+        }}
+      />
     </MobileShell>
   );
 }

@@ -43,8 +43,13 @@ present and invalid/expired without falling back to `Authorization: Bearer`; `Au
 Bearer` fallback is permitted only when no session cookie is present. Only registration
 (`/api/auth/register`), login (`/api/auth/login`), stateless logout (`/api/auth/logout`),
 health endpoints, the narrow guest-onboarding preview endpoint (`POST /api/sources/preview`),
-and the narrow guest-onboarding completion endpoint (`POST /api/onboarding/guest-complete`)
-may remain public. Public access to `POST /api/sources/preview` MUST enforce strict SSRF
+the narrow guest-onboarding completion endpoint (`POST /api/onboarding/guest-complete`),
+and the narrow public source discovery endpoints (`GET /api/source-discovery/catalog` and
+`GET /api/source-discovery/search`)
+may remain public. Public access to `GET /api/source-discovery/catalog` and
+`GET /api/source-discovery/search` MUST enforce strict per-IP rate limiting (`429` with
+`Retry-After`), Redis caching, SSRF protections for outbound lookups, and MUST NOT expose
+`existing_source_id` or any user/internal state to unauthenticated callers. Public access to `POST /api/sources/preview` MUST enforce strict SSRF
 protections (host/scheme allowlist, manual validated redirects, non-public IP blocking, proxy
 isolation, bounded timeout and response size), Redis caching of verified lookups, strict per-IP
 rate limiting (`429` with `Retry-After`), and MUST NOT expose `existing_source_id` or any

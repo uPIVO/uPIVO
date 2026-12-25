@@ -1,0 +1,589 @@
+{
+  "categories": [
+    { "slug": "it_ai", "title": "IT и AI" },
+    { "slug": "dev", "title": "Разработка" },
+    { "slug": "business", "title": "Бизнес" },
+    { "slug": "design", "title": "Дизайн" },
+    { "slug": "science", "title": "Наука" },
+    { "slug": "news", "title": "Новости" },
+    { "slug": "gaming_tech", "title": "Гаджеты и игры" }
+  ],
+  "items": [
+    {
+      "platform": "telegram",
+      "external_id": "durov",
+      "canonical_url": "https://t.me/durov",
+      "title": "Durov's Channel",
+      "subtitle": "@durov",
+      "category": "news",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "telegram",
+      "canonical_url": "https://t.me/telegram",
+      "title": "Telegram News",
+      "subtitle": "@telegram",
+      "category": "news",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "habr_com",
+      "canonical_url": "https://t.me/habr_com",
+      "title": "Habr",
+      "subtitle": "@habr_com",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "ai_newz",
+      "canonical_url": "https://t.me/ai_newz",
+      "title": "AI Newz",
+      "subtitle": "@ai_newz",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "neural_network_news",
+      "canonical_url": "https://t.me/neural_network_news",
+      "title": "Нейросети и AI",
+      "subtitle": "@neural_network_news",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "techsparks",
+      "canonical_url": "https://t.me/techsparks",
+      "title": "TechSparks",
+      "subtitle": "@techsparks",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "exploitex",
+      "canonical_url": "https://t.me/exploitex",
+      "title": "Эксплойт",
+      "subtitle": "@exploitex",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "rozetked",
+      "canonical_url": "https://t.me/rozetked",
+      "title": "Rozetked",
+      "subtitle": "@rozetked",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "wylsared",
+      "canonical_url": "https://t.me/wylsared",
+      "title": "Wylsacom Red",
+      "subtitle": "@wylsared",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "tproger_official",
+      "canonical_url": "https://t.me/tproger_official",
+      "title": "Tproger",
+      "subtitle": "@tproger_official",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "backend_portal",
+      "canonical_url": "https://t.me/backend_portal",
+      "title": "Backend Portal",
+      "subtitle": "@backend_portal",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "rbc_news",
+      "canonical_url": "https://t.me/rbc_news",
+      "title": "РБК",
+      "subtitle": "@rbc_news",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "forbesrussia",
+      "canonical_url": "https://t.me/forbesrussia",
+      "title": "Forbes Russia",
+      "subtitle": "@forbesrussia",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "tinkoff_journal",
+      "canonical_url": "https://t.me/tinkoff_journal",
+      "title": "Т—Ж",
+      "subtitle": "@tinkoff_journal",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "designdigest",
+      "canonical_url": "https://t.me/designdigest",
+      "title": "Design Digest",
+      "subtitle": "@designdigest",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "telegram",
+      "external_id": "naked_science",
+      "canonical_url": "https://t.me/naked_science",
+      "title": "Naked Science",
+      "subtitle": "@naked_science",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:artificial_intelligence",
+      "canonical_url": "https://habr.com/ru/rss/hubs/artificial_intelligence/articles/",
+      "title": "Искусственный интеллект",
+      "subtitle": "Хаб · Habr",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:machine_learning",
+      "canonical_url": "https://habr.com/ru/rss/hubs/machine_learning/articles/",
+      "title": "Машинное обучение",
+      "subtitle": "Хаб · Habr",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:neural_networks",
+      "canonical_url": "https://habr.com/ru/rss/hubs/neural_networks/articles/",
+      "title": "Нейронные сети",
+      "subtitle": "Хаб · Habr",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:python",
+      "canonical_url": "https://habr.com/ru/rss/hubs/python/articles/",
+      "title": "Python",
+      "subtitle": "Хаб · Habr",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:programming",
+      "canonical_url": "https://habr.com/ru/rss/hubs/programming/articles/",
+      "title": "Программирование",
+      "subtitle": "Хаб · Habr",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:javascript",
+      "canonical_url": "https://habr.com/ru/rss/hubs/javascript/articles/",
+      "title": "JavaScript",
+      "subtitle": "Хаб · Habr",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:devops",
+      "canonical_url": "https://habr.com/ru/rss/hubs/devops/articles/",
+      "title": "DevOps",
+      "subtitle": "Хаб · Habr",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:infosecurity",
+      "canonical_url": "https://habr.com/ru/rss/hubs/infosecurity/articles/",
+      "title": "Информационная безопасность",
+      "subtitle": "Хаб · Habr",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:ui_design",
+      "canonical_url": "https://habr.com/ru/rss/hubs/ui_design/articles/",
+      "title": "Дизайн интерфейсов",
+      "subtitle": "Хаб · Habr",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:ui",
+      "canonical_url": "https://habr.com/ru/rss/hubs/ui/articles/",
+      "title": "Интерфейсы",
+      "subtitle": "Хаб · Habr",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:popular_science",
+      "canonical_url": "https://habr.com/ru/rss/hubs/popular_science/articles/",
+      "title": "Научно-популярное",
+      "subtitle": "Хаб · Habr",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:physics",
+      "canonical_url": "https://habr.com/ru/rss/hubs/physics/articles/",
+      "title": "Физика",
+      "subtitle": "Хаб · Habr",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:productpm",
+      "canonical_url": "https://habr.com/ru/rss/hubs/productpm/articles/",
+      "title": "Управление продуктом",
+      "subtitle": "Хаб · Habr",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:company:yandex",
+      "canonical_url": "https://habr.com/ru/rss/companies/yandex/articles/",
+      "title": "Блог Яндекса",
+      "subtitle": "Компания · Habr",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:flow:develop",
+      "canonical_url": "https://habr.com/ru/rss/flows/develop/articles/",
+      "title": "Поток: Разработка",
+      "subtitle": "Поток · Habr",
+      "category": "news",
+      "subscribers_count": null
+    },
+    {
+      "platform": "habr",
+      "external_id": "habr:hub:gamedev",
+      "canonical_url": "https://habr.com/ru/rss/hubs/gamedev/articles/",
+      "title": "Разработка игр",
+      "subtitle": "Хаб · Habr",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "artificial",
+      "canonical_url": "https://www.reddit.com/r/artificial",
+      "title": "r/artificial",
+      "subtitle": "Reddit · AI и нейросети",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "machinelearning",
+      "canonical_url": "https://www.reddit.com/r/machinelearning",
+      "title": "r/MachineLearning",
+      "subtitle": "Reddit · Machine Learning",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "localllama",
+      "canonical_url": "https://www.reddit.com/r/localllama",
+      "title": "r/LocalLLaMA",
+      "subtitle": "Reddit · Локальные LLM",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "programming",
+      "canonical_url": "https://www.reddit.com/r/programming",
+      "title": "r/programming",
+      "subtitle": "Reddit · Разработка",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "python",
+      "canonical_url": "https://www.reddit.com/r/python",
+      "title": "r/Python",
+      "subtitle": "Reddit · Python",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "webdev",
+      "canonical_url": "https://www.reddit.com/r/webdev",
+      "title": "r/webdev",
+      "subtitle": "Reddit · Веб-разработка",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "devops",
+      "canonical_url": "https://www.reddit.com/r/devops",
+      "title": "r/devops",
+      "subtitle": "Reddit · DevOps",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "startups",
+      "canonical_url": "https://www.reddit.com/r/startups",
+      "title": "r/startups",
+      "subtitle": "Reddit · Стартапы",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "entrepreneur",
+      "canonical_url": "https://www.reddit.com/r/entrepreneur",
+      "title": "r/Entrepreneur",
+      "subtitle": "Reddit · Предпринимательство",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "ui_design",
+      "canonical_url": "https://www.reddit.com/r/ui_design",
+      "title": "r/UI_Design",
+      "subtitle": "Reddit · UI дизайн",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "design",
+      "canonical_url": "https://www.reddit.com/r/design",
+      "title": "r/Design",
+      "subtitle": "Reddit · Дизайн",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "science",
+      "canonical_url": "https://www.reddit.com/r/science",
+      "title": "r/science",
+      "subtitle": "Reddit · Наука",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "space",
+      "canonical_url": "https://www.reddit.com/r/space",
+      "title": "r/space",
+      "subtitle": "Reddit · Космос",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "technology",
+      "canonical_url": "https://www.reddit.com/r/technology",
+      "title": "r/technology",
+      "subtitle": "Reddit · Технологии",
+      "category": "news",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "gaming",
+      "canonical_url": "https://www.reddit.com/r/gaming",
+      "title": "r/gaming",
+      "subtitle": "Reddit · Игры",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "reddit",
+      "external_id": "hardware",
+      "canonical_url": "https://www.reddit.com/r/hardware",
+      "title": "r/hardware",
+      "subtitle": "Reddit · Железо",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCsBjURrPoezykLs9EqgamOA",
+      "canonical_url": "https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA",
+      "title": "Fireship",
+      "subtitle": "@Fireship",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCbfYPyITQ-7l4upoX8nvctg",
+      "canonical_url": "https://www.youtube.com/channel/UCbfYPyITQ-7l4upoX8nvctg",
+      "title": "Two Minute Papers",
+      "subtitle": "@TwoMinutePapers",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCWN3xxRkmTPmbKwht9FuE5A",
+      "canonical_url": "https://www.youtube.com/channel/UCWN3xxRkmTPmbKwht9FuE5A",
+      "title": "Siraj Raval",
+      "subtitle": "@SirajRaval",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCXUPKJO5MZQN11PqgIvyuvQ",
+      "canonical_url": "https://www.youtube.com/channel/UCXUPKJO5MZQN11PqgIvyuvQ",
+      "title": "Andrej Karpathy",
+      "subtitle": "@AndrejKarpathy",
+      "category": "it_ai",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UC8butISFwT-Wl7EV0hUK0BQ",
+      "canonical_url": "https://www.youtube.com/channel/UC8butISFwT-Wl7EV0hUK0BQ",
+      "title": "freeCodeCamp.org",
+      "subtitle": "@freecodecamp",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UC29ju8bIPH5as8OGnQzwJyA",
+      "canonical_url": "https://www.youtube.com/channel/UC29ju8bIPH5as8OGnQzwJyA",
+      "title": "Traversy Media",
+      "subtitle": "@TraversyMedia",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCV0qA-eDDICsRR9rPcnG7tw",
+      "canonical_url": "https://www.youtube.com/channel/UCV0qA-eDDICsRR9rPcnG7tw",
+      "title": "Joma Tech",
+      "subtitle": "@jomaoppa",
+      "category": "dev",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCcefcZRL2oaA_uBNeo5UOWg",
+      "canonical_url": "https://www.youtube.com/channel/UCcefcZRL2oaA_uBNeo5UOWg",
+      "title": "Y Combinator",
+      "subtitle": "@ycombinator",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCfV36TX5AejfAGIbtwTc7Zw",
+      "canonical_url": "https://www.youtube.com/channel/UCfV36TX5AejfAGIbtwTc7Zw",
+      "title": "Алексей Макаров (IT)",
+      "subtitle": "@ycombinator_ru",
+      "category": "business",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCzB5sN8d4K9vM2yX7pL1Q2A",
+      "canonical_url": "https://www.youtube.com/channel/UCzB5sN8d4K9vM2yX7pL1Q2A",
+      "title": "The Futur",
+      "subtitle": "@thefutur",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCQsVmhSa4X-G3lHlUtejzLA",
+      "canonical_url": "https://www.youtube.com/channel/UCQsVmhSa4X-G3lHlUtejzLA",
+      "title": "Figma",
+      "subtitle": "@Figma",
+      "category": "design",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCHnyfMqiRRG1u-2MsSQLbXA",
+      "canonical_url": "https://www.youtube.com/channel/UCHnyfMqiRRG1u-2MsSQLbXA",
+      "title": "Veritasium",
+      "subtitle": "@veritasium",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCsooa4yRKGN_zEE8iknghZA",
+      "canonical_url": "https://www.youtube.com/channel/UCsooa4yRKGN_zEE8iknghZA",
+      "title": "TED-Ed",
+      "subtitle": "@TEDEd",
+      "category": "science",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCBJycsmduvYEL83R_U4JriQ",
+      "canonical_url": "https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ",
+      "title": "Marques Brownlee",
+      "subtitle": "@mkbhd",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCXuqSBlHAE6Xw-yeJA0Tunw",
+      "canonical_url": "https://www.youtube.com/channel/UCXuqSBlHAE6Xw-yeJA0Tunw",
+      "title": "Linus Tech Tips",
+      "subtitle": "@LinusTechTips",
+      "category": "gaming_tech",
+      "subscribers_count": null
+    },
+    {
+      "platform": "youtube",
+      "external_id": "UCddiUEpeqJcYeBxX1IVBKvQ",
+      "canonical_url": "https://www.youtube.com/channel/UCddiUEpeqJcYeBxX1IVBKvQ",
+      "title": "The Verge",
+      "subtitle": "@TheVerge",
+      "category": "news",
+      "subscribers_count": null
+    }
+  ]
+}

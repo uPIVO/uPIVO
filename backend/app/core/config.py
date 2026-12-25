@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     telegram_api_id: str = ""
     telegram_api_hash: SecretStr = SecretStr("")
     telegram_session: SecretStr = SecretStr("")
+    telegram_discovery_session: SecretStr = SecretStr("")
     llm_provider: str = "openrouter"
     llm_api_key: SecretStr = SecretStr("")
     llm_base_url: str = "https://openrouter.ai/api/v1"
@@ -161,6 +162,13 @@ class Settings(BaseSettings):
     source_verify_guest_ip_rate_limit_per_min: int = Field(default=8, gt=0)
     source_preview_guest_ip_rate_limit_per_min: int = Field(default=30, gt=0)
     source_verification_proxy_url: SecretStr = SecretStr("")
+    # Глобальная квота и обнаружение источников (012-source-discovery-and-quota).
+    max_active_sources_per_user: int = Field(default=20, gt=0)
+    source_discovery_search_user_rate_limit_per_min: int = Field(default=20, gt=0)
+    source_discovery_search_guest_ip_rate_limit_per_min: int = Field(default=10, gt=0)
+    source_discovery_folder_user_rate_limit_per_min: int = Field(default=5, gt=0)
+    source_discovery_cache_ttl_seconds: int = Field(default=1800, gt=0)
+    source_discovery_folder_cache_ttl_seconds: int = Field(default=600, gt=0)
     trusted_proxy_cidrs: str = ""
     _media_dir_fallback_warned: bool = PrivateAttr(default=False)
 
