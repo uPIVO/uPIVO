@@ -306,7 +306,7 @@ def _parse_reddit_item(item: dict[str, Any]) -> tuple[RawCatalogEntry | None, bo
         RawCatalogEntry(
             platform=SourceType.REDDIT,
             external_id=external_id,
-            canonical_url=f"https://www.reddit.com/r/{subreddit_name}/",
+            canonical_url=f"https://www.reddit.com/r/{external_id}/",
             title=title,
             subtitle=f"r/{subreddit_name}",
             category=None,

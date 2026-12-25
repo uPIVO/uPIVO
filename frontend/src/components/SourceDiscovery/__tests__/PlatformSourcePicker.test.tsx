@@ -292,4 +292,82 @@ describe('PlatformSourcePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'К поиску' }));
     expect(onClearImportSession).toHaveBeenCalledTimes(1);
   });
+
+  it('renders loaded Telegram folder candidates on the "Из папки" tab and toggles selection', () => {
+    const onToggleCandidate = vi.fn();
+    const folderCandidates: ImportCandidate[] = [
+      {
+        platform: 'telegram',
+        external_id: 'folder_ch_1',
+        canonical_url: 'https://t.me/folder_ch_1',
+        title: 'Folder Channel One',
+        subtitle: '@folder_ch_1',
+        avatar_url: 'https://cdn.example.com/avatar1.jpg',
+        subscribers_count: 12_000,
+        category: null,
+        already_added: false,
+        existing_source_id: null,
+        candidate_token: 'tok-folder-1',
+      },
+      {
+        platform: 'telegram',
+        external_id: 'folder_ch_2',
+        canonical_url: 'https://t.me/folder_ch_2',
+        title: 'Folder Channel Two',
+        subtitle: '@folder_ch_2',
+        avatar_url: null,
+        subscribers_count: 3_400,
+        category: null,
+        already_added: false,
+        existing_source_id: null,
+        candidate_token: 'tok-folder-2',
+      },
+    ];
+
+    render(
+      <PlatformSourcePicker
+        open
+        platform="telegram"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={CANDIDATES}
+        selectedIds={['folder_ch_1']}
+        onToggleCandidate={onToggleCandidate}
+        totalSelectedCount={1}
+        maxActive={20}
+        telegramFolderResult={{
+          folder_title: 'IT Channels',
+          candidates: folderCandidates,
+          skipped_non_channel_count: 2,
+        }}
+      />,
+    );
+
+    const folderTab = screen.getByRole('tab', { name: 'Из папки' });
+    fireEvent.click(folderTab);
+
+    expect(screen.getByText('IT Channels')).toBeInTheDocument();
+    expect(screen.getByText('Folder Channel One')).toBeInTheDocument();
+    expect(screen.getByText('Folder Channel Two')).toBeInTheDocument();
+
+    const avatarImg = document.querySelector(
+      'img[src="https://cdn.example.com/avatar1.jpg"]',
+    );
+    expect(avatarImg).not.toBeNull();
+    expect(avatarImg).toHaveAttribute('referrerpolicy', 'no-referrer');
+
+    const checkboxes = screen.getAllByRole('checkbox');
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]).toBeChecked();
+    expect(checkboxes[1]).not.toBeChecked();
+
+    fireEvent.click(checkboxes[1]);
+    expect(onToggleCandidate).toHaveBeenCalledWith(folderCandidates[1], true);
+
+    expect(screen.getByText('Осталось: 19 из 20')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Готово (выбрано 1)' }),
+    ).toBeInTheDocument();
+  });
 });

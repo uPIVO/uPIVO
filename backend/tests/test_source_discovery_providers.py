@@ -126,7 +126,7 @@ def test_reddit_provider_filters_nsfw_and_normalizes(monkeypatch) -> None:
     assert "fastapi" in ids
     assert "nsfw_sub" not in ids
     item = next(i for i in result.items if i.external_id == "fastapi")
-    assert item.canonical_url == "https://www.reddit.com/r/fastapi"
+    assert item.canonical_url == "https://www.reddit.com/r/fastapi/"
     assert item.avatar_url is None  # http:// отфильтрован, только https://
 
 
@@ -218,3 +218,103 @@ def test_youtube_handle_uses_caller_actor_and_handles_rate_limit(monkeypatch) ->
     degraded_res = asyncio.run(provider.search("@OtherHandle", limit=5, actor=actor))
     assert degraded_res.degraded is True
     assert degraded_res.message is not None
+
+
+def test_habr_provider_uses_q_param_and_skips_bad_alias(monkeypatch) -> None:
+    """Регрессия: Habr kek/v2 требует ?q=, а кривой алиас не роняет весь список."""
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.cache_get_json", lambda _k: None
+    )
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.cache_set_json", lambda *_a, **_kw: None
+    )
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        assert request.url.params.get("q") == "python"
+        assert "query" not in request.url.params
+        if "hubs/search" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "hubIds": ["bad..alias", "python"],
+                    "hubRefs": {
+                        "bad..alias": {"alias": "bad..alias", "titleHtml": "Broken"},
+                        "python": {"alias": "python", "titleHtml": "Python"},
+                    },
+                },
+            )
+        return httpx.Response(200, json={"companyIds": [], "companyRefs": {}})
+
+    from app.services.source_parsing import SourceParsingError, parse_source_input
+
+    def flaky_parse(url: str, *, expected_platform=None):
+        if "bad..alias" in url:
+            raise SourceParsingError("invalid alias")
+        return parse_source_input(url, expected_platform=expected_platform)
+
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.parse_source_input",
+        flaky_parse,
+    )
+
+    provider = HabrDiscoveryProvider(transport=httpx.MockTransport(handler))
+    result = asyncio.run(provider.search("python", limit=10))
+    assert not result.degraded
+    assert len(seen_urls) == 2
+    assert any(item.external_id == "habr:hub:python" for item in result.items)
+
+
+def test_habr_and_reddit_non_200_marks_degraded_and_skips_cache(monkeypatch) -> None:
+    """Регрессия: HTTP != 200 даёт degraded=True и не кэшируется в Redis."""
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.cache_get_json", lambda _k: None
+    )
+    cached_calls: list[tuple] = []
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.cache_set_json",
+        lambda *a, **kw: cached_calls.append((a, kw)),
+    )
+
+    habr_provider = HabrDiscoveryProvider(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(422, json={"error": "bad"}))
+    )
+    habr_res = asyncio.run(habr_provider.search("zzzzunknownquery", limit=5))
+    assert habr_res.degraded is True
+    assert cached_calls == []
+
+    reddit_provider = RedditDiscoveryProvider(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(403, text="Forbidden"))
+    )
+    reddit_res = asyncio.run(reddit_provider.search("zzzzunknownquery", limit=5))
+    assert reddit_res.degraded is True
+    assert cached_calls == []
+
+
+def test_empty_non_degraded_search_uses_short_negative_cache_ttl(monkeypatch) -> None:
+    """Регрессия: пустой 200 OK результат кэшируется с коротким TTL <= 120s."""
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.cache_get_json", lambda _k: None
+    )
+    recorded_ttls: list[int] = []
+
+    def _capture_cache(_key, _value, *, ttl_seconds: int) -> None:
+        recorded_ttls.append(ttl_seconds)
+
+    monkeypatch.setattr(
+        "app.services.source_discovery.providers.cache_set_json",
+        _capture_cache,
+    )
+
+    settings = Settings(source_discovery_cache_ttl_seconds=1800)
+    reddit_provider = RedditDiscoveryProvider(
+        settings=settings,
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, json={"data": {"children": []}})
+        ),
+    )
+    res = asyncio.run(reddit_provider.search("zzzznonexistent999", limit=5))
+    assert res.degraded is False
+    assert res.items == []
+    assert recorded_ttls == [120]

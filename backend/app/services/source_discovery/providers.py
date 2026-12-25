@@ -23,7 +23,7 @@ from app.services.source_discovery.base import (
     serialize_entries,
 )
 from app.services.source_discovery.catalog import RawCatalogEntry, filter_catalog_entries
-from app.services.source_parsing import parse_source_input
+from app.services.source_parsing import SourceParsingError, parse_source_input
 from app.services.source_verification import (
     RateLimitActor,
     SourceRateLimitError,
@@ -39,9 +39,17 @@ REDDIT_ALLOWED_HOSTS = frozenset({"www.reddit.com"})
 YOUTUBE_API_ALLOWED_HOSTS = frozenset({"www.googleapis.com"})
 
 _USER_AGENT = "UpivoSourceDiscovery/1.0 (+https://upivo.app)"
+_EMPTY_SEARCH_CACHE_TTL_SECONDS = 120
 _SUBREDDIT_NAME_RE = re.compile(r"^[A-Za-z0-9_]{2,21}$")
 _HABR_SLUG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _YOUTUBE_HANDLE_RE = re.compile(r"^@[A-Za-z0-9._-]{3,50}$")
+
+
+def _search_cache_ttl(conf: Settings, items: list[RawCatalogEntry]) -> int:
+    ttl = conf.source_discovery_cache_ttl_seconds
+    if not items:
+        return min(_EMPTY_SEARCH_CACHE_TTL_SECONDS, ttl)
+    return ttl
 
 
 def _clean_https_url(raw: object) -> str | None:
@@ -107,7 +115,7 @@ class HabrDiscoveryProvider:
         live_hits: list[RawCatalogEntry] = []
         degraded = False
         try:
-            live_hits = await asyncio.to_thread(self._fetch_habr_sync, norm, limit)
+            live_hits, degraded = await asyncio.to_thread(self._fetch_habr_sync, norm, limit)
         except (SafeHTTPError, ValueError, TypeError) as exc:
             logger.warning("Habr discovery search failed: %s", exc)
             degraded = True
@@ -117,17 +125,18 @@ class HabrDiscoveryProvider:
             cache_set_json(
                 cache_key,
                 {"items": serialize_entries(merged), "degraded": False, "message": None},
-                ttl_seconds=conf.source_discovery_cache_ttl_seconds,
+                ttl_seconds=_search_cache_ttl(conf, merged),
             )
         return DiscoverySearchResult(items=merged, degraded=degraded)
 
-    def _fetch_habr_sync(self, query: str, limit: int) -> list[RawCatalogEntry]:
+    def _fetch_habr_sync(self, query: str, limit: int) -> tuple[list[RawCatalogEntry], bool]:
         items: list[RawCatalogEntry] = []
+        degraded = False
         encoded = quote_plus(query)
         endpoints = (
-            (f"https://habr.com/kek/v2/hubs/search?query={encoded}&page=1", "hubs", "Хаб · Habr"),
+            (f"https://habr.com/kek/v2/hubs/search?q={encoded}&page=1", "hubs", "Хаб · Habr"),
             (
-                f"https://habr.com/kek/v2/companies/search?query={encoded}&page=1",
+                f"https://habr.com/kek/v2/companies/search?q={encoded}&page=1",
                 "companies",
                 "Компания · Habr",
             ),
@@ -144,7 +153,11 @@ class HabrDiscoveryProvider:
                 transport=self._transport,
                 read_body_only_on_200=True,
             )
-            if res.status_code != 200 or not res.body:
+            if res.status_code != 200:
+                logger.warning("Habr discovery returned HTTP %s for %s", res.status_code, kind)
+                degraded = True
+                continue
+            if not res.body:
                 continue
             payload = json.loads(res.body.decode("utf-8", errors="replace"))
             refs_key = "hubRefs" if kind == "hubs" else "companyRefs"
@@ -166,7 +179,10 @@ class HabrDiscoveryProvider:
                 title = str(obj.get("titleHtml") or obj.get("title") or alias).strip()
                 title = re.sub(r"<[^>]+>", "", title).strip()[:255] or alias
                 canonical_url = f"https://habr.com/ru/rss/{kind}/{alias}/articles/"
-                parsed = parse_source_input(canonical_url, expected_platform=SourceType.HABR)
+                try:
+                    parsed = parse_source_input(canonical_url, expected_platform=SourceType.HABR)
+                except SourceParsingError:
+                    continue
                 stats = obj.get("statistics")
                 subscribers = None
                 if isinstance(stats, dict) and stats.get("subscribersCount") is not None:
@@ -187,7 +203,7 @@ class HabrDiscoveryProvider:
                         avatar_url=avatar,
                     )
                 )
-        return items
+        return items, degraded
 
 
 class RedditDiscoveryProvider:
@@ -230,7 +246,7 @@ class RedditDiscoveryProvider:
         live_hits: list[RawCatalogEntry] = []
         degraded = False
         try:
-            live_hits = await asyncio.to_thread(self._fetch_reddit_sync, norm, limit)
+            live_hits, degraded = await asyncio.to_thread(self._fetch_reddit_sync, norm, limit)
         except (SafeHTTPError, ValueError, TypeError) as exc:
             logger.warning("Reddit discovery search failed: %s", exc)
             degraded = True
@@ -240,11 +256,11 @@ class RedditDiscoveryProvider:
             cache_set_json(
                 cache_key,
                 {"items": serialize_entries(merged), "degraded": False, "message": None},
-                ttl_seconds=conf.source_discovery_cache_ttl_seconds,
+                ttl_seconds=_search_cache_ttl(conf, merged),
             )
         return DiscoverySearchResult(items=merged, degraded=degraded)
 
-    def _fetch_reddit_sync(self, query: str, limit: int) -> list[RawCatalogEntry]:
+    def _fetch_reddit_sync(self, query: str, limit: int) -> tuple[list[RawCatalogEntry], bool]:
         params = urlencode(
             {
                 "q": query,
@@ -263,12 +279,15 @@ class RedditDiscoveryProvider:
             transport=self._transport,
             read_body_only_on_200=True,
         )
-        if res.status_code != 200 or not res.body:
-            return []
+        if res.status_code != 200:
+            logger.warning("Reddit discovery returned HTTP %s", res.status_code)
+            return [], True
+        if not res.body:
+            return [], False
         payload = json.loads(res.body.decode("utf-8", errors="replace"))
         children = payload.get("data", {}).get("children", []) if isinstance(payload, dict) else []
         if not isinstance(children, list):
-            return []
+            return [], False
         items: list[RawCatalogEntry] = []
         for child in children:
             if len(items) >= limit:
@@ -296,7 +315,7 @@ class RedditDiscoveryProvider:
                 RawCatalogEntry(
                     platform=SourceType.REDDIT,
                     external_id=slug,
-                    canonical_url=f"https://www.reddit.com/r/{slug}",
+                    canonical_url=f"https://www.reddit.com/r/{slug}/",
                     title=title,
                     subtitle=subtitle[:255],
                     category=None,
@@ -304,7 +323,7 @@ class RedditDiscoveryProvider:
                     avatar_url=avatar,
                 )
             )
-        return items
+        return items, False
 
 
 class YouTubeDiscoveryProvider:
@@ -350,7 +369,7 @@ class YouTubeDiscoveryProvider:
         api_key = conf.youtube_api_key.get_secret_value().strip()
         if api_key:
             try:
-                live_hits = await asyncio.to_thread(
+                live_hits, degraded = await asyncio.to_thread(
                     self._fetch_youtube_api_sync, raw_query, limit, api_key
                 )
             except (SafeHTTPError, ValueError, TypeError) as exc:
@@ -381,7 +400,7 @@ class YouTubeDiscoveryProvider:
             cache_set_json(
                 cache_key,
                 {"items": serialize_entries(merged), "degraded": False, "message": None},
-                ttl_seconds=conf.source_discovery_cache_ttl_seconds,
+                ttl_seconds=_search_cache_ttl(conf, merged),
             )
         return DiscoverySearchResult(items=merged, degraded=degraded, message=message)
 
@@ -390,7 +409,7 @@ class YouTubeDiscoveryProvider:
         query: str,
         limit: int,
         api_key: str,
-    ) -> list[RawCatalogEntry]:
+    ) -> tuple[list[RawCatalogEntry], bool]:
         params = urlencode(
             {
                 "part": "snippet",
@@ -410,12 +429,15 @@ class YouTubeDiscoveryProvider:
             transport=self._transport,
             read_body_only_on_200=True,
         )
-        if res.status_code != 200 or not res.body:
-            return []
+        if res.status_code != 200:
+            logger.warning("YouTube Data API discovery returned HTTP %s", res.status_code)
+            return [], True
+        if not res.body:
+            return [], False
         payload = json.loads(res.body.decode("utf-8", errors="replace"))
         raw_items = payload.get("items", []) if isinstance(payload, dict) else []
         if not isinstance(raw_items, list):
-            return []
+            return [], False
         items: list[RawCatalogEntry] = []
         for entry in raw_items:
             if not isinstance(entry, dict):
@@ -449,7 +471,7 @@ class YouTubeDiscoveryProvider:
                     avatar_url=avatar,
                 )
             )
-        return items
+        return items, False
 
     def _resolve_handle_sync(
         self,

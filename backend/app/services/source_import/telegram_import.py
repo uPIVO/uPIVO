@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import math
@@ -18,6 +19,7 @@ from app.services.source_discovery.telegram_provider import (
 from app.services.source_import.crypto import hash_phone, normalize_phone
 from app.services.source_import.sessions import (
     TG_MAX_ATTEMPTS,
+    ImportSessionUnavailableError,
     delete_tg_handshake,
     increment_tg_handshake_attempts,
     load_tg_handshake,
@@ -27,6 +29,12 @@ from app.services.source_import.sessions import (
 logger = logging.getLogger(__name__)
 
 MAX_TELEGRAM_IMPORT_CHANNELS = 200
+MAX_TELEGRAM_SCANNED_DIALOGS = 2000
+
+TG_IMPORT_CONNECT_TIMEOUT_SECONDS = 10.0
+TG_IMPORT_AUTH_TIMEOUT_SECONDS = 15.0
+TG_IMPORT_DIALOGS_TIMEOUT_SECONDS = 25.0
+TG_IMPORT_CLEANUP_TIMEOUT_SECONDS = 5.0
 
 MSG_TG_DISABLED = "Импорт подписок из аккаунта Telegram временно отключён."
 MSG_TG_HANDSHAKE_EXPIRED = "Срок действия кода истёк, запросите новый"
@@ -34,6 +42,7 @@ MSG_TG_INVALID_CODE = "Неверный код подтверждения"
 MSG_TG_INVALID_PASSWORD = "Неверный облачный пароль Telegram"
 MSG_TG_MAX_ATTEMPTS = "Превышено количество попыток. Запросите новый код подтверждения."
 MSG_TG_PHONE_MISMATCH = "Номер телефона не совпадает с запрошенным кодом подтверждения."
+MSG_TG_TIMEOUT = "Telegram не ответил вовремя. Попробуйте снова."
 
 
 class TelegramImportDisabledError(RuntimeError):
@@ -113,11 +122,12 @@ def _flood_seconds(exc: BaseException) -> int:
 async def _safe_logout_and_disconnect(client: Any) -> None:
     """Гарантированно завершает временную сессию Telegram (1 retry при сетевом сбое)."""
     try:
-        logged_out = False
         for attempt in range(2):
             try:
-                await client.log_out()
-                logged_out = True
+                await asyncio.wait_for(
+                    client.log_out(),
+                    timeout=TG_IMPORT_CLEANUP_TIMEOUT_SECONDS,
+                )
                 break
             except Exception as exc:
                 if attempt == 0:
@@ -130,35 +140,49 @@ async def _safe_logout_and_disconnect(client: Any) -> None:
                         "Не удалось выполнить log_out временной Telegram-сессии после повтора: %s",
                         _exc_name(exc),
                     )
-        if not logged_out:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        await _safe_disconnect(client)
 
 
 async def _safe_disconnect(client: Any) -> None:
     try:
-        await client.disconnect()
+        await asyncio.wait_for(
+            client.disconnect(),
+            timeout=TG_IMPORT_CLEANUP_TIMEOUT_SECONDS,
+        )
     except Exception:
         pass
 
 
-async def _fetch_public_channels_from_client(
+async def _finalize_telegram_session(
+    client: Any,
+    *,
+    handshake_id: str,
+    logout_and_delete: bool,
+) -> None:
+    if logout_and_delete:
+        try:
+            await _safe_logout_and_disconnect(client)
+        finally:
+            await delete_tg_handshake(handshake_id=handshake_id)
+    else:
+        await _safe_disconnect(client)
+
+
+async def _iter_public_channels_from_client(
     client: Any,
 ) -> tuple[list[RawCatalogEntry], int, bool]:
-    """Читает диалоги и оставляет строго публичные broadcast-каналы (паритет 011)."""
     entries: list[RawCatalogEntry] = []
     seen: set[str] = set()
     skipped = 0
     truncated = False
+    scanned = 0
 
     async for dialog in client.iter_dialogs():
+        scanned += 1
+        if scanned > MAX_TELEGRAM_SCANNED_DIALOGS:
+            truncated = True
+            break
         entity = getattr(dialog, "entity", None)
         if not is_public_broadcast_channel(entity):
             skipped += 1
@@ -175,6 +199,16 @@ async def _fetch_public_channels_from_client(
     return entries, skipped, truncated
 
 
+async def _fetch_public_channels_from_client(
+    client: Any,
+) -> tuple[list[RawCatalogEntry], int, bool]:
+    """Читает диалоги и оставляет строго публичные broadcast-каналы (паритет 011)."""
+    return await asyncio.wait_for(
+        _iter_public_channels_from_client(client),
+        timeout=TG_IMPORT_DIALOGS_TIMEOUT_SECONDS,
+    )
+
+
 async def start_telegram_import(
     *,
     phone: str,
@@ -186,14 +220,20 @@ async def start_telegram_import(
     """Отправляет код входа Telegram и сохраняет зашифрованный handshake."""
     api_id, api_hash = _get_telegram_api_creds(settings)
     normalized_phone = normalize_phone(phone)
-    phone_hash = hash_phone(normalized_phone)
+    phone_hash = hash_phone(normalized_phone, secret=secret)
     factory = client_factory or _default_client_factory
 
     client = factory(api_id, api_hash, "")
-    await client.connect()
     try:
         try:
-            sent = await client.send_code_request(normalized_phone)
+            await asyncio.wait_for(client.connect(), timeout=TG_IMPORT_CONNECT_TIMEOUT_SECONDS)
+            sent = await asyncio.wait_for(
+                client.send_code_request(normalized_phone),
+                timeout=TG_IMPORT_AUTH_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            logger.warning("Таймаут подключения или send_code_request Telegram")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
         except Exception as exc:
             name = _exc_name(exc)
             if name == "FloodWaitError":
@@ -207,7 +247,7 @@ async def start_telegram_import(
         phone_code_hash = str(getattr(sent, "phone_code_hash", "") or "")
         string_session = str(client.session.save() or "")
     finally:
-        await _safe_disconnect(client)
+        await asyncio.shield(_safe_disconnect(client))
 
     return await save_tg_handshake(
         user_id=user_id,
@@ -223,7 +263,10 @@ async def _fetch_password_hint(client: Any) -> str | None:
     try:
         from telethon.tl.functions.account import GetPasswordRequest
 
-        pwd_info = await client(GetPasswordRequest())
+        pwd_info = await asyncio.wait_for(
+            client(GetPasswordRequest()),
+            timeout=TG_IMPORT_CLEANUP_TIMEOUT_SECONDS,
+        )
         hint = getattr(pwd_info, "hint", None)
         return str(hint)[:128] if hint else None
     except Exception:
@@ -243,7 +286,7 @@ async def verify_telegram_code(
     """Проверяет код входа Telegram; при успехе читает каналы и делает log_out()."""
     api_id, api_hash = _get_telegram_api_creds(settings)
     normalized_phone = normalize_phone(phone)
-    provided_hash = hash_phone(normalized_phone)
+    provided_hash = hash_phone(normalized_phone, secret=secret)
     factory = client_factory or _default_client_factory
 
     stored = await load_tg_handshake(handshake_id=handshake_id, user_id=user_id, secret=secret)
@@ -265,17 +308,31 @@ async def verify_telegram_code(
 
     string_session = str(stored.get("string_session") or "")
     phone_code_hash = str(stored.get("phone_code_hash") or "")
-    signed_in = False
+    needs_logout_and_delete = False
     client = factory(api_id, api_hash, string_session)
-    await client.connect()
     try:
         try:
-            await client.sign_in(
-                phone=normalized_phone,
-                code=code.strip(),
-                phone_code_hash=phone_code_hash,
+            await asyncio.wait_for(client.connect(), timeout=TG_IMPORT_CONNECT_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            logger.warning("Таймаут подключения Telegram при verify_code")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
+        try:
+            await asyncio.wait_for(
+                client.sign_in(
+                    phone=normalized_phone,
+                    code=code.strip(),
+                    phone_code_hash=phone_code_hash,
+                ),
+                timeout=TG_IMPORT_AUTH_TIMEOUT_SECONDS,
             )
-            signed_in = True
+            needs_logout_and_delete = True
+        except TimeoutError as exc:
+            needs_logout_and_delete = True
+            logger.warning("Таймаут sign_in по коду Telegram")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
+        except asyncio.CancelledError:
+            needs_logout_and_delete = True
+            raise
         except Exception as exc:
             name = _exc_name(exc)
             if name == "SessionPasswordNeededError":
@@ -310,7 +367,11 @@ async def verify_telegram_code(
             raise TelegramImportAuthError(MSG_TG_INVALID_CODE) from exc
 
         # Авторизация прошла: log_out() и удаление handshake гарантируются в finally.
-        entries, skipped, truncated = await _fetch_public_channels_from_client(client)
+        try:
+            entries, skipped, truncated = await _fetch_public_channels_from_client(client)
+        except TimeoutError as exc:
+            logger.warning("Таймаут чтения диалогов Telegram при verify_code")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
         return TelegramImportResult(
             status="completed",
             items=entries,
@@ -318,13 +379,13 @@ async def verify_telegram_code(
             truncated=truncated,
         )
     finally:
-        if signed_in:
-            try:
-                await _safe_logout_and_disconnect(client)
-            finally:
-                await delete_tg_handshake(handshake_id=handshake_id)
-        else:
-            await _safe_disconnect(client)
+        await asyncio.shield(
+            _finalize_telegram_session(
+                client,
+                handshake_id=handshake_id,
+                logout_and_delete=needs_logout_and_delete,
+            )
+        )
 
 
 async def verify_telegram_password(
@@ -352,13 +413,27 @@ async def verify_telegram_password(
 
     string_session = str(stored.get("string_session") or "")
 
-    signed_in = False
+    needs_logout_and_delete = False
     client = factory(api_id, api_hash, string_session)
-    await client.connect()
     try:
         try:
-            await client.sign_in(password=password)
-            signed_in = True
+            await asyncio.wait_for(client.connect(), timeout=TG_IMPORT_CONNECT_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            logger.warning("Таймаут подключения Telegram при verify_password")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
+        try:
+            await asyncio.wait_for(
+                client.sign_in(password=password),
+                timeout=TG_IMPORT_AUTH_TIMEOUT_SECONDS,
+            )
+            needs_logout_and_delete = True
+        except TimeoutError as exc:
+            needs_logout_and_delete = True
+            logger.warning("Таймаут sign_in по 2FA паролю Telegram")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
+        except asyncio.CancelledError:
+            needs_logout_and_delete = True
+            raise
         except Exception as exc:
             name = _exc_name(exc)
             if name == "FloodWaitError":
@@ -373,7 +448,11 @@ async def verify_telegram_password(
             await delete_tg_handshake(handshake_id=handshake_id)
             raise TelegramImportAuthError(MSG_TG_INVALID_PASSWORD) from exc
 
-        entries, skipped, truncated = await _fetch_public_channels_from_client(client)
+        try:
+            entries, skipped, truncated = await _fetch_public_channels_from_client(client)
+        except TimeoutError as exc:
+            logger.warning("Таймаут чтения диалогов Telegram при verify_password")
+            raise ImportSessionUnavailableError(MSG_TG_TIMEOUT) from exc
         return TelegramImportResult(
             status="completed",
             items=entries,
@@ -381,13 +460,13 @@ async def verify_telegram_password(
             truncated=truncated,
         )
     finally:
-        if signed_in:
-            try:
-                await _safe_logout_and_disconnect(client)
-            finally:
-                await delete_tg_handshake(handshake_id=handshake_id)
-        else:
-            await _safe_disconnect(client)
+        await asyncio.shield(
+            _finalize_telegram_session(
+                client,
+                handshake_id=handshake_id,
+                logout_and_delete=needs_logout_and_delete,
+            )
+        )
 
 
 async def cancel_telegram_import(*, handshake_id: str, user_id: int, secret: str) -> None:

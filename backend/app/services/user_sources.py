@@ -507,12 +507,20 @@ def update_source(
     if enabled is not None:
         if enabled and not link.enabled:
             _lock_user_for_update(session, user_id)
-            max_active = get_settings().max_active_sources_per_user
-            active_count = _count_active_sources(session, user_id)
-            if active_count >= max_active:
+            with session.no_autoflush:
+                fresh_enabled = session.scalar(
+                    select(UserSource.enabled).where(UserSource.id == link.id)
+                )
+            if fresh_enabled is None:
                 session.rollback()
-                raise SourceQuotaExceededError(max_active=max_active, active_count=active_count)
-            changed_to_enabled = True
+                raise UnknownSourceLinkError(source_id)
+            if not fresh_enabled:
+                max_active = get_settings().max_active_sources_per_user
+                active_count = _count_active_sources(session, user_id)
+                if active_count >= max_active:
+                    session.rollback()
+                    raise SourceQuotaExceededError(max_active=max_active, active_count=active_count)
+                changed_to_enabled = True
         link.enabled = enabled
 
     if relinked:

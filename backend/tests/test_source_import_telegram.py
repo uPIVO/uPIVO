@@ -360,3 +360,139 @@ def test_telegram_max_3_attempts_and_flood_wait(tg_env):
         assert f"{TG_HANDSHAKE_PREFIX}{hid_f}" not in redis.store
 
     asyncio.run(run())
+
+
+def test_telegram_import_sign_in_timeout_triggers_logout_and_handshake_delete(tg_env, monkeypatch):
+    """Регрессия: при таймауте sign_in выполняется best-effort log_out и удаление handshake."""
+    from app.services.source_import import telegram_import
+
+    monkeypatch.setattr(telegram_import, "TG_IMPORT_AUTH_TIMEOUT_SECONDS", 0.05)
+    redis, settings, secret = tg_env
+
+    class _SlowSignInClient(FakeTelegramClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.disconnect_calls = 0
+
+        async def sign_in(self, **_kwargs):
+            await asyncio.sleep(5)
+
+        async def disconnect(self) -> None:
+            self.disconnect_calls += 1
+            await super().disconnect()
+
+    start_client = FakeTelegramClient()
+    slow_client = _SlowSignInClient()
+
+    async def run():
+        hid = await start_telegram_import(
+            phone="+79991234567",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=lambda *_a: start_client,
+        )
+        with pytest.raises(
+            telegram_import.ImportSessionUnavailableError,
+            match="не ответил вовремя",
+        ):
+            await verify_telegram_code(
+                handshake_id=hid,
+                phone="+79991234567",
+                code="12345",
+                user_id=10,
+                secret=secret,
+                settings=settings,
+                client_factory=lambda *_a: slow_client,
+            )
+        return hid
+
+    hid = asyncio.run(run())
+    assert slow_client.log_out_calls == 1
+    assert slow_client.disconnect_calls == 1
+    assert f"{TG_HANDSHAKE_PREFIX}{hid}" not in redis.store
+
+
+def test_telegram_import_cancelled_error_shields_logout_and_handshake_delete(tg_env):
+    """Регрессия: при CancelledError во время iter_dialogs shield завершает log_out и delete."""
+    redis, settings, secret = tg_env
+    entered_dialogs = asyncio.Event()
+    logout_finished = asyncio.Event()
+
+    class _CancelDuringDialogsClient(FakeTelegramClient):
+        async def iter_dialogs(self):
+            entered_dialogs.set()
+            await asyncio.sleep(5)
+            yield SimpleNamespace(entity=None)
+
+        async def log_out(self) -> None:
+            await asyncio.sleep(0.02)
+            self.log_out_calls += 1
+            logout_finished.set()
+
+    start_client = FakeTelegramClient()
+    cancel_client = _CancelDuringDialogsClient()
+
+    async def run():
+        hid = await start_telegram_import(
+            phone="+79991234567",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=lambda *_a: start_client,
+        )
+        task = asyncio.create_task(
+            verify_telegram_code(
+                handshake_id=hid,
+                phone="+79991234567",
+                code="12345",
+                user_id=10,
+                secret=secret,
+                settings=settings,
+                client_factory=lambda *_a: cancel_client,
+            )
+        )
+        await entered_dialogs.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return hid
+
+    hid = asyncio.run(run())
+    assert logout_finished.is_set()
+    assert cancel_client.log_out_calls == 1
+    assert cancel_client.disconnected is True
+    assert f"{TG_HANDSHAKE_PREFIX}{hid}" not in redis.store
+
+
+def test_telegram_import_caps_scanned_dialogs_at_limit(tg_env, monkeypatch):
+    """Регрессия: iter_dialogs останавливается по верхнему лимиту просмотренных диалогов."""
+    from app.services.source_import import telegram_import
+
+    monkeypatch.setattr(telegram_import, "MAX_TELEGRAM_SCANNED_DIALOGS", 5)
+    redis, settings, secret = tg_env
+    dialogs = [TgUser(id=i, first_name=f"User{i}") for i in range(10)]
+    fake_client = FakeTelegramClient(dialogs=dialogs)
+
+    async def run():
+        hid = await start_telegram_import(
+            phone="+79991234567",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=lambda *_a: fake_client,
+        )
+        return await verify_telegram_code(
+            handshake_id=hid,
+            phone="+79991234567",
+            code="12345",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=lambda *_a: fake_client,
+        )
+
+    res = asyncio.run(run())
+    assert res.status == "completed"
+    assert res.truncated is True
+    assert res.skipped_non_channel_count == 5

@@ -129,6 +129,15 @@ def test_hash_phone_normalizes_formatting_and_rejects_invalid():
         hash_phone("abc")
 
 
+def test_hash_phone_uses_keyed_hmac_not_unsalted_sha256():
+    unsalted = hashlib.sha256(b"+79991234567").hexdigest()
+    h1 = hash_phone("+79991234567", secret="secret-one-at-least-32-characters-long")
+    h2 = hash_phone("+79991234567", secret="secret-two-at-least-32-characters-long")
+    assert h1 != unsalted
+    assert h1 != h2
+    assert h1 == hash_phone("+7 (999) 123-45-67", secret="secret-one-at-least-32-characters-long")
+
+
 @pytest.mark.parametrize(
     "bad_return_to",
     [

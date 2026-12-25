@@ -106,6 +106,7 @@ function CandidateAvatar({
         src={candidate.avatar_url}
         alt=""
         loading="lazy"
+        referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
         className="size-9 shrink-0 rounded-full border border-border-hairline bg-surface-subtle object-cover"
       />
@@ -355,15 +356,21 @@ export function PlatformSourcePicker({
 
   const isOAuthPlatform = isAccountImportPlatform(platform);
   const oauthEnabled = isOAuthPlatform
-    ? capabilities !== null
-      ? platform === 'youtube'
-        ? capabilities.youtube_oauth
-        : capabilities.reddit_oauth
-      : Boolean(onStartOAuth)
+    ? isGuest
+      ? true
+      : capabilities !== null
+        ? platform === 'youtube'
+          ? capabilities.youtube_oauth
+          : capabilities.reddit_oauth
+        : Boolean(onStartOAuth)
     : false;
   const showOAuthCard = isOAuthPlatform && oauthEnabled && !importSession;
 
-  const telegramAccountEnabled = capabilities ? capabilities.telegram_mtproto : true;
+  const telegramAccountEnabled = isGuest
+    ? true
+    : capabilities
+      ? capabilities.telegram_mtproto
+      : true;
 
   const filteredImportCandidates = useMemo(() => {
     if (!importSession) {
@@ -714,15 +721,41 @@ export function PlatformSourcePicker({
               hidden={activeTelegramTab !== 'folder'}
             >
               {activeTelegramTab === 'folder' && (
-                <TelegramFolderImportPanel
-                  defaultExpanded
-                  isGuest={isGuest}
-                  onRequestAuth={onRequestAuth}
-                  onLoadFolder={onLoadTelegramFolder ?? (() => undefined)}
-                  loading={telegramFolderLoading}
-                  error={telegramFolderError}
-                  result={telegramFolderResult}
-                />
+                <div className="flex flex-col gap-3">
+                  <TelegramFolderImportPanel
+                    defaultExpanded
+                    isGuest={isGuest}
+                    onRequestAuth={onRequestAuth}
+                    onLoadFolder={onLoadTelegramFolder ?? (() => undefined)}
+                    loading={telegramFolderLoading}
+                    error={telegramFolderError}
+                    result={telegramFolderResult}
+                  />
+                  {isLimitReached &&
+                    telegramFolderResult &&
+                    telegramFolderResult.candidates.length > 0 && (
+                      <InfoBanner
+                        tone="warning"
+                        description={`Достигнут лимит ${maxActive} источников. Снимите лишние галочки, чтобы добавить новые.`}
+                      />
+                    )}
+                  {telegramFolderResult &&
+                    (telegramFolderResult.candidates.length > 0 ? (
+                      <CandidateList
+                        candidates={telegramFolderResult.candidates}
+                        selectedSet={selectedSet}
+                        isLimitReached={isLimitReached}
+                        platform={platform}
+                        onToggleCandidate={onToggleCandidate}
+                      />
+                    ) : (
+                      <EmptyState
+                        variant="sources"
+                        title="Публичных каналов не найдено"
+                        description="В этой папке нет публичных каналов, которые можно добавить."
+                      />
+                    ))}
+                </div>
               )}
             </div>
 

@@ -27,6 +27,7 @@ import { enterDemoMode, exitDemoMode } from '@/store/authSlice';
 import {
   selectAuthMode,
   selectAuthSession,
+  selectIsLiveGuest,
   selectSourcesItems,
   selectSourcesQuota,
 } from '@/store/selectors';
@@ -61,9 +62,11 @@ export function OnboardingSourcesPage() {
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
   const authMode = useAppSelector(selectAuthMode);
+  const isLiveGuest = useAppSelector(selectIsLiveGuest);
   const authSources = useAppSelector(selectSourcesItems);
   const quota = useAppSelector(selectSourcesQuota);
   const isGuest = !session;
+  const isUnregisteredGuest = isGuest || isLiveGuest;
 
   const [guestSources, setGuestSources] = useState<GuestSource[]>(() =>
     isGuest ? loadGuestState().sources : [],
@@ -140,6 +143,7 @@ export function OnboardingSourcesPage() {
 
   const discovery = usePlatformDiscovery({
     isGuest,
+    isUnregisteredGuest,
     userId: session?.userId,
     activeSources,
     maxActive,
@@ -381,21 +385,21 @@ export function OnboardingSourcesPage() {
           error={discovery.error}
           noticeMessage={discovery.searchNotice}
           onRetry={discovery.handleRetry}
-          isGuest={isGuest}
+          isGuest={isUnregisteredGuest}
           onRequestAuth={() => {
-            if (isGuest) {
+            if (isUnregisteredGuest) {
               setGuestPromptOpen(true);
             } else {
               navigate('/login');
             }
           }}
           onLoadTelegramFolder={
-            isGuest ? undefined : discovery.handleLoadTelegramFolder
+            isUnregisteredGuest ? undefined : discovery.handleLoadTelegramFolder
           }
           telegramFolderLoading={discovery.folderLoading}
           telegramFolderError={discovery.folderError}
           telegramFolderResult={discovery.folderResult}
-          capabilities={isGuest ? null : discovery.capabilities}
+          capabilities={isUnregisteredGuest ? null : discovery.capabilities}
           oauthStarting={discovery.oauthStarting}
           onStartOAuth={(platform) => {
             void discovery.startOAuth(platform, '/onboarding/sources');

@@ -178,3 +178,129 @@ def test_folder_import_flood_wait_error(monkeypatch) -> None:
     )
     with pytest.raises(TelegramDiscoveryFloodWaitError, match=MSG_TELEGRAM_FLOOD_WAIT):
         asyncio.run(provider.import_telegram_folder("https://t.me/addlist/techpack"))
+
+
+def test_telegram_flood_wait_circuit_breaker_blocks_without_connecting(monkeypatch) -> None:
+    """Регрессия: после FloodWaitError circuit-breaker блокирует запросы без коннекта."""
+    cache_store: dict[str, tuple[dict, int]] = {}
+    monkeypatch.setattr(
+        telegram_provider,
+        "cache_get_json",
+        lambda key: cache_store[key][0] if key in cache_store else None,
+    )
+    monkeypatch.setattr(
+        telegram_provider,
+        "cache_set_json",
+        lambda key, val, *, ttl_seconds: cache_store.__setitem__(key, (val, ttl_seconds)),
+    )
+
+    connect_calls = 0
+
+    def factory(*_args):
+        nonlocal connect_calls
+        connect_calls += 1
+        return _FakeClient(exc=_FakeFloodWaitError(45))
+
+    settings = Settings(
+        telegram_api_id="12345",
+        telegram_api_hash=SecretStr("abcdef"),
+        telegram_discovery_session=SecretStr("DISCOVERY_SESSION"),
+    )
+    provider = TelegramDiscoveryProvider(settings=settings, client_factory=factory)
+
+    with pytest.raises(TelegramDiscoveryFloodWaitError):
+        asyncio.run(provider.import_telegram_folder("https://t.me/addlist/techpack"))
+    assert connect_calls == 1
+    assert telegram_provider.TG_FLOOD_WAIT_CACHE_KEY in cache_store
+    assert cache_store[telegram_provider.TG_FLOOD_WAIT_CACHE_KEY][1] == 45
+
+    # Повторный import_telegram_folder не создаёт клиента и не коннектится
+    with pytest.raises(TelegramDiscoveryFloodWaitError):
+        asyncio.run(provider.import_telegram_folder("https://t.me/addlist/otherpack"))
+    assert connect_calls == 1
+
+    # Поиск также возвращает degraded каталог без обращения к Telegram
+    res = asyncio.run(provider.search("habr"))
+    assert res.degraded is True
+    assert res.message == MSG_TELEGRAM_FLOOD_WAIT
+    assert connect_calls == 1
+
+
+def test_telegram_discovery_timeout_releases_lock_and_degrades(monkeypatch) -> None:
+    """Регрессия: таймаут connect/request вызывает disconnect, освобождает lock и деградирует."""
+    from app.core.rate_limit import RateLimitResult
+
+    monkeypatch.setattr(telegram_provider, "cache_get_json", lambda _k: None)
+    monkeypatch.setattr(telegram_provider, "cache_set_json", lambda *_a, **_kw: None)
+    monkeypatch.setattr(telegram_provider, "TG_DISCOVERY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        telegram_provider,
+        "check_rate_limit",
+        lambda *_a, **_kw: RateLimitResult(allowed=True, retry_after_seconds=0, count=1),
+    )
+
+    class _HangingClient:
+        def __init__(self, *, hang_on_connect: bool) -> None:
+            self.hang_on_connect = hang_on_connect
+            self.disconnected = False
+
+        async def connect(self) -> None:
+            if self.hang_on_connect:
+                await asyncio.sleep(5)
+
+        async def disconnect(self) -> None:
+            self.disconnected = True
+
+        async def __call__(self, _req):
+            await asyncio.sleep(5)
+
+    settings = Settings(
+        telegram_api_id="12345",
+        telegram_api_hash=SecretStr("abcdef"),
+        telegram_discovery_session=SecretStr("DISCOVERY_SESSION"),
+    )
+
+    c1 = _HangingClient(hang_on_connect=True)
+    provider1 = TelegramDiscoveryProvider(settings=settings, client_factory=lambda *_: c1)
+    search_res = asyncio.run(provider1.search("habr"))
+    assert search_res.degraded is True
+    assert c1.disconnected is True
+    assert not telegram_provider._DISCOVERY_LOCK.locked()
+
+    c2 = _HangingClient(hang_on_connect=False)
+    provider2 = TelegramDiscoveryProvider(settings=settings, client_factory=lambda *_: c2)
+    with pytest.raises(TelegramDiscoveryUnavailableError):
+        asyncio.run(provider2.import_telegram_folder("https://t.me/addlist/hangpack"))
+    assert c2.disconnected is True
+    assert not telegram_provider._DISCOVERY_LOCK.locked()
+
+
+def test_telegram_live_search_global_rate_limit_degrades(monkeypatch) -> None:
+    """Регрессия: превышение глобального rate limit на live SearchRequest не коннектится."""
+    from app.core.rate_limit import RateLimitResult
+
+    monkeypatch.setattr(telegram_provider, "cache_get_json", lambda _k: None)
+    monkeypatch.setattr(telegram_provider, "cache_set_json", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        telegram_provider,
+        "check_rate_limit",
+        lambda *_a, **_kw: RateLimitResult(allowed=False, retry_after_seconds=30, count=16),
+    )
+
+    called = False
+
+    def factory(*_args):
+        nonlocal called
+        called = True
+        return _FakeClient()
+
+    settings = Settings(
+        telegram_api_id="12345",
+        telegram_api_hash=SecretStr("abcdef"),
+        telegram_discovery_session=SecretStr("DISCOVERY_SESSION"),
+    )
+    provider = TelegramDiscoveryProvider(settings=settings, client_factory=factory)
+    res = asyncio.run(provider.search("habr"))
+    assert res.degraded is True
+    assert res.message == MSG_TELEGRAM_FLOOD_WAIT
+    assert called is False

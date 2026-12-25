@@ -354,3 +354,45 @@ def test_oauth_complete_route_happy_path_returns_signed_candidates(oauth_setting
         json={"code": "auth-code-ok", "state": state_nonce},
     )
     assert replay.status_code == 404
+
+
+def test_reddit_oauth_normalizes_canonical_url_lowercase_with_trailing_slash(oauth_settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == REDDIT_TOKEN_URL:
+            return httpx.Response(200, json={"access_token": "rd-tok"})
+        if url.startswith(REDDIT_SUBREDDITS_URL):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "children": [
+                            {
+                                "data": {
+                                    "display_name": "FastAPI",
+                                    "title": "FastAPI Community",
+                                    "over18": False,
+                                    "subscribers": 12345,
+                                }
+                            }
+                        ],
+                        "after": None,
+                    }
+                },
+            )
+        if url == REDDIT_REVOKE_URL:
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            return await fetch_reddit_subscriptions(
+                code="rd-code",
+                settings=oauth_settings,
+                http_client=http_client,
+            )
+
+    result = asyncio.run(run())
+    assert len(result.items) == 1
+    assert result.items[0].external_id == "fastapi"
+    assert result.items[0].canonical_url == "https://www.reddit.com/r/fastapi/"

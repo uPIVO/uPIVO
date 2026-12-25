@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -13,8 +14,12 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from app.core.config import get_settings
+
 _HKDF_SALT = b"upivo:source-import:tg-handshake:salt:v1"
 _HKDF_INFO = b"upivo:source-import:tg-handshake:fernet:v1"
+_PHONE_HKDF_SALT = b"upivo:source-import:phone-hash:salt:v1"
+_PHONE_HKDF_INFO = b"upivo:source-import:phone-hash:hmac:v1"
 _PHONE_NON_DIGIT_RE = re.compile(r"[^\d+]")
 
 
@@ -68,10 +73,27 @@ def normalize_phone(phone: str) -> str:
     return f"+{digits}"
 
 
-def hash_phone(phone: str) -> str:
-    """Возвращает SHA-256 hex-дайджест нормализованного номера телефона."""
+def _derive_phone_hmac_key(secret: str) -> bytes:
+    """Выводит отдельный 32-байтовый ключ HMAC-SHA256 для хеширования телефонов."""
+    if not secret or not secret.strip():
+        raise ValueError("Секрет для HKDF не может быть пустым")
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_PHONE_HKDF_SALT,
+        info=_PHONE_HKDF_INFO,
+    )
+    return hkdf.derive(secret.encode("utf-8"))
+
+
+def hash_phone(phone: str, *, secret: str | None = None) -> str:
+    """Возвращает keyed HMAC-SHA256 hex-дайджест нормализованного номера телефона."""
     normalized = normalize_phone(phone)
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    raw_secret = (
+        secret if secret is not None else get_settings().auth_token_secret.get_secret_value()
+    )
+    key = _derive_phone_hmac_key(raw_secret)
+    return hmac.new(key, normalized.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def generate_pkce_pair() -> tuple[str, str]:

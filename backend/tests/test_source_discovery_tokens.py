@@ -129,3 +129,32 @@ def test_malformed_tokens_rejected() -> None:
     for bad in ("", "no-dot", "a.b.c", ".sig", "payload."):
         with pytest.raises(InvalidCandidateTokenError):
             verify_candidate_token(bad, secret=SECRET, allowed_scopes={"public"})
+
+
+def test_candidate_token_uses_hkdf_domain_separation_not_raw_secret() -> None:
+    import hashlib
+    import hmac
+
+    now = 1_700_000_000
+    token = sign_candidate_token(
+        platform=SourceType.HABR,
+        external_id="habr:hub:python",
+        canonical_url="https://habr.com/ru/rss/hubs/python/articles/",
+        title="Python",
+        scope="public",
+        secret=SECRET,
+        now=now,
+    )
+    encoded_payload, sig = token.split(".")
+    raw_hmac_sig = (
+        base64.urlsafe_b64encode(
+            hmac.new(
+                SECRET.encode("utf-8"),
+                encoded_payload.encode("ascii"),
+                hashlib.sha256,
+            ).digest()
+        )
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    assert sig != raw_hmac_sig

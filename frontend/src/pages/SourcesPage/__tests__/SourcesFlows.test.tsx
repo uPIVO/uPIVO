@@ -13,7 +13,7 @@ import {
 import { BrokenSourcePage } from '@/pages/BrokenSourcePage/BrokenSourcePage';
 import { SourcesPage } from '@/pages/SourcesPage/SourcesPage';
 import { createAppStore } from '@/store';
-import { enterDemoMode, loginThunk } from '@/store/authSlice';
+import { checkSessionThunk, enterDemoMode, loginThunk } from '@/store/authSlice';
 import { setSources } from '@/store/sourcesSlice';
 import { axiosResponse } from '@/test/httpMock';
 import {
@@ -991,5 +991,76 @@ describe('Sources and BrokenSource flows', () => {
       screen.getByRole('button', { name: 'Включить источник Disabled Overflow' }),
     );
     expect(await screen.findByText(quotaMessage)).toBeInTheDocument();
+  });
+
+  it('treats guest_live session as unregistered guest: skips /capabilities and opens GuestRegisterPromptDialog on OAuth card click', async () => {
+    const user = userEvent.setup();
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'GET' && config.url === '/api/users/77/sources') {
+          return Promise.resolve(axiosResponse([]));
+        }
+        if (
+          config.method === 'GET' &&
+          config.url === '/api/users/77/sources/quota'
+        ) {
+          return Promise.resolve(
+            axiosResponse({ active_count: 0, max_active: 20, remaining: 20 }),
+          );
+        }
+        if (
+          config.method === 'GET' &&
+          config.url?.startsWith('/api/source-discovery/catalog')
+        ) {
+          return Promise.resolve(
+            axiosResponse({ categories: [], items: [] }),
+          );
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
+
+    const store = createAppStore();
+    const requestId = 'guest-live-init';
+    store.dispatch({
+      type: checkSessionThunk.pending.type,
+      meta: { requestId },
+    });
+    store.dispatch({
+      type: checkSessionThunk.fulfilled.type,
+      payload: { userId: 77, email: null, isGuest: true },
+      meta: { requestId },
+    });
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    // Open platform selector -> YouTube picker
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: /YouTube/i }));
+
+    // OAuth card must be visible for guest_live
+    const oauthCard = await screen.findByRole('button', {
+      name: /Загрузить мои подписки YouTube/i,
+    });
+    expect(oauthCard).toBeInTheDocument();
+
+    // Clicking OAuth card must open GuestRegisterPromptDialog
+    await user.click(oauthCard);
+    expect(await screen.findByText('Нужен аккаунт Upivo')).toBeInTheDocument();
+
+    // Must NOT call /api/source-import/capabilities
+    const capabilitiesCalls = requestSpy.mock.calls.filter(
+      ([cfg]) => cfg.url === '/api/source-import/capabilities',
+    );
+    expect(capabilitiesCalls).toHaveLength(0);
   });
 });

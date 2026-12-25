@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import check_rate_limit
 from app.models.enums import SourceType
 from app.services.source_discovery.base import (
     DiscoverySearchResult,
@@ -28,6 +29,12 @@ logger = logging.getLogger(__name__)
 TELEGRAM_ADDLIST_HOSTS = frozenset({"t.me", "telegram.me"})
 _ADDLIST_PATH_RE = re.compile(r"^/addlist/([A-Za-z0-9_-]{3,64})/?$")
 _CHANNEL_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+TG_FLOOD_WAIT_CACHE_KEY = "discovery:tg:flood_wait"
+TG_DISCOVERY_TIMEOUT_SECONDS = 10.0
+TG_DISCOVERY_DISCONNECT_TIMEOUT_SECONDS = 5.0
+TG_LIVE_SEARCH_GLOBAL_RATE_LIMIT_PER_MIN = 15
+TG_LIVE_SEARCH_RATE_LIMIT_KEY = "rl:discovery:tg:live_search:global"
 
 MSG_INVALID_FOLDER_URL = (
     "Укажите корректную ссылку на папку Telegram вида https://t.me/addlist/..."
@@ -155,6 +162,25 @@ def _flood_wait_seconds(exc: BaseException) -> int:
         return 60
 
 
+def _get_flood_wait_retry_after() -> int | None:
+    cached = cache_get_json(TG_FLOOD_WAIT_CACHE_KEY)
+    if isinstance(cached, dict):
+        try:
+            return max(1, int(cached.get("retry_after_seconds") or 60))
+        except (ValueError, TypeError):
+            return 60
+    return None
+
+
+def _set_flood_wait(retry_after_seconds: int) -> None:
+    ttl = max(1, int(retry_after_seconds))
+    cache_set_json(
+        TG_FLOOD_WAIT_CACHE_KEY,
+        {"retry_after_seconds": ttl},
+        ttl_seconds=ttl,
+    )
+
+
 def _dedupe_entries(entries: list[RawCatalogEntry], limit: int) -> list[RawCatalogEntry]:
     result: list[RawCatalogEntry] = []
     seen: set[str] = set()
@@ -238,6 +264,25 @@ class TelegramDiscoveryProvider:
                 message=MSG_TELEGRAM_CATALOG_FALLBACK,
             )
 
+        if _get_flood_wait_retry_after() is not None:
+            return DiscoverySearchResult(
+                items=catalog_hits,
+                degraded=True,
+                message=MSG_TELEGRAM_FLOOD_WAIT,
+            )
+
+        rl = check_rate_limit(
+            TG_LIVE_SEARCH_RATE_LIMIT_KEY,
+            limit=TG_LIVE_SEARCH_GLOBAL_RATE_LIMIT_PER_MIN,
+            window_seconds=60,
+        )
+        if not rl.allowed:
+            return DiscoverySearchResult(
+                items=catalog_hits,
+                degraded=True,
+                message=MSG_TELEGRAM_FLOOD_WAIT,
+            )
+
         try:
             live_hits = await self._search_telethon(creds, norm, limit=limit)
         except TelegramDiscoveryFloodWaitError:
@@ -271,21 +316,42 @@ class TelegramDiscoveryProvider:
     ) -> list[RawCatalogEntry]:
         from telethon.tl.functions.contacts import SearchRequest
 
+        retry_after = _get_flood_wait_retry_after()
+        if retry_after is not None:
+            raise TelegramDiscoveryFloodWaitError(
+                MSG_TELEGRAM_FLOOD_WAIT,
+                retry_after_seconds=retry_after,
+            )
+
         api_id, api_hash, session_str = creds
         async with _DISCOVERY_LOCK:
             client = self._build_client(api_id, api_hash, session_str)
-            await client.connect()
             try:
-                response = await client(SearchRequest(q=query, limit=min(max(limit, 1), 25)))
+                await asyncio.wait_for(
+                    client.connect(),
+                    timeout=TG_DISCOVERY_TIMEOUT_SECONDS,
+                )
+                response = await asyncio.wait_for(
+                    client(SearchRequest(q=query, limit=min(max(limit, 1), 25))),
+                    timeout=TG_DISCOVERY_TIMEOUT_SECONDS,
+                )
             except Exception as exc:
                 if _is_flood_wait_error(exc):
+                    wait_seconds = _flood_wait_seconds(exc)
+                    _set_flood_wait(wait_seconds)
                     raise TelegramDiscoveryFloodWaitError(
                         MSG_TELEGRAM_FLOOD_WAIT,
-                        retry_after_seconds=_flood_wait_seconds(exc),
+                        retry_after_seconds=wait_seconds,
                     ) from exc
                 raise
             finally:
-                await client.disconnect()
+                try:
+                    await asyncio.wait_for(
+                        client.disconnect(),
+                        timeout=TG_DISCOVERY_DISCONNECT_TIMEOUT_SECONDS,
+                    )
+                except Exception:
+                    pass
 
         chats = getattr(response, "chats", None) or []
         entries: list[RawCatalogEntry] = []
@@ -334,17 +400,32 @@ class TelegramDiscoveryProvider:
     ) -> TelegramFolderImportResult:
         from telethon.tl.functions.chatlists import CheckChatlistInviteRequest
 
+        retry_after = _get_flood_wait_retry_after()
+        if retry_after is not None:
+            raise TelegramDiscoveryFloodWaitError(
+                MSG_TELEGRAM_FLOOD_WAIT,
+                retry_after_seconds=retry_after,
+            )
+
         api_id, api_hash, session_str = creds
         async with _DISCOVERY_LOCK:
             client = self._build_client(api_id, api_hash, session_str)
-            await client.connect()
             try:
-                invite = await client(CheckChatlistInviteRequest(slug=slug))
+                await asyncio.wait_for(
+                    client.connect(),
+                    timeout=TG_DISCOVERY_TIMEOUT_SECONDS,
+                )
+                invite = await asyncio.wait_for(
+                    client(CheckChatlistInviteRequest(slug=slug)),
+                    timeout=TG_DISCOVERY_TIMEOUT_SECONDS,
+                )
             except Exception as exc:
                 if _is_flood_wait_error(exc):
+                    wait_seconds = _flood_wait_seconds(exc)
+                    _set_flood_wait(wait_seconds)
                     raise TelegramDiscoveryFloodWaitError(
                         MSG_TELEGRAM_FLOOD_WAIT,
-                        retry_after_seconds=_flood_wait_seconds(exc),
+                        retry_after_seconds=wait_seconds,
                     ) from exc
                 exc_name = type(exc).__name__
                 not_found_errors = {
@@ -357,7 +438,13 @@ class TelegramDiscoveryProvider:
                 logger.warning("Telegram folder import failed: %s", exc_name)
                 raise TelegramDiscoveryUnavailableError(MSG_TELEGRAM_DISCOVERY_UNAVAILABLE) from exc
             finally:
-                await client.disconnect()
+                try:
+                    await asyncio.wait_for(
+                        client.disconnect(),
+                        timeout=TG_DISCOVERY_DISCONNECT_TIMEOUT_SECONDS,
+                    )
+                except Exception:
+                    pass
 
         raw_title = getattr(invite, "title", None)
         if hasattr(raw_title, "text"):

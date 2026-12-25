@@ -28,6 +28,7 @@ import { useAppDispatch, useAppSelector } from '@/store';
 import {
   selectAuthSession,
   selectIsDemoMode,
+  selectIsLiveGuest,
   selectSourcesError,
   selectSourcesItems,
   selectSourcesLoading,
@@ -103,6 +104,8 @@ export function SourcesPage() {
 
   const session = useAppSelector(selectAuthSession);
   const isGuest = useAppSelector(selectIsDemoMode);
+  const isLiveGuest = useAppSelector(selectIsLiveGuest);
+  const isUnregisteredGuest = isGuest || isLiveGuest;
   const sources = useAppSelector(selectSourcesItems);
   const quota = useAppSelector(selectSourcesQuota);
   const loading = useAppSelector(selectSourcesLoading);
@@ -163,6 +166,7 @@ export function SourcesPage() {
 
   const discovery = usePlatformDiscovery({
     isGuest,
+    isUnregisteredGuest,
     userId: session?.userId,
     activeSources,
     maxActive,
@@ -580,21 +584,21 @@ export function SourcesPage() {
           error={discovery.error}
           noticeMessage={discovery.searchNotice}
           onRetry={discovery.handleRetry}
-          isGuest={isGuest}
+          isGuest={isUnregisteredGuest}
           onRequestAuth={() => {
-            if (isGuest) {
+            if (isUnregisteredGuest) {
               setGuestPromptOpen(true);
             } else {
               navigate('/login');
             }
           }}
           onLoadTelegramFolder={
-            isGuest ? undefined : discovery.handleLoadTelegramFolder
+            isUnregisteredGuest ? undefined : discovery.handleLoadTelegramFolder
           }
           telegramFolderLoading={discovery.folderLoading}
           telegramFolderError={discovery.folderError}
           telegramFolderResult={discovery.folderResult}
-          capabilities={isGuest ? null : discovery.capabilities}
+          capabilities={isUnregisteredGuest ? null : discovery.capabilities}
           oauthStarting={discovery.oauthStarting}
           onStartOAuth={(platform) => {
             void discovery.startOAuth(platform, '/sources');

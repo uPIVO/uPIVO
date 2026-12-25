@@ -10,10 +10,15 @@ import time
 from collections.abc import Collection
 from dataclasses import dataclass
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
 from app.models.enums import SourceType
 
 CANDIDATE_TOKEN_TTL_SECONDS = 30 * 60
 EXPIRED_OR_INVALID_TOKEN_MESSAGE = "Список устарел, обновите поиск и попробуйте снова"
+_CANDIDATE_TOKEN_HKDF_SALT = b"upivo:source-discovery:candidate-token:salt:v1"
+_CANDIDATE_TOKEN_HKDF_INFO = b"upivo:source-discovery:candidate-token:v1"
 
 
 class InvalidCandidateTokenError(ValueError):
@@ -44,9 +49,21 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode((data + padding).encode("ascii"))
 
 
+def _derive_candidate_token_key(secret: str) -> bytes:
+    """Выводит отдельный 32-байтовый ключ HMAC через HKDF-SHA256 с domain separation."""
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_CANDIDATE_TOKEN_HKDF_SALT,
+        info=_CANDIDATE_TOKEN_HKDF_INFO,
+    )
+    return hkdf.derive(secret.encode("utf-8"))
+
+
 def _compute_signature(encoded_payload: str, secret: str) -> str:
+    derived_key = _derive_candidate_token_key(secret)
     digest = hmac.new(
-        secret.encode("utf-8"),
+        derived_key,
         encoded_payload.encode("ascii"),
         hashlib.sha256,
     ).digest()
@@ -96,7 +113,7 @@ def verify_candidate_token(
     now: int | None = None,
 ) -> CandidateTokenPayload:
     """Проверяет подпись, TTL и scope токена кандидата; при ошибке кидает ValueError."""
-    if not token or not isinstance(token, str) or "." not in token:
+    if not secret or not token or not isinstance(token, str) or "." not in token:
         raise InvalidCandidateTokenError()
     parts = token.split(".")
     if len(parts) != 2:

@@ -104,6 +104,7 @@ export function countActiveByPlatform(
 
 export interface UsePlatformDiscoveryOptions {
   isGuest: boolean;
+  isUnregisteredGuest?: boolean;
   userId?: number;
   activeSources: ActiveSourceRef[];
   maxActive: number;
@@ -114,6 +115,7 @@ export interface UsePlatformDiscoveryOptions {
 
 export function usePlatformDiscovery({
   isGuest,
+  isUnregisteredGuest,
   userId,
   activeSources,
   maxActive,
@@ -122,6 +124,7 @@ export function usePlatformDiscovery({
   onSyncSuccess,
 }: UsePlatformDiscoveryOptions) {
   const dispatch = useAppDispatch();
+  const isAccountImportGuest = isUnregisteredGuest ?? isGuest;
 
   const [openPlatform, setOpenPlatform] = useState<SupportedPlatform | null>(
     null,
@@ -158,11 +161,54 @@ export function usePlatformDiscovery({
   const folderAbortRef = useRef<AbortController | null>(null);
   const importSessionAbortRef = useRef<AbortController | null>(null);
   const activeSourcesRef = useRef<ActiveSourceRef[]>(activeSources);
+  const userTouchedKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
   useEffect(() => {
     activeSourcesRef.current = activeSources;
   }, [activeSources]);
+
+  useEffect(() => {
+    if (!openPlatform || saving) {
+      return;
+    }
+
+    setInitialActiveKeys((prev) => {
+      if (
+        prev.size === activeSources.length &&
+        activeSources.every((src) => {
+          const existing = prev.get(getSourceRefKey(src));
+          return existing !== undefined && existing.sourceId === src.sourceId;
+        })
+      ) {
+        return prev;
+      }
+      const next = new Map<string, ActiveSourceRef>();
+      for (const src of activeSources) {
+        next.set(getSourceRefKey(src), src);
+      }
+      return next;
+    });
+
+    setDraftMap((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const src of activeSources) {
+        const key = getSourceRefKey(src);
+        if (!next.has(key) && !userTouchedKeysRef.current.has(key)) {
+          next.set(key, {
+            key,
+            platform: src.platform,
+            canonicalUrl: src.canonicalUrl,
+            title: src.title,
+            existingSourceId: src.sourceId,
+          });
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeSources, openPlatform, saving]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -176,7 +222,7 @@ export function usePlatformDiscovery({
   }, []);
 
   useEffect(() => {
-    if (isGuest || !userId) {
+    if (isAccountImportGuest || !userId) {
       setCapabilities(GUEST_CAPABILITIES);
       return;
     }
@@ -195,7 +241,7 @@ export function usePlatformDiscovery({
     return () => {
       controller.abort();
     };
-  }, [isGuest, userId]);
+  }, [isAccountImportGuest, userId]);
 
   const loadCatalog = useCallback(
     async (platform: SupportedPlatform, category?: string) => {
@@ -279,6 +325,7 @@ export function usePlatformDiscovery({
 
   const openPicker = useCallback(
     (platform: SupportedPlatform) => {
+      userTouchedKeysRef.current = new Set();
       const nextInitial = new Map<string, ActiveSourceRef>();
       const nextDraft = new Map<string, DraftSelectionEntry>();
       for (const src of activeSources) {
@@ -316,6 +363,7 @@ export function usePlatformDiscovery({
     searchAbortRef.current?.abort();
     folderAbortRef.current?.abort();
     importSessionAbortRef.current?.abort();
+    userTouchedKeysRef.current = new Set();
     setOpenPlatform(null);
     setImportSessionLoading(false);
     setLoading(false);
@@ -329,6 +377,7 @@ export function usePlatformDiscovery({
       searchAbortRef.current?.abort();
       folderAbortRef.current?.abort();
       importSessionAbortRef.current?.abort();
+      userTouchedKeysRef.current = new Set();
 
       const nextInitial = new Map<string, ActiveSourceRef>();
       const nextDraft = new Map<string, DraftSelectionEntry>();
@@ -571,14 +620,26 @@ export function usePlatformDiscovery({
   }, [importSession]);
 
   const selectedIds = useMemo<string[]>(() => {
-    return displayedCandidates
-      .filter((candidate) => draftMap.has(getCandidateKey(candidate)))
-      .map((candidate) => candidate.external_id);
-  }, [displayedCandidates, draftMap]);
+    const ids = new Set<string>();
+    for (const candidate of displayedCandidates) {
+      if (draftMap.has(getCandidateKey(candidate))) {
+        ids.add(candidate.external_id);
+      }
+    }
+    if (openPlatform === 'telegram' && folderResult) {
+      for (const candidate of folderResult.candidates) {
+        if (draftMap.has(getCandidateKey(candidate))) {
+          ids.add(candidate.external_id);
+        }
+      }
+    }
+    return Array.from(ids);
+  }, [displayedCandidates, draftMap, folderResult, openPlatform]);
 
   const handleToggleCandidate = useCallback(
     (candidate: ImportCandidate, checked: boolean) => {
       const key = getCandidateKey(candidate);
+      userTouchedKeysRef.current.add(key);
       setDraftMap((prev) => {
         const next = new Map(prev);
         if (checked) {
