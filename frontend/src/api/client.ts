@@ -140,23 +140,40 @@ function extractErrorDetail(
   status: number,
   data: unknown,
 ): { detail: string; rawDetail?: unknown } {
-  if (typeof data === 'object' && data !== null && 'detail' in data) {
-    const detail = (data as { detail?: unknown }).detail;
-    if (typeof detail === 'string' && detail.trim()) {
-      return { detail, rawDetail: detail };
-    }
-    if (Array.isArray(detail) && detail.length > 0) {
-      const first: unknown = detail[0];
-      if (
-        typeof first === 'object' &&
-        first !== null &&
-        'msg' in first &&
-        typeof (first as { msg?: unknown }).msg === 'string' &&
-        (first as { msg: string }).msg.trim()
-      ) {
-        return { detail: (first as { msg: string }).msg, rawDetail: detail };
+  if (typeof data === 'object' && data !== null) {
+    const record = data as Record<string, unknown>;
+    if ('detail' in record) {
+      const detail = record.detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        return { detail, rawDetail: detail };
       }
-      return { detail: `Ошибка запроса (${status})`, rawDetail: detail };
+      if (Array.isArray(detail) && detail.length > 0) {
+        const first: unknown = detail[0];
+        if (
+          typeof first === 'object' &&
+          first !== null &&
+          'msg' in first &&
+          typeof (first as { msg?: unknown }).msg === 'string' &&
+          (first as { msg: string }).msg.trim()
+        ) {
+          return { detail: (first as { msg: string }).msg, rawDetail: detail };
+        }
+        return { detail: `Ошибка запроса (${status})`, rawDetail: detail };
+      }
+      if (typeof detail === 'object' && detail !== null) {
+        const nested = detail as Record<string, unknown>;
+        const nestedMessage =
+          parseNonEmptyString(nested.message) ??
+          parseNonEmptyString(nested.detail);
+        if (nestedMessage) {
+          return { detail: nestedMessage, rawDetail: detail };
+        }
+        return { detail: `Ошибка запроса (${status})`, rawDetail: detail };
+      }
+    }
+    const topLevelMessage = parseNonEmptyString(record.message);
+    if (topLevelMessage) {
+      return { detail: topLevelMessage, rawDetail: data };
     }
   }
   return { detail: `Ошибка запроса (${status})` };
@@ -177,7 +194,15 @@ function extractStructuredErrorFields(data: unknown): ApiErrorExtra {
     return {};
   }
   const record = data as Record<string, unknown>;
-  const code = parseNonEmptyString(record.code);
+  const nestedDetail =
+    typeof record.detail === 'object' &&
+    record.detail !== null &&
+    !Array.isArray(record.detail)
+      ? (record.detail as Record<string, unknown>)
+      : null;
+  const code =
+    parseNonEmptyString(record.code) ??
+    (nestedDetail ? parseNonEmptyString(nestedDetail.code) : undefined);
   const existingSourceId =
     typeof record.existing_source_id === 'number' &&
     Number.isInteger(record.existing_source_id) &&

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { Provider } from 'react-redux';
@@ -19,6 +19,11 @@ import { OnboardingSourcesPage } from '@/pages/OnboardingSourcesPage/OnboardingS
 import { WelcomePage } from '@/pages/WelcomePage/WelcomePage';
 import { createAppStore } from '@/store';
 import { loginThunk } from '@/store/authSlice';
+import {
+  setDraftEmail,
+  setDraftPassword,
+  setRegistrationFlow,
+} from '@/store/onboardingDraftSlice';
 import { axiosResponse } from '@/test/httpMock';
 import { SOURCE_ERROR_MESSAGES } from '@/utils/sourceUrl';
 
@@ -108,27 +113,37 @@ describe('Guest onboarding flow', () => {
     expect(screen.getByText('Шаг 1 из 2')).toBeInTheDocument();
     expect(
       screen.getByText(
-        'Пока ничего не добавлено. Добавьте хотя бы один источник, чтобы продолжить настройку ленты.',
+        'Пока ничего не выбрано. Нажмите на платформу выше, чтобы добавить хотя бы один источник.',
       ),
     ).toBeInTheDocument();
     const continueButton = screen.getByRole('button', { name: 'Продолжить' });
     expect(continueButton).not.toBeDisabled();
     expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
-    const urlInput = screen.getByLabelText('Ссылка на источник');
+    // Open manual fallback AddSourceSheet
+    await user.click(
+      screen.getByRole('button', { name: 'Есть прямая ссылка? Добавить вручную' }),
+    );
+    const urlInput = screen.getByLabelText('Ссылка на канал или блог');
     expect(urlInput).toHaveAttribute('type', 'text');
     expect(urlInput).toHaveAttribute('inputmode', 'url');
 
     await user.type(urlInput, 'https://vc.ru/tech');
-    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
     expect(screen.getByRole('alert')).toHaveTextContent(
       SOURCE_ERROR_MESSAGES.UNSUPPORTED_DOMAIN,
     );
-    expect(requestSpy).not.toHaveBeenCalled();
+    expect(
+      requestSpy.mock.calls.filter(
+        ([cfg]) => cfg.url !== '/api/source-import/capabilities',
+      ),
+    ).toHaveLength(0);
     expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     await user.clear(urlInput);
     await user.type(urlInput, 'https://t.me/pg_news');
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
+    expect(await screen.findByText('https://t.me/pg_news')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
     expect(await screen.findByText('Telegram · @pg_news')).toBeInTheDocument();
     expect(requestSpy).toHaveBeenCalledWith(
@@ -185,7 +200,7 @@ describe('Guest onboarding flow', () => {
     expect(store.getState().onboarding.run?.status).toBe('queued');
   });
 
-  it('enables Demo Mode button at 0 sources, skips interests with zero API calls, and hides it for authenticated users', async () => {
+  it('enables Demo Mode button at 0 sources, skips interests with zero onboarding API calls, and hides it for authenticated users', async () => {
     const user = userEvent.setup();
     const requestSpy = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
@@ -213,7 +228,11 @@ describe('Guest onboarding flow', () => {
     expect(await screen.findByText('DEMO_FEED')).toBeInTheDocument();
     expect(store.getState().auth.mode).toBe('demo');
     expect(loadGuestState().demoMode).toBe(true);
-    expect(requestSpy).not.toHaveBeenCalled();
+    expect(
+      requestSpy.mock.calls.filter(
+        ([cfg]) => cfg.url !== '/api/source-import/capabilities',
+      ),
+    ).toHaveLength(0);
     guestView.unmount();
 
     const authedStore = createAppStore();
@@ -296,24 +315,39 @@ describe('Guest onboarding flow', () => {
       </Provider>,
     );
 
-    const urlInput = screen.getByLabelText('Ссылка на источник');
+    await user.click(
+      screen.getByRole('button', { name: 'Есть прямая ссылка? Добавить вручную' }),
+    );
+    const urlInput = screen.getByLabelText('Ссылка на канал или блог');
 
     // Exact 422 detail is preserved (no generic override)
     await user.type(urlInput, 'https://www.youtube.com/@missing_channel');
-    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'YouTube-канал не найден. Проверьте ссылку на канал.',
     );
 
     // YouTube @handle resolved
-    await user.clear(urlInput);
-    await user.type(urlInput, 'https://www.youtube.com/@veritasium');
+    const retryUrlInput = await screen.findByLabelText('Ссылка на канал или блог');
+    await user.clear(retryUrlInput);
+    await user.type(retryUrlInput, 'https://www.youtube.com/@veritasium');
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
+    expect(
+      await screen.findByText('https://www.youtube.com/channel/UC1234567890123456789012'),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
     expect(await screen.findByText('YouTube · Veritasium')).toBeInTheDocument();
 
     // Habr hub resolved
-    await user.clear(urlInput);
-    await user.type(urlInput, 'habr.com/ru/hubs/python/');
+    await user.click(
+      screen.getByRole('button', { name: 'Есть прямая ссылка? Добавить вручную' }),
+    );
+    const urlInput2 = screen.getByLabelText('Ссылка на канал или блог');
+    await user.type(urlInput2, 'habr.com/ru/hubs/python/');
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
+    expect(
+      await screen.findByText('https://habr.com/ru/rss/hubs/python/articles/'),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
     expect(await screen.findByText('Habr · Habr · Python')).toBeInTheDocument();
 
@@ -362,19 +396,154 @@ describe('Guest onboarding flow', () => {
       </Provider>,
     );
 
-    const urlInput = screen.getByLabelText('Ссылка на источник');
-    await user.type(urlInput, '@disabled_guest');
-    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Этот источник уже добавлен, но отключён. Включите его повторно.',
+    await user.click(
+      screen.getByRole('button', { name: 'Есть прямая ссылка? Добавить вручную' }),
     );
+    const dialog = screen.getByRole('dialog');
+    const urlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
+    await user.type(urlInput, '@disabled_guest');
+    await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
+    expect(
+      await within(dialog).findByText('https://t.me/disabled_guest'),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Добавить источник' }));
 
-    await user.click(screen.getByRole('button', { name: 'Включить источник' }));
+    expect(
+      await within(dialog).findByText(
+        'Этот источник уже добавлен, но отключён. Включите его повторно.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Включить снова' }));
 
     const sources = getGuestSourceLinks();
     expect(sources).toHaveLength(1);
     expect(sources[0].enabled).toBe(true);
-    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('selects candidates from PlatformSourcePicker catalog and persists immediately in guestStorage', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (
+        config.method === 'GET' &&
+        config.url?.startsWith('/api/source-discovery/catalog')
+      ) {
+        return Promise.resolve(
+          axiosResponse({
+            platform: 'telegram',
+            categories: [{ slug: 'it_ai', title: 'IT и AI' }],
+            items: [
+              {
+                platform: 'telegram',
+                external_id: 'durov',
+                canonical_url: 'https://t.me/durov',
+                title: 'Pavel Durov',
+                subtitle: '@durov',
+                avatar_url: null,
+                subscribers_count: 1_200_000,
+                category: 'it_ai',
+                already_added: false,
+                existing_source_id: null,
+                candidate_token: 'tok-durov',
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAppStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/onboarding/sources']}>
+          <Routes>
+            <Route path="/onboarding/sources" element={<OnboardingSourcesPage />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(screen.getByText('Выбрано 0 / 20 источников')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Telegram/ }));
+    expect(await screen.findByText('Pavel Durov')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Готово (выбрано 1)' }));
+
+    expect(await screen.findByText('Выбрано 1 / 20 источников')).toBeInTheDocument();
+    expect(loadGuestState().sources).toHaveLength(1);
+    expect(loadGuestState().sources[0].url).toBe('https://t.me/durov');
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
+  });
+
+  it('supports deferred registration step 2 with PlatformSourcePicker updating onboardingDraftSlice and Back returning to /register', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (
+        config.method === 'GET' &&
+        config.url?.startsWith('/api/source-discovery/catalog')
+      ) {
+        return Promise.resolve(
+          axiosResponse({
+            platform: 'telegram',
+            categories: [{ slug: 'it_ai', title: 'IT и AI' }],
+            items: [
+              {
+                platform: 'telegram',
+                external_id: 'durov',
+                canonical_url: 'https://t.me/durov',
+                title: 'Pavel Durov',
+                subtitle: '@durov',
+                avatar_url: null,
+                subscribers_count: 1_200_000,
+                category: 'it_ai',
+                already_added: false,
+                existing_source_id: null,
+                candidate_token: 'tok-durov',
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAppStore();
+    store.dispatch(setRegistrationFlow(true));
+    store.dispatch(setDraftEmail('user@example.com'));
+    store.dispatch(setDraftPassword('StrongPass123'));
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/onboarding/sources']}>
+          <Routes>
+            <Route path="/onboarding/sources" element={<OnboardingSourcesPage />} />
+            <Route path="/register" element={<div>REGISTER_STEP</div>} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(screen.getByText('Шаг 2 из 3')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Открыть демо без настройки' }),
+    ).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /Telegram/ }));
+    expect(await screen.findByText('Pavel Durov')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Готово (выбрано 1)' }));
+
+    expect(await screen.findByText('Выбрано 1 / 20 источников')).toBeInTheDocument();
+    expect(store.getState().onboardingDraft.sources).toEqual([
+      { type: 'telegram', url: 'https://t.me/durov', name: 'Pavel Durov' },
+    ]);
+    // Не засоряет guestStorage
+    expect(loadGuestState().sources).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Назад' }));
+    expect(await screen.findByText('REGISTER_STEP')).toBeInTheDocument();
+    expect(store.getState().onboardingDraft.email).toBe('user@example.com');
   });
 });

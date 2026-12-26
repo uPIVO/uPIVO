@@ -70,15 +70,20 @@ describe('3-tier button hierarchy & clickable aria-disabled states', () => {
 
   it('OnboardingSourcesPage uses 3-tier hierarchy and clickable aria-disabled "Продолжить" with inline error', async () => {
     const user = userEvent.setup();
-    vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
-      axiosResponse({
-        platform: 'telegram',
-        canonical_url: 'https://t.me/dev_news',
-        external_id: 'dev_news',
-        name: '@dev_news',
-        existing_source_id: null,
-      }),
-    );
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.method === 'POST' && config.url === '/api/sources/preview') {
+        return Promise.resolve(
+          axiosResponse({
+            platform: 'telegram',
+            canonical_url: 'https://t.me/dev_news',
+            external_id: 'dev_news',
+            name: '@dev_news',
+            existing_source_id: null,
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
 
     const store = createAppStore();
     render(
@@ -95,11 +100,13 @@ describe('3-tier button hierarchy & clickable aria-disabled states', () => {
       </Provider>,
     );
 
-    // Tier 2 Secondary Accent — «Добавить источник»
-    const addButton = screen.getByRole('button', { name: 'Добавить источник' });
-    expect(addButton.className).toContain('bg-action-primary-soft');
-    expect(addButton.className).toContain('text-action-primary');
-    expect(addButton.className).toContain('border-action-primary-border');
+    // Tier 2 Secondary Accent — кнопка ручного добавления источника
+    const manualAddButton = screen.getByRole('button', {
+      name: 'Есть прямая ссылка? Добавить вручную',
+    });
+    expect(manualAddButton.className).toContain('bg-action-primary-soft');
+    expect(manualAddButton.className).toContain('text-action-primary');
+    expect(manualAddButton.className).toContain('border-action-primary-border');
 
     // Tier 3 Neutral — «Открыть демо без настройки»
     const demoButton = screen.getByRole('button', {
@@ -114,20 +121,25 @@ describe('3-tier button hierarchy & clickable aria-disabled states', () => {
     expect(continueButton.className).toContain('bg-surface-muted');
     expect(continueButton.className).not.toContain('bg-action-primary');
 
-    // Клик по неактивной «Продолжить» показывает понятное сообщение и фокусирует поле URL
+    // Клик по неактивной «Продолжить» показывает понятное сообщение и переводит фокус на выбор платформы
     await user.click(continueButton);
     expect(
       screen.getByText('Добавьте хотя бы один источник, чтобы продолжить'),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText('Ссылка на источник')).toHaveFocus();
+    expect(
+      screen.getByRole('button', { name: /Telegram/ }),
+    ).toHaveFocus();
     expect(screen.queryByText('INTERESTS_STEP')).toBeNull();
 
-    // После добавления источника кнопка становится активной оранжевой
+    // После добавления источника через AddSourceSheet кнопка становится активной оранжевой
+    await user.click(manualAddButton);
     await user.type(
-      screen.getByLabelText('Ссылка на источник'),
+      screen.getByLabelText('Ссылка на канал или блог'),
       'https://t.me/dev_news',
     );
-    await user.click(addButton);
+    await user.click(screen.getByRole('button', { name: 'Проверить ссылку' }));
+    expect(await screen.findByText('https://t.me/dev_news')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
 
     expect(await screen.findByText('Telegram · @dev_news')).toBeInTheDocument();
     expect(continueButton).toHaveAttribute('aria-disabled', 'false');

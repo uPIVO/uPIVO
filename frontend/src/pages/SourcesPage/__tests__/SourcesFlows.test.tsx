@@ -13,7 +13,7 @@ import {
 import { BrokenSourcePage } from '@/pages/BrokenSourcePage/BrokenSourcePage';
 import { SourcesPage } from '@/pages/SourcesPage/SourcesPage';
 import { createAppStore } from '@/store';
-import { enterDemoMode, loginThunk } from '@/store/authSlice';
+import { checkSessionThunk, enterDemoMode, loginThunk } from '@/store/authSlice';
 import { setSources } from '@/store/sourcesSlice';
 import { axiosResponse } from '@/test/httpMock';
 import {
@@ -71,11 +71,16 @@ describe('Sources and BrokenSource flows', () => {
     vi.useRealTimers();
   });
 
-  it('previews and adds a source, deletes with confirmation, and shows zero quota badges', async () => {
+  it('previews and adds a source via link fallback, deletes with confirmation, and shows global quota', async () => {
     const user = userEvent.setup();
     const requestSpy = vi.spyOn(httpClient, 'request').mockImplementation((config) => {
       if (config.method === 'GET' && config.url === '/api/users/3/sources') {
         return Promise.resolve(axiosResponse([ACTIVE_SOURCE]));
+      }
+      if (config.method === 'GET' && config.url === '/api/users/3/sources/quota') {
+        return Promise.resolve(
+          axiosResponse({ active_count: 1, max_active: 20, remaining: 19 }),
+        );
       }
       if (config.method === 'POST' && config.url === '/api/sources/preview') {
         return Promise.resolve(
@@ -119,12 +124,11 @@ describe('Sources and BrokenSource flows', () => {
     );
 
     expect(await screen.findByText('AI Newz')).toBeInTheDocument();
-    expect(screen.queryByText(/12\/15/)).toBeNull();
-    expect(screen.queryByText(/Лимит источников/i)).toBeNull();
-    expect(screen.queryByText(/Тариф/i)).toBeNull();
+    expect(screen.getByText('Активно 1 / 20')).toBeInTheDocument();
 
-    // Add via AddSourceSheet
+    // Add via Platform selector -> "Добавить по ссылке" -> AddSourceSheet
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
     await user.type(
       screen.getByLabelText('Ссылка на канал или блог'),
       'https://habr.com/ru/flows/develop',
@@ -280,6 +284,7 @@ describe('Sources and BrokenSource flows', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
     const urlInput = screen.getByLabelText('Ссылка на канал или блог');
     expect(urlInput).toHaveAttribute('type', 'text');
     expect(urlInput).toHaveAttribute('inputmode', 'url');
@@ -431,6 +436,7 @@ describe('Sources and BrokenSource flows', () => {
 
     // Active duplicate
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
     const dialog = screen.getByRole('dialog');
     await user.type(within(dialog).getByLabelText('Ссылка на канал или блог'), '@ainewz');
     await user.click(within(dialog).getByRole('button', { name: 'Проверить ссылку' }));
@@ -775,6 +781,7 @@ describe('Sources and BrokenSource flows', () => {
     expect(await screen.findByText('AI Newz')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
     const dialog = screen.getByRole('dialog');
     const urlInput = within(dialog).getByLabelText('Ссылка на канал или блог');
 
@@ -794,5 +801,278 @@ describe('Sources and BrokenSource flows', () => {
       ),
     ).toHaveLength(0);
     expect(store.getState().sources.items).toHaveLength(1);
+  });
+
+  it('performs atomic batch-sync swap from PlatformSourcePicker', async () => {
+    const user = userEvent.setup();
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'GET' && config.url === '/api/users/3/sources') {
+          return Promise.resolve(axiosResponse([ACTIVE_SOURCE]));
+        }
+        if (
+          config.method === 'GET' &&
+          config.url === '/api/users/3/sources/quota'
+        ) {
+          return Promise.resolve(
+            axiosResponse({ active_count: 1, max_active: 20, remaining: 19 }),
+          );
+        }
+        if (
+          config.method === 'GET' &&
+          config.url?.startsWith('/api/source-discovery/catalog')
+        ) {
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'telegram',
+              categories: [{ slug: 'it_ai', title: 'IT и AI' }],
+              items: [
+                {
+                  platform: 'telegram',
+                  external_id: 'ainewz',
+                  canonical_url: 'https://t.me/ainewz',
+                  title: 'AI Newz',
+                  subtitle: '@ainewz',
+                  avatar_url: null,
+                  subscribers_count: 50_000,
+                  category: 'it_ai',
+                  already_added: true,
+                  existing_source_id: 100,
+                  candidate_token: 'tok-ainewz',
+                },
+                {
+                  platform: 'telegram',
+                  external_id: 'rust_lang',
+                  canonical_url: 'https://t.me/rust_lang',
+                  title: 'Rust News',
+                  subtitle: '@rust_lang',
+                  avatar_url: null,
+                  subscribers_count: 25_000,
+                  category: 'it_ai',
+                  already_added: false,
+                  existing_source_id: null,
+                  candidate_token: 'tok-rust',
+                },
+              ],
+            }),
+          );
+        }
+        if (
+          config.method === 'POST' &&
+          config.url === '/api/users/3/sources/batch-sync'
+        ) {
+          return Promise.resolve(
+            axiosResponse({
+              attached: [
+                {
+                  ...ACTIVE_SOURCE,
+                  id: 20,
+                  source_id: 200,
+                  name: 'Rust News',
+                  canonical_url: 'https://t.me/rust_lang',
+                  external_id: 'rust_lang',
+                },
+              ],
+              detached_ids: [100],
+              skipped_existing: 0,
+              active_count: 1,
+              max_active: 20,
+            }),
+          );
+        }
+        return Promise.resolve(axiosResponse([]));
+      });
+
+    const store = createAuthedStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('AI Newz')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: /Telegram/ }));
+
+    expect(await screen.findByText('Rust News')).toBeInTheDocument();
+    const checkboxes = screen.getAllByRole('checkbox');
+    expect(checkboxes[0]).toBeChecked();
+    expect(checkboxes[1]).not.toBeChecked();
+
+    await user.click(checkboxes[0]);
+    await user.click(checkboxes[1]);
+    await user.click(screen.getByRole('button', { name: 'Готово (выбрано 1)' }));
+
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/api/users/3/sources/batch-sync',
+        data: {
+          attach_tokens: ['tok-rust'],
+          detach_source_ids: [100],
+        },
+      }),
+    );
+  });
+
+  it('shows backend Russian message when re-enabling disabled source returns 409 SOURCE_QUOTA_EXCEEDED', async () => {
+    const user = userEvent.setup();
+    const disabledSource: SourceLinkResponse = {
+      ...ACTIVE_SOURCE,
+      id: 44,
+      source_id: 404,
+      enabled: false,
+      status: 'disabled',
+      name: 'Disabled Overflow',
+      canonical_url: 'https://t.me/disabled_overflow',
+    };
+    const quotaMessage =
+      'Достигнут лимит 20 активных источников. Отключите лишний источник, чтобы включить новый.';
+
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (config.method === 'GET' && config.url === '/api/users/3/sources') {
+        return Promise.resolve(axiosResponse([disabledSource]));
+      }
+      if (
+        config.method === 'GET' &&
+        config.url === '/api/users/3/sources/quota'
+      ) {
+        return Promise.resolve(
+          axiosResponse({ active_count: 20, max_active: 20, remaining: 0 }),
+        );
+      }
+      if (
+        config.method === 'PATCH' &&
+        config.url === '/api/users/3/sources/404'
+      ) {
+        const reqConfig = { headers: new AxiosHeaders() };
+        return Promise.reject(
+          new AxiosError(
+            'Conflict',
+            AxiosError.ERR_BAD_REQUEST,
+            reqConfig,
+            undefined,
+            {
+              data: {
+                detail: quotaMessage,
+                code: SOURCE_CONFLICT_CODES.QUOTA_EXCEEDED,
+              },
+              status: 409,
+              statusText: 'Conflict',
+              headers: {},
+              config: reqConfig,
+            },
+          ),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAuthedStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(await screen.findByText('Disabled Overflow')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Включить источник Disabled Overflow' }),
+    );
+    expect(await screen.findByText(quotaMessage)).toBeInTheDocument();
+  });
+
+  it('treats guest_live session as unregistered guest: fetches /capabilities and opens GuestRegisterPromptDialog on OAuth card click', async () => {
+    const user = userEvent.setup();
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.method === 'GET' && config.url === '/api/users/77/sources') {
+          return Promise.resolve(axiosResponse([]));
+        }
+        if (
+          config.method === 'GET' &&
+          config.url === '/api/users/77/sources/quota'
+        ) {
+          return Promise.resolve(
+            axiosResponse({ active_count: 0, max_active: 20, remaining: 20 }),
+          );
+        }
+        if (
+          config.method === 'GET' &&
+          config.url === '/api/source-import/capabilities'
+        ) {
+          return Promise.resolve(
+            axiosResponse({
+              youtube_oauth: true,
+              reddit_oauth: false,
+              telegram_mtproto: false,
+            }),
+          );
+        }
+        if (
+          config.method === 'GET' &&
+          config.url?.startsWith('/api/source-discovery/catalog')
+        ) {
+          return Promise.resolve(
+            axiosResponse({ categories: [], items: [] }),
+          );
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
+
+    const store = createAppStore();
+    const requestId = 'guest-live-init';
+    store.dispatch({
+      type: checkSessionThunk.pending.type,
+      meta: { requestId },
+    });
+    store.dispatch({
+      type: checkSessionThunk.fulfilled.type,
+      payload: { userId: 77, email: null, isGuest: true },
+      meta: { requestId },
+    });
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/sources']}>
+          <Routes>
+            <Route path="/sources" element={<SourcesPage />} />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    // Open platform selector -> YouTube picker
+    await user.click(screen.getByRole('button', { name: 'Добавить источник' }));
+    await user.click(screen.getByRole('button', { name: /YouTube/i }));
+
+    // OAuth card must be visible for guest_live
+    const oauthCard = await screen.findByRole('button', {
+      name: /Загрузить мои подписки YouTube/i,
+    });
+    expect(oauthCard).toBeInTheDocument();
+
+    // Clicking OAuth card must open GuestRegisterPromptDialog
+    await user.click(oauthCard);
+    expect(await screen.findByText('Нужен аккаунт Upivo')).toBeInTheDocument();
+
+    // Must call /api/source-import/capabilities even for guest_live
+    const capabilitiesCalls = requestSpy.mock.calls.filter(
+      ([cfg]) => cfg.url === '/api/source-import/capabilities',
+    );
+    expect(capabilitiesCalls).toHaveLength(1);
   });
 });

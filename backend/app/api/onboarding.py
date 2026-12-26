@@ -46,7 +46,7 @@ from app.services.source_verification import (
     SourceVerificationUnavailableError,
 )
 from app.services.user_interests import InvalidInterestError
-from app.services.user_sources import InvalidSourceAttachError
+from app.services.user_sources import InvalidSourceAttachError, SourceQuotaExceededError
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 
@@ -112,6 +112,15 @@ def complete_guest_onboarding_route(
             policy_check=lambda: enforce_guest_live_run_policy(request, settings),
             settings=settings,
             dispatcher=dispatcher,
+        )
+    except SourceQuotaExceededError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "code": exc.code,
+                "detail": str(exc),
+                "message": str(exc),
+            },
         )
     except GuestOnboardingConflictError as exc:
         raise HTTPException(

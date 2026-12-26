@@ -31,6 +31,7 @@ from app.services.source_verification import GuestIP, verify_and_resolve_source
 from app.services.user_interests import normalize_interest_text
 from app.services.user_sources import (
     _EXTERNAL_ID_TYPES,
+    SourceQuotaExceededError,
     _get_or_create_source,
     _has_health_columns,
     _identity_from_resolved,
@@ -119,6 +120,12 @@ def register_user_with_onboarding(
         session.rollback()
 
     source_identities = _verify_and_deduplicate_sources(sources or (), client_ip=client_ip)
+    max_active = get_settings().max_active_sources_per_user
+    if len(source_identities) > max_active:
+        raise SourceQuotaExceededError(
+            max_active=max_active,
+            active_count=len(source_identities),
+        )
     password_hash = hash_password(password)
     current_time = _now()
 

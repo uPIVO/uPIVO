@@ -1,24 +1,32 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Link2, Trash2 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { ApiError, isAbortError } from '@/api/client';
-import { previewSource } from '@/api/sourcesApi';
-import { FormField } from '@/components/FormField/FormField';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { GuestRegisterPromptDialog } from '@/components/GuestRegisterPromptDialog/GuestRegisterPromptDialog';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
 import { SourceBadge } from '@/components/SourceBadge/SourceBadge';
+import {
+  PlatformCardsGrid,
+  PlatformSourcePicker,
+} from '@/components/SourceDiscovery';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
-import {
-  addGuestSourceLink,
-  findGuestSourceDuplicate,
-  updateGuestSourceLink,
-} from '@/guest/guestSandboxHelpers';
 import {
   loadGuestState,
   updateGuestState,
   type GuestSource,
 } from '@/guest/guestStorage';
+import {
+  countActiveByPlatform,
+  usePlatformDiscovery,
+  type ActiveSourceRef,
+  type LocalDiscoveryConfirmPayload,
+} from '@/hooks/usePlatformDiscovery';
+import {
+  AddSourceSheet,
+  type LocalSourceSavePayload,
+  type LocalSourceSaveResult,
+} from '@/pages/SourcesPage/AddSourceSheet';
 import { useAppDispatch, useAppSelector } from '@/store';
 import { enterDemoMode, exitDemoMode } from '@/store/authSlice';
 import {
@@ -29,23 +37,18 @@ import {
   selectAuthMode,
   selectAuthSession,
   selectIsDeferredRegistrationActive,
+  selectIsLiveGuest,
   selectOnboardingDraftSources,
   selectSourcesItems,
+  selectSourcesQuota,
 } from '@/store/selectors';
 import {
-  addSourceThunk,
   deleteSourceThunk,
+  loadSourceQuotaThunk,
   loadSourcesThunk,
-  updateSourceThunk,
 } from '@/store/sourcesSlice';
-import {
-  SOURCE_CONFLICT_CODES,
-  type SourceType,
-} from '@/types/api';
-import {
-  parseLocalSourceUrl,
-  SOURCE_ERROR_MESSAGES,
-} from '@/utils/sourceUrl';
+import { showToast } from '@/store/uiSlice';
+import type { SourceType, SupportedPlatform } from '@/types/api';
 
 interface DisplaySourceItem {
   id: number;
@@ -55,42 +58,41 @@ interface DisplaySourceItem {
   enabled: boolean;
 }
 
+function isSupportedPlatform(type: SourceType): type is SupportedPlatform {
+  return (
+    type === 'telegram' ||
+    type === 'youtube' ||
+    type === 'habr' ||
+    type === 'reddit'
+  );
+}
+
 export function OnboardingSourcesPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
   const authMode = useAppSelector(selectAuthMode);
+  const isLiveGuest = useAppSelector(selectIsLiveGuest);
   const authSources = useAppSelector(selectSourcesItems);
   const isDeferredRegistration = useAppSelector(
     selectIsDeferredRegistrationActive,
   );
   const draftSources = useAppSelector(selectOnboardingDraftSources);
+  const quota = useAppSelector(selectSourcesQuota);
+  const isGuest = !session;
   const isGuestOnboarding = !session && !isDeferredRegistration;
+  const isUnregisteredGuest = isGuest || isLiveGuest;
 
   const [guestSources, setGuestSources] = useState<GuestSource[]>(() =>
     isGuestOnboarding ? loadGuestState().sources : [],
   );
-  const [urlInput, setUrlInput] = useState('');
+  const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [continueError, setContinueError] = useState<string | null>(null);
-  const [disabledDuplicateId, setDisabledDuplicateId] = useState<number | null>(
-    null,
-  );
-  const [enablingDuplicate, setEnablingDuplicate] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
 
-  const previewAbortRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
   const clearedDemoOnMountRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      previewAbortRef.current?.abort();
-      previewAbortRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (clearedDemoOnMountRef.current) {
@@ -107,202 +109,176 @@ export function OnboardingSourcesPage() {
     if (!session) {
       return;
     }
-    const promise = dispatch(loadSourcesThunk());
+    const sourcesPromise = dispatch(loadSourcesThunk());
+    const quotaPromise = dispatch(loadSourceQuotaThunk(session.userId));
     return () => {
-      promise.abort();
+      sourcesPromise.abort();
+      quotaPromise.abort();
     };
   }, [dispatch, session]);
 
-  const items: DisplaySourceItem[] = isDeferredRegistration
-    ? draftSources.map((source, index) => ({
-        id: -(index + 1),
-        name: source.name,
-        url: source.url,
-        type: source.type,
-        enabled: true,
-      }))
-    : isGuestOnboarding
-      ? guestSources.map((source) => ({
-          id: source.id,
-          name: source.name,
-          url: source.url,
-          type: source.type,
-          enabled: source.enabled,
-        }))
-      : authSources.map((source) => ({
-          id: source.source_id,
-          name: source.name,
-          url: source.canonical_url,
-          type: source.type,
-          enabled: source.enabled,
-        }));
+  const items: DisplaySourceItem[] = useMemo(
+    () =>
+      isDeferredRegistration
+        ? draftSources.map((source, index) => ({
+            id: -(index + 1),
+            name: source.name,
+            url: source.url,
+            type: source.type,
+            enabled: true,
+          }))
+        : isGuestOnboarding
+          ? guestSources.map((source) => ({
+              id: source.id,
+              name: source.name,
+              url: source.url,
+              type: source.type,
+              enabled: source.enabled,
+            }))
+          : authSources.map((source) => ({
+              id: source.source_id,
+              name: source.name,
+              url: source.canonical_url,
+              type: source.type,
+              enabled: source.enabled,
+            })),
+    [authSources, draftSources, guestSources, isDeferredRegistration, isGuestOnboarding],
+  );
 
-  const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError(null);
-    setDisabledDuplicateId(null);
+  const activeSources = useMemo<ActiveSourceRef[]>(
+    () =>
+      items
+        .filter((item) => item.enabled && isSupportedPlatform(item.type))
+        .map((item) => ({
+          sourceId: item.id,
+          platform: item.type as SupportedPlatform,
+          canonicalUrl: item.url,
+          title: item.name,
+        })),
+    [items],
+  );
 
-    const trimmed = urlInput.trim();
-    if (!trimmed) {
-      setError(SOURCE_ERROR_MESSAGES.EMPTY);
-      return;
+  const countsByPlatform = useMemo(
+    () => countActiveByPlatform(activeSources),
+    [activeSources],
+  );
+
+  const maxActive = quota.maxActive || 20;
+  const activeCount = activeSources.length;
+
+  useEffect(() => {
+    if (activeCount > 0 && continueError) {
+      setContinueError(null);
     }
+  }, [activeCount, continueError]);
 
-    const parsed = parseLocalSourceUrl(trimmed);
-    if (!parsed.ok) {
-      setError(parsed.error);
-      return;
-    }
-
-    previewAbortRef.current?.abort();
-    const controller = new AbortController();
-    previewAbortRef.current = controller;
-
-    setSubmitting(true);
-    try {
-      const preview = await previewSource({ url: trimmed }, controller.signal);
-      if (!mountedRef.current || controller.signal.aborted) {
-        return;
+  const handleDeferredDiscoveryConfirm = useCallback(
+    ({ attach, detach }: LocalDiscoveryConfirmPayload) => {
+      for (const src of detach) {
+        dispatch(removeDraftSource(src.canonicalUrl));
       }
-
-      if (isDeferredRegistration) {
-        const canonicalKey = preview.canonical_url.trim().toLowerCase();
-        const duplicate = draftSources.some(
-          (source) => source.url.trim().toLowerCase() === canonicalKey,
-        );
-        if (duplicate) {
-          setError('Вы уже подписаны на этот источник');
-          return;
-        }
+      for (const entry of attach) {
         dispatch(
           addDraftSource({
-            type: preview.platform,
-            url: preview.canonical_url,
-            name: preview.name,
+            type: entry.platform,
+            url: entry.canonicalUrl,
+            name: entry.title,
           }),
         );
-        setUrlInput('');
-        setContinueError(null);
-        return;
       }
+    },
+    [dispatch],
+  );
 
-      if (isGuestOnboarding) {
-        const duplicate = findGuestSourceDuplicate(
-          preview.platform,
-          preview.canonical_url,
-        );
-        if (duplicate) {
-          if (duplicate.enabled) {
-            setError('Вы уже подписаны на этот источник');
-          } else {
-            setError(
-              'Этот источник уже добавлен, но отключён. Включите его повторно.',
-            );
-            setDisabledDuplicateId(duplicate.source_id);
-          }
-          return;
-        }
-
-        addGuestSourceLink(
-          preview.platform,
-          preview.canonical_url,
-          preview.name,
-        );
-        setGuestSources(loadGuestState().sources);
-        setUrlInput('');
-        setContinueError(null);
-        return;
+  const handleDeferredManualSave = useCallback(
+    (payload: LocalSourceSavePayload): LocalSourceSaveResult => {
+      const canonicalKey = payload.url.trim().toLowerCase();
+      const duplicate = draftSources.some(
+        (source) => source.url.trim().toLowerCase() === canonicalKey,
+      );
+      if (duplicate) {
+        return { ok: false, error: 'Вы уже подписаны на этот источник' };
       }
-
-      const result = await dispatch(
-        addSourceThunk({
-          type: preview.platform,
-          url: preview.canonical_url,
-          name: preview.name,
+      dispatch(
+        addDraftSource({
+          type: payload.type,
+          url: payload.url,
+          name: payload.name,
         }),
       );
-      if (!mountedRef.current || controller.signal.aborted) {
-        return;
-      }
-      if (addSourceThunk.fulfilled.match(result)) {
-        setUrlInput('');
-        setContinueError(null);
-      } else if (!result.meta.aborted) {
-        const payload = result.payload;
-        setError(payload?.message ?? 'Не удалось добавить источник');
-        if (
-          payload?.status === 409 &&
-          (payload.existingEnabled === false ||
-            payload.code === SOURCE_CONFLICT_CODES.ALREADY_EXISTS_DISABLED) &&
-          payload.existingSourceId !== undefined
-        ) {
-          setDisabledDuplicateId(payload.existingSourceId);
-        }
-      }
-    } catch (err: unknown) {
-      if (isAbortError(err) || !mountedRef.current || controller.signal.aborted) {
-        return;
-      }
-      if (err instanceof ApiError) {
-        setError(err.detail);
-      } else {
-        setError('Не удалось проверить ссылку');
-      }
-    } finally {
-      if (previewAbortRef.current === controller) {
-        previewAbortRef.current = null;
-      }
-      if (mountedRef.current && !controller.signal.aborted) {
-        setSubmitting(false);
-      }
-    }
-  };
+      return { ok: true };
+    },
+    [dispatch, draftSources],
+  );
 
-  const handleEnableDuplicate = async () => {
-    if (disabledDuplicateId === null) {
+  const discovery = usePlatformDiscovery({
+    isGuest,
+    isUnregisteredGuest,
+    userId: session?.userId,
+    activeSources,
+    maxActive,
+    guestDetachMode: 'remove',
+    onLocalConfirm: isDeferredRegistration
+      ? handleDeferredDiscoveryConfirm
+      : undefined,
+    onGuestUpdated: () => {
+      setGuestSources(loadGuestState().sources);
+    },
+    onSyncSuccess: (message) => {
+      if (isGuest && message) {
+        dispatch(showToast({ message, tone: 'success' }));
+      }
+    },
+  });
+
+  const handledQueryRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const oauthCancelled = searchParams.get('oauth_cancelled');
+    const importSessionId = searchParams.get('import_session');
+    const rawPlatform = searchParams.get('platform');
+
+    if (!oauthCancelled && !importSessionId) {
       return;
     }
 
-    if (isGuestOnboarding) {
-      const updated = updateGuestSourceLink(disabledDuplicateId, {
-        enabled: true,
-      });
-      if (updated) {
-        setGuestSources(loadGuestState().sources);
-      }
-      setError(null);
-      setContinueError(null);
-      setDisabledDuplicateId(null);
-      setUrlInput('');
+    const queryKey = `${oauthCancelled ?? ''}|${importSessionId ?? ''}|${rawPlatform ?? ''}`;
+    if (handledQueryRef.current === queryKey) {
+      return;
+    }
+    handledQueryRef.current = queryKey;
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('oauth_cancelled');
+    nextParams.delete('import_session');
+    nextParams.delete('platform');
+    setSearchParams(nextParams, { replace: true });
+
+    if (oauthCancelled === '1') {
+      dispatch(
+        showToast({
+          message:
+            'Подключение отменено. Вы можете выбрать каналы через поиск или подборки.',
+          tone: 'info',
+        }),
+      );
       return;
     }
 
-    setEnablingDuplicate(true);
-    try {
-      const result = await dispatch(
-        updateSourceThunk({
-          sourceId: disabledDuplicateId,
-          payload: { enabled: true },
-        }),
-      );
-      if (updateSourceThunk.fulfilled.match(result)) {
-        setError(null);
-        setDisabledDuplicateId(null);
-        setUrlInput('');
-      } else if (!result.meta.aborted) {
-        setError(result.payload?.message ?? 'Не удалось включить источник');
-        setDisabledDuplicateId(null);
-      }
-    } finally {
-      if (mountedRef.current) {
-        setEnablingDuplicate(false);
-      }
+    if (importSessionId) {
+      const targetPlatform: SupportedPlatform =
+        rawPlatform === 'telegram' ||
+        rawPlatform === 'youtube' ||
+        rawPlatform === 'habr' ||
+        rawPlatform === 'reddit'
+          ? rawPlatform
+          : 'youtube';
+      void discovery.hydrateImportSession(importSessionId, targetPlatform);
     }
-  };
+  }, [discovery, dispatch, searchParams, setSearchParams]);
 
   const handleRemove = async (item: DisplaySourceItem) => {
     setError(null);
-    setDisabledDuplicateId(null);
     if (isDeferredRegistration) {
       dispatch(removeDraftSource(item.url));
       return;
@@ -323,12 +299,17 @@ export function OnboardingSourcesPage() {
   };
 
   const handleContinue = () => {
-    if (submitting) {
+    if (discovery.saving) {
       return;
     }
-    if (items.length === 0) {
+    if (activeCount === 0) {
       setContinueError('Добавьте хотя бы один источник, чтобы продолжить');
-      document.getElementById('onboarding-source-url')?.focus();
+      const focusTarget =
+        document.querySelector<HTMLButtonElement>(
+          '[aria-label="Платформы источников"] button',
+        ) ??
+        document.getElementById('onboarding-manual-source-button');
+      focusTarget?.focus();
       return;
     }
     setContinueError(null);
@@ -368,57 +349,38 @@ export function OnboardingSourcesPage() {
           tone="success"
           className="items-center py-2.5"
           icon={<Check className="size-[18px]" strokeWidth={2} />}
-          description="Добавьте первые каналы и блоги"
+          description="Выберите каналы и блоги на нужных платформах"
         />
 
-        <form className="flex flex-col gap-2.5" onSubmit={handleAdd} noValidate>
-          <FormField
-            id="onboarding-source-url"
-            label="Ссылка на источник"
-            type="text"
-            inputMode="url"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            leftElement={<Link2 className="size-4" strokeWidth={1.8} aria-hidden="true" />}
-            placeholder="@channel, t.me/..., habr.com/..., r/..., youtube.com/@..."
-            hint="Telegram (@channel или t.me/...), Habr, Reddit (r/name) и YouTube (@handle или /channel/UC...)"
-            value={urlInput}
-            error={error}
-            disabled={submitting || enablingDuplicate}
-            onChange={(event) => {
-              setUrlInput(event.target.value);
-              if (error) setError(null);
-              if (disabledDuplicateId !== null) setDisabledDuplicateId(null);
-            }}
-          />
-          {disabledDuplicateId !== null && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={enablingDuplicate}
-              onClick={() => {
-                void handleEnableDuplicate();
-              }}
-              className="h-11 min-h-11 w-full rounded-button border-border-default bg-surface-elevated px-4 text-body-medium text-text-primary shadow-none hover:bg-surface-subtle"
-            >
-              {enablingDuplicate ? 'Включаем…' : 'Включить источник'}
-            </Button>
-          )}
-          <Button
-            type="submit"
-            variant="secondaryAccent"
-            disabled={submitting || enablingDuplicate}
-            className="h-12 min-h-11 w-full rounded-button px-4 text-body-semibold"
-          >
-            {submitting ? 'Проверяем…' : 'Добавить источник'}
-          </Button>
-        </form>
+        <PlatformCardsGrid
+          countsByPlatform={countsByPlatform}
+          activeCount={activeCount}
+          maxActive={maxActive}
+          quotaLabelPrefix="Выбрано"
+          onSelectPlatform={discovery.openPicker}
+          disabled={discovery.saving}
+        />
 
-        <section className="flex flex-col gap-2" aria-label="Добавленные источники">
+        <Button
+          id="onboarding-manual-source-button"
+          type="button"
+          variant="secondaryAccent"
+          onClick={() => setAddSheetOpen(true)}
+          className="h-11 min-h-11 w-full rounded-button px-4 text-ui-medium"
+        >
+          <Link2 className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+          <span>Есть прямая ссылка? Добавить вручную</span>
+        </Button>
+
+        {error && <InfoBanner tone="danger" description={error} />}
+
+        <section
+          className="flex flex-col gap-2"
+          aria-label="Добавленные источники"
+        >
           <div className="flex items-center justify-between">
             <h2 className="m-0 text-body-semibold text-text-primary">
-              Добавленные источники
+              Выбранные источники
             </h2>
             <span className="text-caption text-text-muted tabular-nums">
               {items.length}
@@ -427,8 +389,8 @@ export function OnboardingSourcesPage() {
 
           {items.length === 0 ? (
             <p className="m-0 rounded-card border border-border-default bg-surface-card p-4 text-ui text-text-secondary">
-              Пока ничего не добавлено. Добавьте хотя бы один источник, чтобы
-              продолжить настройку ленты.
+              Пока ничего не выбрано. Нажмите на платформу выше, чтобы добавить
+              хотя бы один источник.
             </p>
           ) : (
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -473,7 +435,7 @@ export function OnboardingSourcesPage() {
         </section>
 
         <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
-          {continueError && items.length === 0 && (
+          {continueError && activeCount === 0 && (
             <span
               role="alert"
               className="inline-flex items-center gap-1.5 text-caption-medium text-status-danger"
@@ -489,8 +451,8 @@ export function OnboardingSourcesPage() {
           <Button
             type="button"
             variant="primary"
-            disabled={submitting}
-            aria-disabled={items.length === 0 || submitting}
+            disabled={discovery.saving}
+            aria-disabled={activeCount === 0 || discovery.saving}
             className="h-[52px] min-h-11 w-full rounded-button px-6 text-body-semibold disabled:opacity-50"
             onClick={handleContinue}
           >
@@ -511,6 +473,90 @@ export function OnboardingSourcesPage() {
           )}
         </div>
       </main>
+
+      {discovery.openPlatform !== null && (
+        <PlatformSourcePicker
+          open
+          platform={discovery.openPlatform}
+          onClose={discovery.closePicker}
+          onConfirm={() => {
+            void discovery.handleConfirm();
+          }}
+          categories={discovery.categories}
+          activeCategory={discovery.activeCategory}
+          onSelectCategory={discovery.handleSelectCategory}
+          searchQuery={discovery.searchQuery}
+          onSearchQueryChange={discovery.handleSearchQueryChange}
+          candidates={discovery.displayedCandidates}
+          selectedIds={discovery.selectedIds}
+          onToggleCandidate={discovery.handleToggleCandidate}
+          totalSelectedCount={discovery.totalSelectedCount}
+          maxActive={maxActive}
+          loading={discovery.loading || discovery.saving}
+          error={discovery.error}
+          noticeMessage={discovery.searchNotice}
+          onRetry={discovery.handleRetry}
+          isGuest={isUnregisteredGuest}
+          onRequestAuth={() => {
+            if (isUnregisteredGuest) {
+              setGuestPromptOpen(true);
+            } else {
+              navigate('/login');
+            }
+          }}
+          onLoadTelegramFolder={
+            isUnregisteredGuest ? undefined : discovery.handleLoadTelegramFolder
+          }
+          telegramFolderLoading={discovery.folderLoading}
+          telegramFolderError={discovery.folderError}
+          telegramFolderResult={discovery.folderResult}
+          capabilities={discovery.capabilities}
+          oauthStarting={discovery.oauthStarting}
+          onStartOAuth={(platform) => {
+            void discovery.startOAuth(platform, '/onboarding/sources');
+          }}
+          onTelegramAccountStart={discovery.handleTelegramAccountStart}
+          onTelegramAccountVerifyCode={discovery.handleTelegramAccountVerifyCode}
+          onTelegramAccountVerifyPassword={
+            discovery.handleTelegramAccountVerifyPassword
+          }
+          onTelegramAccountCancel={discovery.handleTelegramAccountCancel}
+          onTelegramAccountCompleted={(result) => {
+            discovery.handleTelegramImportCompleted(result.import_session_id);
+          }}
+          importSession={discovery.importSessionResponse}
+          importSessionLoading={discovery.importSessionLoading}
+          onClearImportSession={discovery.clearImportSession}
+        />
+      )}
+
+      <GuestRegisterPromptDialog
+        open={guestPromptOpen}
+        onClose={() => setGuestPromptOpen(false)}
+        onRegister={() => {
+          setGuestPromptOpen(false);
+          navigate('/register');
+        }}
+        title="Нужен аккаунт Upivo"
+        description="Чтобы загрузить подписки из вашего аккаунта, сначала создайте аккаунт Upivo — это займёт 20 секунд."
+        registerLabel="Создать аккаунт"
+        cancelLabel="Позже"
+      />
+
+      <AddSourceSheet
+        open={addSheetOpen}
+        onClose={() => setAddSheetOpen(false)}
+        isGuest={isGuest}
+        onLocalSave={
+          isDeferredRegistration ? handleDeferredManualSave : undefined
+        }
+        onSuccess={() => {
+          if (isGuestOnboarding) {
+            setGuestSources(loadGuestState().sources);
+          }
+          dispatch(showToast({ message: 'Источник добавлен', tone: 'success' }));
+        }}
+      />
     </MobileShell>
   );
 }

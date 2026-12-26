@@ -368,3 +368,35 @@ def test_register_backward_compatible_without_complete_onboarding(register_api):
     assert dispatched == []
     assert _count(factory, "users") == 1
     assert _count(factory, "user_initial_runs") == 0
+
+
+def test_register_exceeding_source_quota_returns_409_without_creating_user(
+    register_api, monkeypatch: pytest.MonkeyPatch
+):
+    from app.core.config import get_settings
+
+    client, factory, dispatched = register_api
+    monkeypatch.setenv("MAX_ACTIVE_SOURCES_PER_USER", "2")
+    get_settings.cache_clear()
+
+    resp = client.post(
+        "/api/auth/register",
+        json={
+            "email": EMAIL,
+            "password": PASSWORD,
+            "sources": [
+                {"type": "telegram", "url": "https://t.me/channel_1"},
+                {"type": "telegram", "url": "https://t.me/channel_2"},
+                {"type": "telegram", "url": "https://t.me/channel_3"},
+            ],
+            "complete_onboarding": True,
+        },
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["code"] == "SOURCE_QUOTA_EXCEEDED"
+    assert "set-cookie" not in resp.headers
+    assert dispatched == []
+    assert _count(factory, "users") == 0
+    assert _count(factory, "sources") == 0
+    assert _count(factory, "user_sources") == 0

@@ -11,9 +11,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.security import require_same_user
-from app.core.auth import get_optional_current_user_id
+from app.core.auth import get_auth_secret, get_optional_current_user_id
 from app.core.client_ip import extract_client_ip
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.catalog import (
     SourceAttachRequest,
@@ -26,6 +26,12 @@ from app.schemas.catalog import (
     TopicResponse,
     TopicUpdateRequest,
 )
+from app.schemas.source_discovery import (
+    SourceBatchSyncRequest,
+    SourceBatchSyncResponse,
+    SourceQuotaResponse,
+)
+from app.services.source_discovery.tokens import InvalidCandidateTokenError
 from app.services.source_parsing import SourceParsingError
 from app.services.source_verification import (
     AuthUser,
@@ -52,9 +58,12 @@ from app.services.user_sources import (
     InvalidSourceAttachError,
     SourceCheckCooldownError,
     SourceDisabledError,
+    SourceQuotaExceededError,
     UnknownSourceLinkError,
     attach_source,
+    batch_sync_sources,
     check_source,
+    get_source_quota,
     list_sources,
     preview_source,
     unlink_source,
@@ -87,6 +96,17 @@ def _rate_limit_response(exc: SourceRateLimitError | SourceCheckCooldownError) -
         content={
             "detail": str(exc),
             "retry_after_seconds": exc.retry_after_seconds,
+        },
+    )
+
+
+def _quota_exceeded_response(exc: SourceQuotaExceededError) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": exc.code,
+            "detail": str(exc),
+            "message": str(exc),
         },
     )
 
@@ -181,6 +201,58 @@ def get_sources(
         raise
 
 
+@sources_router.get(
+    "/quota",
+    response_model=SourceQuotaResponse,
+    summary="Состояние глобальной квоты активных источников",
+    description=f"Возвращает active_count, max_active и remaining. {_AUTH}",
+)
+def get_sources_quota(
+    user_id: Annotated[int, Path(ge=1)],
+    session: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> SourceQuotaResponse:
+    try:
+        return get_source_quota(session, user_id, settings=settings)
+    except UnknownUserError as exc:
+        _raise_http(exc)
+        raise
+
+
+@sources_router.post(
+    "/batch-sync",
+    response_model=SourceBatchSyncResponse,
+    summary="Атомарная синхронизация источников по candidate_token",
+    description=(
+        "Сначала отключает detach_source_ids, затем проверяет глобальную квоту "
+        f"и подключает подписанные candidate_token. {_AUTH}"
+    ),
+)
+def post_sources_batch_sync(
+    user_id: Annotated[int, Path(ge=1)],
+    payload: SourceBatchSyncRequest,
+    session: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    secret = get_auth_secret()
+    try:
+        return batch_sync_sources(
+            session,
+            user_id,
+            attach_tokens=payload.attach_tokens,
+            detach_source_ids=payload.detach_source_ids,
+            secret=secret,
+            settings=settings,
+        )
+    except InvalidCandidateTokenError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SourceQuotaExceededError as exc:
+        return _quota_exceeded_response(exc)
+    except (UnknownUserError, InvalidSourceAttachError) as exc:
+        _raise_http(exc)
+        raise
+
+
 @sources_router.post(
     "",
     response_model=SourceLinkResponse,
@@ -201,6 +273,8 @@ def post_source(
         body, _created = attach_source(session, user_id, payload.type, payload.url, payload.name)
     except DuplicateSourceLinkError as exc:
         return _duplicate_response(exc)
+    except SourceQuotaExceededError as exc:
+        return _quota_exceeded_response(exc)
     except SourceRateLimitError as exc:
         return _rate_limit_response(exc)
     except (
@@ -240,6 +314,8 @@ def patch_source(
         )
     except DuplicateSourceLinkError as exc:
         return _duplicate_response(exc)
+    except SourceQuotaExceededError as exc:
+        return _quota_exceeded_response(exc)
     except SourceRateLimitError as exc:
         return _rate_limit_response(exc)
     except (

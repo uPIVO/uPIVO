@@ -56,7 +56,7 @@ from app.services.source_verification import (
     SourceVerificationUnavailableError,
 )
 from app.services.user_interests import InvalidInterestError
-from app.services.user_sources import InvalidSourceAttachError
+from app.services.user_sources import InvalidSourceAttachError, SourceQuotaExceededError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -140,6 +140,15 @@ def post_register(
     except (DuplicateEmailError, InvalidRegistrationError) as exc:
         _raise_http(exc)
         raise
+    except SourceQuotaExceededError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "code": exc.code,
+                "detail": str(exc),
+                "message": str(exc),
+            },
+        )
     except SourceRateLimitError as exc:
         return JSONResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

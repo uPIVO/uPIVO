@@ -141,6 +141,45 @@ describe('apiRequest (axios client)', () => {
     expect((caught500 as ApiError).detail).toBe('Ошибка запроса (500)');
   });
 
+  it('extracts code and message from nested detail object (e.g. 403 GUEST_NOT_ALLOWED) and preserves flat code/detail compatibility', async () => {
+    const guestMsg = 'Для импорта подписок нужен аккаунт Upivo.';
+    const nestedDetail = {
+      code: 'GUEST_NOT_ALLOWED',
+      message: guestMsg,
+    };
+
+    vi.spyOn(httpClient, 'request')
+      .mockRejectedValueOnce(axiosHttpError({ detail: nestedDetail }, 403))
+      .mockRejectedValueOnce(
+        axiosHttpError(
+          {
+            code: 'ALREADY_SUBSCRIBED',
+            detail: 'Вы уже подписаны на этот источник',
+          },
+          409,
+        ),
+      );
+
+    const caughtNested = await apiRequest('/api/source-import/capabilities').catch(
+      (err: unknown) => err,
+    );
+    expect(caughtNested).toBeInstanceOf(ApiError);
+    expect((caughtNested as ApiError).status).toBe(403);
+    expect((caughtNested as ApiError).code).toBe('GUEST_NOT_ALLOWED');
+    expect((caughtNested as ApiError).detail).toBe(guestMsg);
+    expect((caughtNested as ApiError).rawDetail).toEqual(nestedDetail);
+
+    const caughtFlat = await apiRequest('/api/users/3/sources', {
+      method: 'POST',
+    }).catch((err: unknown) => err);
+    expect(caughtFlat).toBeInstanceOf(ApiError);
+    expect((caughtFlat as ApiError).status).toBe(409);
+    expect((caughtFlat as ApiError).code).toBe('ALREADY_SUBSCRIBED');
+    expect((caughtFlat as ApiError).detail).toBe(
+      'Вы уже подписаны на этот источник',
+    );
+  });
+
   it('wraps non-abort network errors into ApiError(0)', async () => {
     vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
       new AxiosError('Network Error', AxiosError.ERR_NETWORK),

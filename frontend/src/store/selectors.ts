@@ -209,6 +209,7 @@ export const selectFavoritesByFolder = createSelector(
 
 /* --- Sources --- */
 export const selectSourcesItems = (state: RootState) => state.sources.items;
+export const selectSourcesQuota = (state: RootState) => state.sources.quota;
 export const selectSourcesLoading = (state: RootState) => state.sources.loading;
 export const selectSourcesError = (state: RootState) => state.sources.error;
 export const selectSourceCooldownUntil = (state: RootState, sourceId: number) =>
