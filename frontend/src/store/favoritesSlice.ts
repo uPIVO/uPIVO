@@ -215,6 +215,28 @@ export const deleteFolderThunk = createAsyncThunk<
   },
 );
 
+function syncFolderFeedItemIds(
+  folders: FolderResponse[],
+  item: FavoriteItemResponse,
+  mode: 'upsert' | 'remove',
+) {
+  if (item.target_type !== 'feed_item' || item.feed_item_id === null) {
+    return;
+  }
+  const feedItemId = item.feed_item_id;
+  for (const folder of folders) {
+    const hasItem = folder.feed_item_ids.includes(feedItemId);
+    const shouldHaveItem = mode === 'upsert' && folder.id === item.folder_id;
+    if (hasItem && !shouldHaveItem) {
+      folder.feed_item_ids = folder.feed_item_ids.filter(
+        (id) => id !== feedItemId,
+      );
+    } else if (!hasItem && shouldHaveItem) {
+      folder.feed_item_ids.push(feedItemId);
+    }
+  }
+}
+
 const favoritesSlice = createSlice({
   name: 'favorites',
   initialState,
@@ -228,12 +250,17 @@ const favoritesSlice = createSlice({
       state.foldersLoaded = true;
     },
     removeFavoriteLocal(state, action: PayloadAction<number>) {
+      const removed = state.items.find((item) => item.id === action.payload);
+      if (removed) {
+        syncFolderFeedItemIds(state.folders, removed, 'remove');
+      }
       state.items = state.items.filter((item) => item.id !== action.payload);
     },
     restoreFavoriteLocal(state, action: PayloadAction<FavoriteItemResponse>) {
       if (!state.items.some((item) => item.id === action.payload.id)) {
         state.items.unshift(action.payload);
       }
+      syncFolderFeedItemIds(state.folders, action.payload, 'upsert');
     },
     removeFolderLocal(state, action: PayloadAction<number>) {
       state.folders = state.folders.filter((f) => f.id !== action.payload);
@@ -281,13 +308,24 @@ const favoritesSlice = createSlice({
           action.payload,
           ...state.items.filter((item) => item.id !== action.payload.id),
         ];
+        syncFolderFeedItemIds(state.folders, action.payload, 'upsert');
       })
       .addCase(moveFavoriteToFolderThunk.fulfilled, (state, action) => {
-        state.items = state.items.map((item) =>
-          item.id === action.payload.id ? action.payload : item,
-        );
+        const exists = state.items.some((item) => item.id === action.payload.id);
+        if (exists) {
+          state.items = state.items.map((item) =>
+            item.id === action.payload.id ? action.payload : item,
+          );
+        } else {
+          state.items.unshift(action.payload);
+        }
+        syncFolderFeedItemIds(state.folders, action.payload, 'upsert');
       })
       .addCase(deleteFavoriteThunk.fulfilled, (state, action) => {
+        const removed = state.items.find((item) => item.id === action.payload);
+        if (removed) {
+          syncFolderFeedItemIds(state.folders, removed, 'remove');
+        }
         state.items = state.items.filter((item) => item.id !== action.payload);
       })
       .addCase(createFolderThunk.fulfilled, (state, action) => {

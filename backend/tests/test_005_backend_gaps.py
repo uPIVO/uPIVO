@@ -106,7 +106,6 @@ def env(monkeypatch):
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL REFERENCES users(id),
             name TEXT NOT NULL,
-            description TEXT,
             parent_id INTEGER REFERENCES folders(id),
             created_at DATETIME,
             updated_at DATETIME

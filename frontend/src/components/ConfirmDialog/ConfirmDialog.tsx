@@ -86,11 +86,17 @@ export function ConfirmDialog({
         className="flex w-full max-w-[342px] flex-col gap-4 rounded-card border border-border-default bg-surface-elevated p-5 shadow-overlay outline-none"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex flex-col gap-2">
-          <h2 id="confirm-dialog-title" className="m-0 text-h3 text-text-primary">
+        <div className="flex min-w-0 flex-col gap-2">
+          <h2
+            id="confirm-dialog-title"
+            className="m-0 text-h3 text-text-primary [overflow-wrap:anywhere]"
+          >
             {title}
           </h2>
-          <p id="confirm-dialog-desc" className="m-0 text-body text-text-secondary">
+          <p
+            id="confirm-dialog-desc"
+            className="m-0 text-body text-text-secondary [overflow-wrap:anywhere]"
+          >
             {description}
           </p>
         </div>
