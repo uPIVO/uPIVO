@@ -67,7 +67,7 @@ def api():
             text(
                 "CREATE TABLE folders ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
-                "name TEXT NOT NULL, description TEXT, parent_id INTEGER, "
+                "name TEXT NOT NULL, parent_id INTEGER, "
                 "created_at DATETIME, updated_at DATETIME)"
             )
         )
@@ -580,7 +580,7 @@ def test_create_topic(api):
     user_id = _add_user(factory, "one@example.com")
     created = client.post(
         f"/api/users/{user_id}/topics",
-        json={"name": "  AI  ", "description": "Models"},
+        json={"name": "  AI  "},
     )
     renamed = client.patch(
         f"/api/users/{user_id}/topics/{created.json()['id']}",
@@ -590,12 +590,90 @@ def test_create_topic(api):
 
     assert created.status_code == 201
     assert created.json()["name"] == "AI"
-    assert created.json()["description"] == "Models"
+    assert "description" not in created.json()
     assert created.json()["feed_item_ids"] == []
     assert renamed.status_code == 200
     assert renamed.json()["name"] == "Игры"
-    assert renamed.json()["description"] == "Models"
+    assert "description" not in renamed.json()
     assert [topic["name"] for topic in listing.json()] == ["Игры"]
+    assert all("description" not in topic for topic in listing.json())
+
+
+def test_topic_endpoints_ignore_legacy_description_and_reject_empty_patch(api):
+    client, factory = api
+    user_id = _add_user(factory, "one@example.com")
+
+    created = client.post(
+        f"/api/users/{user_id}/topics",
+        json={"name": "Backend", "description": "Legacy payload"},
+    )
+    assert created.status_code == 201
+    assert "description" not in created.json()
+
+    topic_id = created.json()["id"]
+    empty_patch = client.patch(
+        f"/api/users/{user_id}/topics/{topic_id}",
+        json={"description": "Only legacy description"},
+    )
+    assert empty_patch.status_code == 422
+
+
+def test_folder_description_removed_from_model_schemas_and_migration():
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect
+
+    from app.models.folder import Folder
+    from app.schemas.catalog import TopicCreateRequest, TopicResponse, TopicUpdateRequest
+
+    assert "description" not in Folder.__table__.columns
+    assert "description" not in TopicCreateRequest.model_fields
+    assert "description" not in TopicUpdateRequest.model_fields
+    assert "description" not in TopicResponse.model_fields
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    script = ScriptDirectory.from_config(alembic_cfg)
+    assert script.get_heads() == ["0023_drop_folder_description"]
+
+    rev = script.get_revision("0023_drop_folder_description")
+    assert rev is not None
+    assert rev.down_revision == "0022_source_fk_cascades"
+
+    # Проверяем upgrade() и downgrade() миграции на изолированной SQLite-таблице folders.
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE folders ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+                "name TEXT NOT NULL, description TEXT, parent_id INTEGER)"
+            )
+        )
+        conn.execute(
+            text("CREATE TABLE other_table (id INTEGER PRIMARY KEY, description TEXT)")
+        )
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            rev.module.upgrade()
+        folder_cols_after_up = {c["name"] for c in inspect(conn).get_columns("folders")}
+        other_cols_after_up = {c["name"] for c in inspect(conn).get_columns("other_table")}
+        assert "description" not in folder_cols_after_up
+        assert "description" in other_cols_after_up
+
+        with Operations.context(ctx):
+            rev.module.downgrade()
+        folder_cols_after_down = {
+            c["name"]: c for c in inspect(conn).get_columns("folders")
+        }
+        assert "description" in folder_cols_after_down
+        assert folder_cols_after_down["description"]["nullable"] is True
+    engine.dispose()
 
 
 def test_put_feed_item_in_topic(api):

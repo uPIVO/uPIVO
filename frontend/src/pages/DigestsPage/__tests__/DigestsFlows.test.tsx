@@ -351,8 +351,8 @@ describe('Digests flows', () => {
     const guest = createDefaultGuestState();
     guest.demoMode = true;
     guest.folders = [
-      { id: -1, name: 'Папка 1', description: null },
-      { id: -2, name: 'Папка 2', description: null },
+      { id: -1, name: 'Папка 1' },
+      { id: -2, name: 'Папка 2' },
     ];
     guest.bookmarks = [
       {
@@ -446,7 +446,6 @@ describe('Digests flows', () => {
                 id: 10,
                 user_id: 7,
                 name: 'Базы',
-                description: null,
                 parent_id: null,
                 feed_item_ids: [],
                 created_at: '2026-12-01T10:00:00Z',
@@ -456,7 +455,6 @@ describe('Digests flows', () => {
                 id: 20,
                 user_id: 7,
                 name: 'Архитектура',
-                description: null,
                 parent_id: null,
                 feed_item_ids: [],
                 created_at: '2026-12-01T10:00:00Z',
@@ -613,7 +611,7 @@ describe('Digests flows', () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = true;
-    guest.folders = [{ id: -1, name: 'Папка 1', description: null }];
+    guest.folders = [{ id: -1, name: 'Папка 1' }];
     saveGuestState(guest);
 
     const store = createAppStore();
@@ -691,7 +689,6 @@ describe('Digests flows', () => {
                 id: 10,
                 user_id: 7,
                 name: 'Базы',
-                description: null,
                 parent_id: null,
                 feed_item_ids: [],
                 created_at: '2026-12-01T10:00:00Z',
@@ -706,7 +703,6 @@ describe('Digests flows', () => {
               id: 77,
               user_id: 7,
               name: 'Свежая папка',
-              description: null,
               parent_id: null,
               feed_item_ids: [],
               created_at: '2026-12-10T10:00:00Z',

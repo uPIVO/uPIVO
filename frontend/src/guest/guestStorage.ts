@@ -33,7 +33,6 @@ export interface GuestInterest {
 export interface GuestFolder {
   id: number; // negative local IDs (-1, -2, ...)
   name: string;
-  description: string | null;
 }
 
 export interface GuestBookmark {
@@ -177,11 +176,7 @@ function parseGuestFolder(raw: unknown): GuestFolder | null {
   if (typeof raw.id !== 'number' || typeof raw.name !== 'string') {
     return null;
   }
-  const description =
-    typeof raw.description === 'string' || raw.description === null
-      ? raw.description
-      : null;
-  return { id: raw.id, name: raw.name, description };
+  return { id: raw.id, name: raw.name };
 }
 
 function parseGuestBookmark(raw: unknown): GuestBookmark | null {

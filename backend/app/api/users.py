@@ -328,7 +328,7 @@ def post_topic(
     session: Annotated[Session, Depends(get_db)],
 ) -> TopicResponse:
     try:
-        return create_topic(session, user_id, payload.name, payload.description, payload.parent_id)
+        return create_topic(session, user_id, payload.name, payload.parent_id)
     except (UnknownUserError, UnknownTopicError, InvalidTopicError) as exc:
         _raise_http(exc)
         raise
@@ -338,7 +338,7 @@ def post_topic(
     "/{topic_id}",
     response_model=TopicResponse,
     summary="Переименовать тему",
-    description=f"Меняет название или описание папки. {_AUTH}",
+    description=f"Меняет название папки. {_AUTH}",
 )
 def patch_topic(
     user_id: Annotated[int, Path(ge=1)],
@@ -352,8 +352,6 @@ def patch_topic(
             user_id,
             topic_id,
             name=payload.name,
-            description=payload.description,
-            update_description="description" in payload.model_fields_set,
         )
     except (UnknownUserError, UnknownTopicError, InvalidTopicError) as exc:
         _raise_http(exc)

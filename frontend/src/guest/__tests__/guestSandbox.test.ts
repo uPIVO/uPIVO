@@ -10,7 +10,10 @@ import {
 import { discardGuestDraft, migrateGuestDataToAccount } from '../guestMigration';
 import {
   addGuestSourceLink,
+  createGuestFolder,
   findGuestSourceDuplicate,
+  getGuestFoldersList,
+  renameGuestFolder,
   updateGuestSourceLink,
 } from '../guestSandboxHelpers';
 import {
@@ -437,5 +440,41 @@ describe('Guest sandbox storage, demo data, and migration', () => {
       'https://www.youtube.com/@ratelimited',
       'https://www.youtube.com/@timeout',
     ]);
+  });
+
+  it('ignores legacy folder description in localStorage and omits it from guest folder helpers', () => {
+    localStorage.setItem(
+      GUEST_STORAGE_KEY,
+      JSON.stringify({
+        demoMode: true,
+        folders: [
+          { id: -1, name: 'Архив', description: 'Старое описание' },
+          { id: -2, name: 'Без описания' },
+        ],
+      }),
+    );
+
+    const loaded = loadGuestState();
+    expect(loaded.folders).toEqual([
+      { id: -1, name: 'Архив' },
+      { id: -2, name: 'Без описания' },
+    ]);
+    for (const folder of loaded.folders) {
+      expect('description' in folder).toBe(false);
+    }
+
+    const listed = getGuestFoldersList(loaded);
+    expect(listed).toHaveLength(2);
+    for (const folder of listed) {
+      expect('description' in folder).toBe(false);
+    }
+
+    const created = createGuestFolder('  Новая папка  ');
+    expect(created.name).toBe('Новая папка');
+    expect('description' in created).toBe(false);
+
+    const renamed = renameGuestFolder(created.id, '  Обновлённая  ');
+    expect(renamed.name).toBe('Обновлённая');
+    expect('description' in renamed).toBe(false);
   });
 });

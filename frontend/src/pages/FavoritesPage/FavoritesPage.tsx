@@ -241,13 +241,13 @@ export function FavoritesPage() {
 
     if (isGuest) {
       if (createSheetMode === 'rename' && editingFolder) {
-        renameGuestFolder(editingFolder.id, payload.name, null);
+        renameGuestFolder(editingFolder.id, payload.name);
         dispatch(setFolders(getGuestFoldersList()));
         dispatch(
           showToast({ message: 'Папка переименована', tone: 'success' }),
         );
       } else {
-        createGuestFolder(payload.name, null);
+        createGuestFolder(payload.name);
         dispatch(setFolders(getGuestFoldersList()));
         dispatch(showToast({ message: 'Папка создана', tone: 'success' }));
       }
@@ -278,7 +278,6 @@ export function FavoritesPage() {
         const result = await dispatch(
           createFolderThunk({
             name: payload.name,
-            description: null,
           }),
         );
         if (createFolderThunk.fulfilled.match(result)) {

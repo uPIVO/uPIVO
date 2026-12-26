@@ -68,13 +68,11 @@ class SourceLinkResponse(BaseModel):
 
 class TopicCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    description: str | None = None
     parent_id: int | None = Field(default=None, ge=1)
 
 
 class TopicUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    description: str | None = None
 
 
 class TopicItemRequest(BaseModel):
@@ -85,7 +83,6 @@ class TopicResponse(BaseModel):
     id: int
     user_id: int
     name: str
-    description: str | None
     parent_id: int | None
     feed_item_ids: list[int]
     created_at: datetime
