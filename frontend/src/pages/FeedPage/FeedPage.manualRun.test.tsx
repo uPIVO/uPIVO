@@ -275,7 +275,7 @@ describe('FeedPage manual pipeline run', () => {
     expect(screen.getByText('Страница регистрации')).toBeInTheDocument();
   });
 
-  it('allows unrestricted live guest to fetch status and trigger real manual run without quota caption', async () => {
+  it('allows unrestricted live guest to fetch status, shows demo caption in single-line layout, and triggers real manual run', async () => {
     const user = userEvent.setup();
     const store = createAppStore();
     vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
@@ -356,7 +356,20 @@ describe('FeedPage manual pipeline run', () => {
     await waitFor(() => expect(manualGetCalls).toBe(1));
     expect(screen.queryByText(/Осталось .* на сегодня/i)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Обновить ленту' }));
+    const demoCaption = screen.getByText(
+      'Ограничения на обновление выключены для демонстрации',
+    );
+    expect(demoCaption).toBeInTheDocument();
+    expect(demoCaption.className).toContain('text-right');
+    const refreshButton = screen.getByRole('button', {
+      name: 'Обновить ленту',
+    });
+    expect(refreshButton.className).toContain('min-h-11');
+    expect(refreshButton.className).toContain('shrink-0');
+    expect(refreshButton.parentElement?.className).toContain('flex-nowrap');
+    expect(refreshButton.parentElement?.className).toContain('justify-between');
+
+    await user.click(refreshButton);
     await waitFor(() => expect(manualPostCalls).toBe(1));
     expect(
       await screen.findByText('Собираем свежие публикации для гостя.'),

@@ -617,6 +617,7 @@ describe('feedSlice', () => {
 
     const expectCleanFeed = () => {
       const state = store.getState().feed;
+      expect(state.unfilteredPool).toEqual([]);
       expect(state.items).toEqual([]);
       expect(state.detailsById).toEqual({});
       expect(state.detailStatus).toEqual({});
@@ -632,7 +633,7 @@ describe('feedSlice', () => {
     };
 
     populateFeed();
-    expect(store.getState().feed.items.length).toBeGreaterThan(0);
+    expect(store.getState().feed.unfilteredPool.length).toBeGreaterThan(0);
     expect(store.getState().feed.status).toBe('succeeded');
 
     vi.spyOn(httpClient, 'request').mockResolvedValueOnce(
@@ -647,7 +648,7 @@ describe('feedSlice', () => {
     expectCleanFeed();
 
     populateFeed();
-    expect(store.getState().feed.items.length).toBeGreaterThan(0);
+    expect(store.getState().feed.unfilteredPool.length).toBeGreaterThan(0);
 
     vi.spyOn(httpClient, 'request')
       .mockResolvedValueOnce(

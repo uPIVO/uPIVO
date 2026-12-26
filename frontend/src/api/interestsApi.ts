@@ -1,6 +1,9 @@
 import type {
   InterestCreateRequest,
+  InterestReplaceRequest,
+  InterestReplaceResponse,
   InterestResponse,
+  InterestsRecalculationStatusResponse,
   InterestUpdateRequest,
 } from '../types/api';
 import { apiRequest } from './client';
@@ -51,4 +54,28 @@ export function deleteInterest(
     method: 'DELETE',
     signal,
   });
+}
+
+export function replaceInterests(
+  userId: number,
+  payload: InterestReplaceRequest,
+  signal?: AbortSignal,
+): Promise<InterestReplaceResponse> {
+  return apiRequest<InterestReplaceResponse>(`/api/users/${userId}/interests`, {
+    method: 'PUT',
+    body: payload,
+    signal,
+  });
+}
+
+export function fetchInterestsRecalculationStatus(
+  userId: number,
+  signal?: AbortSignal,
+): Promise<InterestsRecalculationStatusResponse> {
+  return apiRequest<InterestsRecalculationStatusResponse>(
+    `/api/users/${userId}/interests/recalculation-status`,
+    {
+      signal,
+    },
+  );
 }

@@ -15,6 +15,7 @@ import {
 } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
+  completeDeferredRegistrationThunk,
   completeGuestOnboardingThunk,
   enterDemoMode,
 } from '@/store/authSlice';
@@ -23,11 +24,20 @@ import {
   deleteInterestThunk,
   loadInterestsThunk,
 } from '@/store/interestsSlice';
+import {
+  addDraftInterest,
+  removeDraftInterest,
+} from '@/store/onboardingDraftSlice';
 import { completeOnboardingThunk } from '@/store/onboardingSlice';
 import {
   selectAuthSession,
   selectInterestsItems,
+  selectIsDeferredRegistrationActive,
   selectOnboardingCompleting,
+  selectOnboardingDraftEmail,
+  selectOnboardingDraftInterests,
+  selectOnboardingDraftPassword,
+  selectOnboardingDraftSources,
 } from '@/store/selectors';
 
 interface BlockedNoticeState {
@@ -47,16 +57,26 @@ export function OnboardingInterestsPage() {
   const session = useAppSelector(selectAuthSession);
   const authInterests = useAppSelector(selectInterestsItems);
   const completing = useAppSelector(selectOnboardingCompleting);
-  const isGuest = !session;
+  const isDeferredRegistration = useAppSelector(
+    selectIsDeferredRegistrationActive,
+  );
+  const draftEmail = useAppSelector(selectOnboardingDraftEmail);
+  const draftPassword = useAppSelector(selectOnboardingDraftPassword);
+  const draftSources = useAppSelector(selectOnboardingDraftSources);
+  const draftInterests = useAppSelector(selectOnboardingDraftInterests);
+  const isGuestOnboarding = !session && !isDeferredRegistration;
 
   const [guestInterests, setGuestInterests] = useState<GuestInterest[]>(() =>
-    isGuest ? loadGuestState().interests : [],
+    isGuestOnboarding ? loadGuestState().interests : [],
   );
   const [inputValue, setInputValue] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [blockedNotice, setBlockedNotice] = useState<BlockedNoticeState | null>(
+    null,
+  );
+  const [emailConflictError, setEmailConflictError] = useState<string | null>(
     null,
   );
   const [completionError, setCompletionError] = useState<string | null>(null);
@@ -71,16 +91,20 @@ export function OnboardingInterestsPage() {
   }, []);
 
   useEffect(() => {
-    if (isGuest) {
+    if (!session || finishingRef.current) {
       return;
     }
     const promise = dispatch(loadInterestsThunk());
     return () => {
       promise.abort();
     };
-  }, [dispatch, isGuest]);
+  }, [dispatch, session]);
 
-  const items: DisplayInterestItem[] = isGuest ? guestInterests : authInterests;
+  const items: DisplayInterestItem[] = isDeferredRegistration
+    ? draftInterests.map((item) => ({ id: item.localId, text: item.text }))
+    : isGuestOnboarding
+      ? guestInterests
+      : authInterests;
 
   const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -100,7 +124,13 @@ export function OnboardingInterestsPage() {
       return;
     }
 
-    if (isGuest) {
+    if (isDeferredRegistration) {
+      dispatch(addDraftInterest(trimmed));
+      setInputValue('');
+      return;
+    }
+
+    if (isGuestOnboarding) {
       const nextState = updateGuestState((current) => {
         const nextItem: GuestInterest = {
           id: nextGuestNegativeId(current.interests),
@@ -135,7 +165,11 @@ export function OnboardingInterestsPage() {
 
   const handleRemove = async (id: number) => {
     setError(null);
-    if (isGuest) {
+    if (isDeferredRegistration) {
+      dispatch(removeDraftInterest(id));
+      return;
+    }
+    if (isGuestOnboarding) {
       const nextState = updateGuestState((current) => ({
         ...current,
         interests: current.interests.filter((item) => item.id !== id),
@@ -158,9 +192,70 @@ export function OnboardingInterestsPage() {
     }
     finishingRef.current = true;
     setBlockedNotice(null);
+    setEmailConflictError(null);
     setCompletionError(null);
 
-    if (isGuest) {
+    if (isDeferredRegistration) {
+      if (!draftEmail.trim() || !draftPassword) {
+        finishingRef.current = false;
+        navigate('/register', {
+          state: {
+            notice:
+              'Введите почту и пароль заново после перезагрузки страницы',
+            focusEmail: true,
+          },
+        });
+        return;
+      }
+
+      setFinishing(true);
+      try {
+        const result = await dispatch(
+          completeDeferredRegistrationThunk({
+            email: draftEmail.trim(),
+            password: draftPassword,
+            sources: draftSources.map((source) => ({
+              type: source.type,
+              url: source.url,
+              name: source.name,
+            })),
+            interests: draftInterests.map((interest) => ({
+              text: interest.text,
+            })),
+          }),
+        );
+
+        if (completeDeferredRegistrationThunk.fulfilled.match(result)) {
+          if (mountedRef.current) {
+            navigate('/feed', { replace: true });
+          }
+          return;
+        }
+
+        if (!result.meta.aborted && mountedRef.current) {
+          const payload = result.payload;
+          if (payload?.status === 409) {
+            setEmailConflictError(
+              payload.message ||
+                'Аккаунт с такой почтой уже зарегистрирован',
+            );
+          } else {
+            setCompletionError(
+              payload?.message ??
+                'Не удалось создать аккаунт. Попробуйте ещё раз.',
+            );
+          }
+        }
+      } finally {
+        finishingRef.current = false;
+        if (mountedRef.current) {
+          setFinishing(false);
+        }
+      }
+      return;
+    }
+
+    if (isGuestOnboarding) {
       const draft = loadGuestState();
       setFinishing(true);
       try {
@@ -237,10 +332,10 @@ export function OnboardingInterestsPage() {
       <main className="flex flex-1 flex-col gap-4 p-4">
         <div className="flex flex-col gap-2">
           <span className="text-caption-medium text-text-secondary">
-            {isGuest ? 'Шаг 2 из 2' : 'Шаг 3 из 3'}
+            {isGuestOnboarding ? 'Шаг 2 из 2' : 'Шаг 3 из 3'}
           </span>
           <div className="flex items-center gap-1.5" aria-hidden="true">
-            {isGuest ? (
+            {isGuestOnboarding ? (
               <>
                 <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
                 <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
@@ -376,7 +471,44 @@ export function OnboardingInterestsPage() {
           </Card>
         )}
 
-        {completionError && !blockedNotice && (
+        {emailConflictError && (
+          <Card
+            role="alert"
+            className="gap-3 rounded-card border-border-danger bg-surface-danger p-4 shadow-none"
+          >
+            <div className="flex flex-col gap-1">
+              <p className="m-0 text-body-semibold text-status-danger">
+                {emailConflictError}
+              </p>
+              <p className="m-0 text-ui text-text-secondary">
+                Выбранные источники и темы сохранены — укажите другую почту или
+                войдите в существующий аккаунт.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                className="h-12 min-h-11 w-full rounded-button px-4 text-body-semibold"
+                onClick={() =>
+                  navigate('/register', { state: { focusEmail: true } })
+                }
+              >
+                Изменить почту
+              </Button>
+              <Button
+                type="button"
+                variant="neutral"
+                className="h-12 min-h-11 w-full rounded-button px-4 text-body-semibold"
+                onClick={() => navigate('/login')}
+              >
+                Войти
+              </Button>
+            </div>
+          </Card>
+        )}
+
+        {completionError && !blockedNotice && !emailConflictError && (
           <InfoBanner tone="danger" description={completionError} />
         )}
 

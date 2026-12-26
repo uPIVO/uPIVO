@@ -19,6 +19,11 @@ import { OnboardingSourcesPage } from '@/pages/OnboardingSourcesPage/OnboardingS
 import { WelcomePage } from '@/pages/WelcomePage/WelcomePage';
 import { createAppStore } from '@/store';
 import { loginThunk } from '@/store/authSlice';
+import {
+  setDraftEmail,
+  setDraftPassword,
+  setRegistrationFlow,
+} from '@/store/onboardingDraftSlice';
 import { axiosResponse } from '@/test/httpMock';
 import { SOURCE_ERROR_MESSAGES } from '@/utils/sourceUrl';
 
@@ -112,7 +117,7 @@ describe('Guest onboarding flow', () => {
       ),
     ).toBeInTheDocument();
     const continueButton = screen.getByRole('button', { name: 'Продолжить' });
-    expect(continueButton).toBeDisabled();
+    expect(continueButton).not.toBeDisabled();
     expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     // Open manual fallback AddSourceSheet
@@ -133,6 +138,7 @@ describe('Guest onboarding flow', () => {
         ([cfg]) => cfg.url !== '/api/source-import/capabilities',
       ),
     ).toHaveLength(0);
+    expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     await user.clear(urlInput);
     await user.type(urlInput, 'https://t.me/pg_news');
@@ -210,7 +216,9 @@ describe('Guest onboarding flow', () => {
       </Provider>,
     );
 
-    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Продолжить' }),
+    ).toHaveAttribute('aria-disabled', 'true');
     const demoButton = screen.getByRole('button', {
       name: 'Открыть демо без настройки',
     });
@@ -467,5 +475,75 @@ describe('Guest onboarding flow', () => {
     expect(loadGuestState().sources).toHaveLength(1);
     expect(loadGuestState().sources[0].url).toBe('https://t.me/durov');
     expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
+  });
+
+  it('supports deferred registration step 2 with PlatformSourcePicker updating onboardingDraftSlice and Back returning to /register', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(httpClient, 'request').mockImplementation((config) => {
+      if (
+        config.method === 'GET' &&
+        config.url?.startsWith('/api/source-discovery/catalog')
+      ) {
+        return Promise.resolve(
+          axiosResponse({
+            platform: 'telegram',
+            categories: [{ slug: 'it_ai', title: 'IT и AI' }],
+            items: [
+              {
+                platform: 'telegram',
+                external_id: 'durov',
+                canonical_url: 'https://t.me/durov',
+                title: 'Pavel Durov',
+                subtitle: '@durov',
+                avatar_url: null,
+                subscribers_count: 1_200_000,
+                category: 'it_ai',
+                already_added: false,
+                existing_source_id: null,
+                candidate_token: 'tok-durov',
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(axiosResponse([]));
+    });
+
+    const store = createAppStore();
+    store.dispatch(setRegistrationFlow(true));
+    store.dispatch(setDraftEmail('user@example.com'));
+    store.dispatch(setDraftPassword('StrongPass123'));
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/onboarding/sources']}>
+          <Routes>
+            <Route path="/onboarding/sources" element={<OnboardingSourcesPage />} />
+            <Route path="/register" element={<div>REGISTER_STEP</div>} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(screen.getByText('Шаг 2 из 3')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Открыть демо без настройки' }),
+    ).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /Telegram/ }));
+    expect(await screen.findByText('Pavel Durov')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Готово (выбрано 1)' }));
+
+    expect(await screen.findByText('Выбрано 1 / 20 источников')).toBeInTheDocument();
+    expect(store.getState().onboardingDraft.sources).toEqual([
+      { type: 'telegram', url: 'https://t.me/durov', name: 'Pavel Durov' },
+    ]);
+    // Не засоряет guestStorage
+    expect(loadGuestState().sources).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Назад' }));
+    expect(await screen.findByText('REGISTER_STEP')).toBeInTheDocument();
+    expect(store.getState().onboardingDraft.email).toBe('user@example.com');
   });
 });

@@ -114,10 +114,10 @@ describe('Interests and EditInterests flows', () => {
     expect(await screen.findByText('INTERESTS_LIST')).toBeInTheDocument();
   });
 
-  it('keeps initialSnapshot and draft in sync after partial save and only sends remaining diff on retry', async () => {
+  it('sends single PUT /api/users/{id}/interests and retries cleanly on transient 500 error', async () => {
     const user = userEvent.setup();
     const calls: Array<{ method: string; url: string; data?: unknown }> = [];
-    let addRustFailedOnce = false;
+    let putFailedOnce = false;
 
     vi.spyOn(httpClient, 'request').mockImplementation((config) => {
       const method = (config.method ?? 'GET').toUpperCase();
@@ -127,30 +127,31 @@ describe('Interests and EditInterests flows', () => {
       if (method === 'GET' && url === '/api/users/5/interests') {
         return Promise.resolve(axiosResponse(EXISTING_INTERESTS));
       }
-      if (method === 'DELETE' && url === '/api/users/5/interests/1') {
-        return Promise.resolve(axiosResponse(undefined, 204));
-      }
-      if (method === 'POST' && url === '/api/users/5/interests') {
-        const body = config.data as { text?: string } | undefined;
-        if (body?.text === 'Go') {
-          return Promise.resolve(
-            axiosResponse(
-              { id: 10, user_id: 5, text: 'Go', created_at: '', updated_at: null },
-              201,
-            ),
-          );
-        }
-        if (body?.text === 'Rust' && !addRustFailedOnce) {
-          addRustFailedOnce = true;
+      if (method === 'PUT' && url === '/api/users/5/interests') {
+        if (!putFailedOnce) {
+          putFailedOnce = true;
           return Promise.reject(
             axiosHttpError({ detail: 'Временная ошибка' }, 500),
           );
         }
         return Promise.resolve(
-          axiosResponse(
-            { id: 11, user_id: 5, text: 'Rust', created_at: '', updated_at: null },
-            201,
-          ),
+          axiosResponse({
+            interests: [
+              { id: 2, user_id: 5, text: 'PostgreSQL', created_at: '', updated_at: null },
+              { id: 10, user_id: 5, text: 'Go', created_at: '', updated_at: null },
+              { id: 11, user_id: 5, text: 'Rust', created_at: '', updated_at: null },
+            ],
+            recalculation: {
+              status: 'queued',
+              generation: 1,
+              total_units: 10,
+              processed_units: 0,
+              failed_units: 0,
+              retry_after_seconds: null,
+              message: 'Интересы сохранены — подстраиваем ленту под новые темы…',
+              updated_at: '2026-12-26T12:00:00Z',
+            },
+          }),
         );
       }
       return Promise.resolve(axiosResponse([]));
@@ -181,18 +182,28 @@ describe('Interests and EditInterests flows', () => {
     await user.type(input, 'Rust');
     await user.click(screen.getByRole('button', { name: 'Добавить интерес' }));
 
-    // First save: DELETE 1 succeeds, POST Go succeeds, POST Rust fails
+    // First save fails with 500 -> stays on page with error toast and draft intact
     await user.click(screen.getByRole('button', { name: 'Сохранить' }));
     expect(await screen.findByText('Временная ошибка')).toBeInTheDocument();
 
     const callsBeforeRetry = calls.length;
-    // Retry save: must only send POST Rust (no duplicate DELETE 1 or POST Go)
+    // Retry save: sends one PUT with full final list
     await user.click(screen.getByRole('button', { name: 'Сохранить' }));
     expect(await screen.findByText('INTERESTS_LIST')).toBeInTheDocument();
 
     const retryCalls = calls.slice(callsBeforeRetry);
     expect(retryCalls).toEqual([
-      { method: 'POST', url: '/api/users/5/interests', data: { text: 'Rust' } },
+      {
+        method: 'PUT',
+        url: '/api/users/5/interests',
+        data: {
+          interests: [
+            { text: 'PostgreSQL' },
+            { text: 'Go' },
+            { text: 'Rust' },
+          ],
+        },
+      },
     ]);
   });
 });

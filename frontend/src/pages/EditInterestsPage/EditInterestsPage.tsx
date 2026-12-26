@@ -12,9 +12,8 @@ import {
 } from '@/guest/guestSandboxHelpers';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
-  addInterestThunk,
-  deleteInterestThunk,
   loadInterestsThunk,
+  replaceInterestsThunk,
   setInterests,
 } from '@/store/interestsSlice';
 import { selectIsDemoMode } from '@/store/selectors';
@@ -143,80 +142,86 @@ export function EditInterestsPage() {
     setSaving(true);
     setInputError(null);
     try {
-      let nextInitialSnapshot = [...initialSnapshot];
-      let nextDraft = [...draft];
-
-      const keptExistingIds = new Set(
-        nextDraft.map((item) => item.id).filter((id): id is number => id !== null),
+      const result = await dispatch(
+        replaceInterestsThunk(draft.map((item) => item.text)),
       );
-      const removedIds = nextInitialSnapshot
-        .map((item) => item.id)
-        .filter((id): id is number => id !== null && !keptExistingIds.has(id));
-
-      const addedItems = nextDraft.filter((item) => item.id === null);
-
-      for (const removeId of removedIds) {
-        const result = await dispatch(deleteInterestThunk(removeId));
-        if (deleteInterestThunk.rejected.match(result)) {
-          setInitialSnapshot(nextInitialSnapshot);
-          setDraft(nextDraft);
-          if (!result.meta.aborted) {
-            dispatch(
-              showToast({
-                message: result.payload ?? 'Не удалось удалить интерес',
-                tone: 'error',
-              }),
-            );
-          }
-          setExitDialogOpen(false);
-          return;
+      if (replaceInterestsThunk.rejected.match(result)) {
+        if (!result.meta.aborted) {
+          dispatch(
+            showToast({
+              message:
+                result.payload?.message ?? 'Не удалось сохранить интересы',
+              tone: 'error',
+            }),
+          );
         }
-        nextInitialSnapshot = nextInitialSnapshot.filter(
-          (item) => item.id !== removeId,
-        );
+        setExitDialogOpen(false);
+        return;
       }
 
-      for (const item of addedItems) {
-        const result = await dispatch(addInterestThunk(item.text));
-        if (addInterestThunk.rejected.match(result)) {
-          setInitialSnapshot(nextInitialSnapshot);
-          setDraft(nextDraft);
-          if (!result.meta.aborted) {
-            if (result.payload?.status === 409) {
-              setInputError('Эта тема уже есть в вашем списке');
-            } else {
-              dispatch(
-                showToast({
-                  message:
-                    result.payload?.message ?? 'Не удалось сохранить интерес',
-                  tone: 'error',
-                }),
-              );
-            }
-          }
-          setExitDialogOpen(false);
-          return;
-        }
-        const created: DraftInterest = {
-          key: `existing-${result.payload.id}`,
-          id: result.payload.id,
-          text: result.payload.text,
-        };
-        nextDraft = nextDraft.map((entry) =>
-          entry.key === item.key ? created : entry,
-        );
-        nextInitialSnapshot = [...nextInitialSnapshot, created];
-      }
-
-      setInitialSnapshot(nextInitialSnapshot);
-      setDraft(nextDraft);
+      const savedMapped = result.payload.interests.map((item) => ({
+        key: `existing-${item.id}`,
+        id: item.id,
+        text: item.text,
+      }));
+      setInitialSnapshot(savedMapped);
+      setDraft(savedMapped);
       setExitDialogOpen(false);
-      dispatch(
-        showToast({
-          message: 'Интересы обновлены — лента и дайджесты перестроены',
-          tone: 'success',
-        }),
-      );
+
+      const recalc = result.payload.recalculation;
+      switch (recalc.status) {
+        case 'queued':
+        case 'running':
+          dispatch(
+            showToast({
+              message: 'Интересы сохранены — подстраиваем ленту под новые темы…',
+              tone: 'success',
+            }),
+          );
+          break;
+        case 'rate_limited':
+          dispatch(
+            showToast({
+              message:
+                'Интересы сохранены. Пересчёт временно ограничен — попробуйте чуть позже.',
+              tone: 'info',
+            }),
+          );
+          break;
+        case 'failed':
+          dispatch(
+            showToast({
+              message:
+                recalc.message ??
+                'Интересы сохранены, но не удалось запустить пересчёт ленты — попробуйте позже.',
+              tone: 'error',
+            }),
+          );
+          break;
+        case 'completed_with_warnings':
+          dispatch(
+            showToast({
+              message:
+                recalc.message ??
+                'Интересы сохранены — часть публикаций не удалось переоценить.',
+              tone: 'info',
+            }),
+          );
+          break;
+        case 'idle':
+        case 'completed':
+          dispatch(
+            showToast({
+              message: 'Интересы сохранены — лента обновлена',
+              tone: 'success',
+            }),
+          );
+          break;
+        default: {
+          const exhaustiveCheck: never = recalc.status;
+          void exhaustiveCheck;
+        }
+      }
       navigate('/interests', { replace: true });
     } finally {
       setSaving(false);

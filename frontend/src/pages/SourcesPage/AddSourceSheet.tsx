@@ -31,6 +31,16 @@ export interface AddSourceSuccessMeta {
   action: 'add' | 'replace' | 'reenable';
 }
 
+export interface LocalSourceSavePayload {
+  type: SupportedPlatform;
+  url: string;
+  name: string;
+}
+
+export type LocalSourceSaveResult =
+  | { ok: true }
+  | { ok: false; error: string };
+
 export interface AddSourceSheetProps {
   open: boolean;
   onClose: () => void;
@@ -39,6 +49,7 @@ export interface AddSourceSheetProps {
   sourceIdToReplace?: number;
   initialUrl?: string;
   initialName?: string;
+  onLocalSave?: (payload: LocalSourceSavePayload) => LocalSourceSaveResult;
   onSuccess?: (source: SourceLinkResponse, meta?: AddSourceSuccessMeta) => void;
 }
 
@@ -52,6 +63,7 @@ export function AddSourceSheet({
   sourceIdToReplace,
   initialUrl = '',
   initialName = '',
+  onLocalSave,
   onSuccess,
 }: AddSourceSheetProps) {
   const dispatch = useAppDispatch();
@@ -195,6 +207,35 @@ export function AddSourceSheet({
     setNameError(null);
     setFormError(null);
     setDisabledDuplicateId(null);
+
+    if (onLocalSave) {
+      const localResult = onLocalSave({
+        type: platform,
+        url: canonicalUrl,
+        name: trimmedName,
+      });
+      if (!localResult.ok) {
+        setFormError(localResult.error);
+        return;
+      }
+      onSuccess?.(
+        {
+          id: -1,
+          user_id: 0,
+          source_id: -1,
+          enabled: true,
+          type: platform,
+          name: trimmedName,
+          canonical_url: canonicalUrl,
+          external_id: null,
+          created_at: new Date().toISOString(),
+          status: 'active',
+        },
+        { action: 'add' },
+      );
+      onClose();
+      return;
+    }
 
     if (isGuest) {
       const duplicate = findGuestSourceDuplicate(platform, canonicalUrl);

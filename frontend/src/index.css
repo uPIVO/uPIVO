@@ -25,6 +25,7 @@
   --action-primary: #c84308;
   --action-primary-pressed: #a63606;
   --action-primary-soft: #fff3ec;
+  --action-primary-soft-hover: #ffe4d5;
   --action-primary-border: #f3b594;
   --action-destructive: #be123c;
   --action-destructive-pressed: #9f1239;
@@ -149,6 +150,7 @@
   --color-action-primary: var(--action-primary);
   --color-action-primary-pressed: var(--action-primary-pressed);
   --color-action-primary-soft: var(--action-primary-soft);
+  --color-action-primary-soft-hover: var(--action-primary-soft-hover);
   --color-action-primary-border: var(--action-primary-border);
   --color-action-destructive: var(--action-destructive);
   --color-action-destructive-pressed: var(--action-destructive-pressed);

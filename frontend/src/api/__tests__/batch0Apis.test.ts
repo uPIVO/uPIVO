@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { changePassword, deleteAccount, register } from '../authApi';
-import { ApiError, httpClient } from '../client';
+import { ApiError, configureApiClient, httpClient } from '../client';
 import {
   deleteDigest,
   fetchDigestSettings,
@@ -193,5 +193,19 @@ describe('Batch 0 API clients', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(429);
     expect((err as ApiError).retryAfterSeconds).toBe(42);
+  });
+
+  it('previewSource passes skipAuth: true so a 401 does not trigger onUnauthorized', async () => {
+    const onUnauthorized = vi.fn();
+    configureApiClient({ onUnauthorized });
+
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Unauthorized' }, 401),
+    );
+
+    await expect(
+      previewSource({ url: 'https://t.me/habr_com' }),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).not.toHaveBeenCalled();
   });
 });

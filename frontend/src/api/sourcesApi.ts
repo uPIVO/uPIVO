@@ -17,6 +17,7 @@ export function previewSource(
   return apiRequest<SourcePreviewResponse>('/api/sources/preview', {
     method: 'POST',
     body: payload,
+    skipAuth: true,
     signal,
   });
 }

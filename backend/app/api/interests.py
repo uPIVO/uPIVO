@@ -12,7 +12,14 @@ from sqlalchemy.orm import Session
 
 from app.api.security import require_same_user
 from app.db.session import get_db
-from app.schemas.interest import InterestCreateRequest, InterestResponse, InterestUpdateRequest
+from app.schemas.interest import (
+    InterestCreateRequest,
+    InterestReplaceRequest,
+    InterestReplaceResponse,
+    InterestResponse,
+    InterestsRecalculationStatusResponse,
+    InterestUpdateRequest,
+)
 from app.services.user_interests import (
     DuplicateInterestError,
     InvalidInterestError,
@@ -20,8 +27,10 @@ from app.services.user_interests import (
     create_interest,
     delete_interest,
     list_interests,
+    replace_interests,
     update_interest,
 )
+from app.services.user_relevance import get_interests_recalculation_status
 from app.services.users import UnknownUserError
 
 _AUTH = "Нужен Bearer-токен этого пользователя."
@@ -63,6 +72,45 @@ def get_interests(
     try:
         return list_interests(session, user_id)
     except UnknownUserError as exc:
+        _raise_http(exc)
+        raise
+
+
+@router.get(
+    "/recalculation-status",
+    response_model=InterestsRecalculationStatusResponse,
+    summary="Статус фонового пересчёта интересов",
+    description=(
+        "Лёгкое чтение текущего статуса фонового пересчёта ленты из Redis без тяжёлых "
+        f"SQL-запросов. {_AUTH}"
+    ),
+)
+def get_recalculation_status(
+    user_id: Annotated[int, Path(ge=1)],
+) -> InterestsRecalculationStatusResponse:
+    return get_interests_recalculation_status(user_id)
+
+
+@router.put(
+    "",
+    response_model=InterestReplaceResponse,
+    summary="Пакетно заменить список интересов",
+    description=(
+        "Атомарно синхронизирует список интересов пользователя в одном запросе, "
+        "сбрасывает устаревшие оценки в NULL и запускает один ограниченный цикл "
+        f"фонового пересчёта ленты. {_AUTH}"
+    ),
+)
+def put_interests(
+    user_id: Annotated[int, Path(ge=1)],
+    payload: InterestReplaceRequest,
+    session: Annotated[Session, Depends(get_db)],
+) -> InterestReplaceResponse:
+    try:
+        return replace_interests(
+            session, user_id, [item.text for item in payload.interests]
+        )
+    except (UnknownUserError, DuplicateInterestError, InvalidInterestError) as exc:
         _raise_http(exc)
         raise
 

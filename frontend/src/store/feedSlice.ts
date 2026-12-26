@@ -30,6 +30,7 @@ import {
   type TargetType,
 } from '../types/api';
 import {
+  completeDeferredRegistrationThunk,
   completeGuestOnboardingThunk,
   deleteAccountThunk,
   enterDemoMode,
@@ -40,6 +41,7 @@ import {
   registerThunk,
   sessionExpired,
 } from './authSlice';
+import { replaceInterestsThunk } from './interestsSlice';
 import { showToast } from './uiSlice';
 import type { RootState } from './index';
 
@@ -50,6 +52,7 @@ export type FeedStreamStatus =
   | 'fallback_polling';
 
 export interface FeedState {
+  unfilteredPool: FeedItemListItem[];
   items: FeedItemListItem[];
   pendingNewItems: FeedItemListItem[];
   streamStatus: FeedStreamStatus;
@@ -61,6 +64,8 @@ export interface FeedState {
   status: 'idle' | 'loading' | 'loadingMore' | 'succeeded' | 'failed';
   error: string | null;
   activeFeedRequestId: string | null;
+  filterRequestId: number;
+  isBackgroundSyncing: boolean;
   scrollY: number;
   query: string;
   sourceTypes: SourceType[];
@@ -80,6 +85,7 @@ export interface FeedState {
 }
 
 const initialState: FeedState = {
+  unfilteredPool: [],
   items: [],
   pendingNewItems: [],
   streamStatus: 'idle',
@@ -91,6 +97,8 @@ const initialState: FeedState = {
   status: 'idle',
   error: null,
   activeFeedRequestId: null,
+  filterRequestId: 0,
+  isBackgroundSyncing: false,
   scrollY: 0,
   query: '',
   sourceTypes: [],
@@ -130,6 +138,86 @@ function matchesSameFeedUnit(
   );
 }
 
+export interface FeedFilterCriteria {
+  query?: string;
+  sourceTypes?: SourceType[];
+  sourceIds?: number[];
+}
+
+export function matchesFeedFilters(
+  card: FeedItemListItem,
+  filters: FeedFilterCriteria,
+): boolean {
+  const { query = '', sourceTypes = [], sourceIds = [] } = filters;
+  const allSources = [card.source, ...(card.related_sources ?? [])];
+
+  if (sourceTypes.length > 0) {
+    const typeSet = new Set<SourceType>(sourceTypes);
+    if (!allSources.some((src) => typeSet.has(src.type))) {
+      return false;
+    }
+  }
+
+  if (sourceIds.length > 0) {
+    const idSet = new Set<number>(sourceIds);
+    if (!allSources.some((src) => idSet.has(src.id))) {
+      return false;
+    }
+  }
+
+  const trimmedQuery = query.trim().toLowerCase();
+  if (trimmedQuery.length > 0) {
+    const haystack = [
+      card.title,
+      card.summary,
+      card.author ?? '',
+      ...allSources.map((src) => src.name),
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!haystack.includes(trimmedQuery)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function mergeUniqueIntoPool(
+  pool: FeedItemListItem[],
+  incoming: FeedItemListItem[],
+): void {
+  for (const item of incoming) {
+    const existingIndex = pool.findIndex((existing) =>
+      matchesSameFeedUnit(existing, item),
+    );
+    if (existingIndex !== -1) {
+      pool[existingIndex] = item;
+    } else {
+      pool.push(item);
+    }
+  }
+}
+
+function applyClientFilterFromPool(state: FeedState): void {
+  state.filterRequestId += 1;
+  state.pendingNewItems = [];
+  if (state.unfilteredPool.length === 0) {
+    return;
+  }
+  const filtered = state.unfilteredPool.filter((card) =>
+    matchesFeedFilters(card, {
+      query: state.query,
+      sourceTypes: state.sourceTypes,
+      sourceIds: state.sourceIds,
+    }),
+  );
+  state.items = filtered;
+  state.total = filtered.length;
+  state.offset = filtered.length;
+  state.error = null;
+}
+
 const activeSignals = new Map<string, AbortSignal>();
 
 function isRequestInFlight(requestId: string | null | undefined): boolean {
@@ -149,17 +237,20 @@ export const loadFeedPage = createAsyncThunk<
     total: number;
     offset: number;
     reset: boolean;
+    backgroundFilterSync: boolean;
+    filterRequestId: number;
     bookmarkedKeys?: Record<string, boolean>;
     reactionsByKey: Record<string, FeedbackType>;
     offlineCached?: boolean;
   },
-  { reset?: boolean } | undefined,
+  { reset?: boolean; backgroundFilterSync?: boolean } | undefined,
   { state: RootState; rejectValue: string }
 >(
   'feed/loadPage',
   async (arg, { getState, rejectWithValue, signal, requestId }) => {
     activeSignals.set(requestId, signal);
     const reset = arg?.reset ?? false;
+    const backgroundFilterSync = arg?.backgroundFilterSync ?? false;
     try {
       const state = getState();
       const userId = state.auth.session?.userId;
@@ -167,8 +258,9 @@ export const loadFeedPage = createAsyncThunk<
         return rejectWithValue('Требуется авторизация');
       }
 
-      const { limit, query, sourceTypes, sourceIds } = state.feed;
-      const offset = reset ? 0 : state.feed.offset;
+      const { limit, query, sourceTypes, sourceIds, filterRequestId } =
+        state.feed;
+      const offset = reset || backgroundFilterSync ? 0 : state.feed.offset;
 
       const response = await fetchFeed({
         userId,
@@ -191,7 +283,7 @@ export const loadFeedPage = createAsyncThunk<
         }
       }
 
-      const shouldHydrateFavorites = reset || !state.feed.favoritesHydrated;
+      const shouldHydrateFavorites = !state.feed.favoritesHydrated;
 
       const [favoritesRes, itemFeedbacks, clusterFeedbacks] = await Promise.all([
         shouldHydrateFavorites
@@ -229,7 +321,12 @@ export const loadFeedPage = createAsyncThunk<
         reactionsByKey[makeKey(fb.kind, fb.unit_id)] = fb.reaction;
       }
 
-      if (reset && !query && sourceTypes.length === 0 && sourceIds.length === 0) {
+      if (
+        (reset || backgroundFilterSync) &&
+        !query &&
+        sourceTypes.length === 0 &&
+        sourceIds.length === 0
+      ) {
         saveOfflineFeedCache(response.items);
       }
 
@@ -238,6 +335,8 @@ export const loadFeedPage = createAsyncThunk<
         total: response.total,
         offset: offset + response.items.length,
         reset,
+        backgroundFilterSync,
+        filterRequestId,
         bookmarkedKeys,
         reactionsByKey,
         offlineCached: false,
@@ -249,7 +348,8 @@ export const loadFeedPage = createAsyncThunk<
       if (
         err instanceof ApiError &&
         OFFLINE_CACHE_FALLBACK_STATUSES.has(err.status) &&
-        reset
+        reset &&
+        !backgroundFilterSync
       ) {
         const cached = loadOfflineFeedCache();
         if (cached && cached.items.length > 0) {
@@ -258,6 +358,8 @@ export const loadFeedPage = createAsyncThunk<
             total: cached.items.length,
             offset: cached.items.length,
             reset: true,
+            backgroundFilterSync: false,
+            filterRequestId: getState().feed.filterRequestId,
             reactionsByKey: {},
             offlineCached: true,
           };
@@ -281,7 +383,8 @@ export const loadFeedPage = createAsyncThunk<
         return false;
       }
       const reset = arg?.reset ?? false;
-      if (!reset && !hasMore) {
+      const backgroundFilterSync = arg?.backgroundFilterSync ?? false;
+      if (!reset && !backgroundFilterSync && !hasMore) {
         return false;
       }
       return true;
@@ -492,7 +595,7 @@ const feedSlice = createSlice({
     },
     setFeedQuery(state, action: PayloadAction<string>) {
       state.query = action.payload;
-      state.pendingNewItems = [];
+      applyClientFilterFromPool(state);
     },
     setFeedFilters(
       state,
@@ -507,16 +610,24 @@ const feedSlice = createSlice({
       if (action.payload.sourceIds !== undefined) {
         state.sourceIds = action.payload.sourceIds;
       }
-      state.pendingNewItems = [];
+      applyClientFilterFromPool(state);
     },
     resetFeedFilters(state) {
       state.query = '';
       state.sourceTypes = [];
       state.sourceIds = [];
-      state.pendingNewItems = [];
+      applyClientFilterFromPool(state);
     },
     mergeCardReady(state, action: PayloadAction<FeedItemListItem>) {
       const card = action.payload;
+      const poolIndex = state.unfilteredPool.findIndex((item) =>
+        matchesSameFeedUnit(item, card),
+      );
+      if (poolIndex !== -1) {
+        state.unfilteredPool[poolIndex] = card;
+      } else {
+        state.unfilteredPool.unshift(card);
+      }
       state.pendingNewItems = state.pendingNewItems.filter(
         (pending) => !matchesSameFeedUnit(pending, card),
       );
@@ -574,6 +685,17 @@ const feedSlice = createSlice({
         return;
       }
       state.items.unshift(...uniqueNew);
+      for (let i = uniqueNew.length - 1; i >= 0; i -= 1) {
+        const card = uniqueNew[i];
+        const poolIndex = state.unfilteredPool.findIndex((item) =>
+          matchesSameFeedUnit(item, card),
+        );
+        if (poolIndex !== -1) {
+          state.unfilteredPool[poolIndex] = card;
+        } else {
+          state.unfilteredPool.unshift(card);
+        }
+      }
       state.total = Math.max(state.total + uniqueNew.length, state.items.length);
       state.offset += uniqueNew.length;
       if (state.status === 'idle') {
@@ -626,6 +748,7 @@ const feedSlice = createSlice({
         hiddenIds: Record<string, boolean>;
       }>,
     ) {
+      state.unfilteredPool = action.payload.items;
       state.items = action.payload.items;
       state.total = action.payload.items.length;
       state.offset = action.payload.items.length;
@@ -644,9 +767,17 @@ const feedSlice = createSlice({
     builder
       .addCase(loadFeedPage.pending, (state, action) => {
         const reset = action.meta.arg?.reset ?? false;
+        const backgroundFilterSync =
+          action.meta.arg?.backgroundFilterSync ?? false;
         state.activeFeedRequestId = action.meta.requestId;
-        state.status =
-          reset || state.items.length === 0 ? 'loading' : 'loadingMore';
+        if (backgroundFilterSync) {
+          state.isBackgroundSyncing = true;
+          state.status = state.items.length > 0 ? 'succeeded' : 'loading';
+        } else {
+          state.isBackgroundSyncing = false;
+          state.status =
+            reset || state.items.length === 0 ? 'loading' : 'loadingMore';
+        }
         state.error = null;
       })
       .addCase(loadFeedPage.fulfilled, (state, action) => {
@@ -660,20 +791,60 @@ const feedSlice = createSlice({
           total,
           offset,
           reset,
+          backgroundFilterSync,
+          filterRequestId,
           bookmarkedKeys,
           reactionsByKey,
           offlineCached,
         } = action.payload;
-        if (reset) {
+
+        if (backgroundFilterSync) {
+          state.isBackgroundSyncing = false;
+          if (filterRequestId !== state.filterRequestId) {
+            state.status = state.items.length > 0 ? 'succeeded' : 'idle';
+            return;
+          }
+          const uniqueTail: FeedItemListItem[] = [];
+          for (const incoming of items) {
+            const existsInItems = state.items.some((existing) =>
+              matchesSameFeedUnit(existing, incoming),
+            );
+            const existsInTail = uniqueTail.some((existing) =>
+              matchesSameFeedUnit(existing, incoming),
+            );
+            if (!existsInItems && !existsInTail) {
+              uniqueTail.push(incoming);
+            }
+          }
+          state.items.push(...uniqueTail);
+          mergeUniqueIntoPool(state.unfilteredPool, items);
+          state.total = Math.max(total, state.items.length);
+          state.offset = offset;
+        } else if (reset) {
+          state.isBackgroundSyncing = false;
           state.items = items;
           state.pendingNewItems = [];
+          const hasNoActiveFilters =
+            state.query.trim().length === 0 &&
+            state.sourceTypes.length === 0 &&
+            state.sourceIds.length === 0;
+          if (hasNoActiveFilters) {
+            state.unfilteredPool = items;
+          } else {
+            mergeUniqueIntoPool(state.unfilteredPool, items);
+          }
+          state.total = total;
+          state.offset = offset;
         } else {
+          state.isBackgroundSyncing = false;
           const existingIds = new Set(state.items.map((item) => item.id));
           const uniqueNew = items.filter((item) => !existingIds.has(item.id));
           state.items.push(...uniqueNew);
+          mergeUniqueIntoPool(state.unfilteredPool, items);
+          state.total = total;
+          state.offset = offset;
         }
-        state.total = total;
-        state.offset = offset;
+
         state.offlineCached = Boolean(offlineCached);
         state.hasMore =
           !offlineCached && state.items.length < total && items.length > 0;
@@ -693,9 +864,14 @@ const feedSlice = createSlice({
           return;
         }
         state.activeFeedRequestId = null;
+        state.isBackgroundSyncing = false;
 
         if (action.meta.aborted) {
           state.status = state.items.length > 0 ? 'succeeded' : 'idle';
+          return;
+        }
+        if (action.meta.arg?.backgroundFilterSync && state.items.length > 0) {
+          state.status = 'succeeded';
           return;
         }
         state.status = 'failed';
@@ -792,11 +968,25 @@ const feedSlice = createSlice({
         }
         delete state.pendingReactionPreviousById[action.meta.requestId];
       })
+      .addCase(replaceInterestsThunk.fulfilled, (state) => {
+        state.unfilteredPool = [];
+        state.items = [];
+        state.pendingNewItems = [];
+        state.total = 0;
+        state.offset = 0;
+        state.hasMore = true;
+        state.status = 'idle';
+        state.error = null;
+        state.activeFeedRequestId = null;
+        state.isBackgroundSyncing = false;
+        state.scrollY = 0;
+      })
       .addCase(sessionExpired, () => initialState)
       .addCase(logout, () => initialState)
       .addCase(enterDemoMode, () => initialState)
       .addCase(exitDemoMode, () => initialState)
       .addCase(completeGuestOnboardingThunk.fulfilled, () => initialState)
+      .addCase(completeDeferredRegistrationThunk.fulfilled, () => initialState)
       .addCase(deleteAccountThunk.fulfilled, () => initialState)
       .addCase(logoutThunk.fulfilled, () => initialState)
       .addCase(loginThunk.fulfilled, () => initialState)

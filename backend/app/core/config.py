@@ -80,6 +80,13 @@ class Settings(BaseSettings):
     summary_feed_lead_max_chars: int = Field(default=350, ge=100, le=2000)
     personal_relevance_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     enrichment_status_ttl_seconds: int = Field(default=600, gt=0)
+    # Ограниченный асинхронный пересчёт релевантности при изменении интересов (012).
+    interests_recalc_window_days: int = Field(default=7, gt=0)
+    interests_recalc_max_units: int = Field(default=40, gt=0)
+    interests_recalc_concurrency: int = Field(default=4, gt=0)
+    interests_recalc_rate_limit_count: int = Field(default=5, gt=0)
+    interests_recalc_rate_limit_window_seconds: int = Field(default=300, gt=0)
+    interests_recalc_status_ttl_seconds: int = Field(default=600, gt=0)
     db_pool_size: int = Field(default=10, gt=0)
     db_max_overflow: int = Field(default=20, ge=0)
     importance_provider: str = "typesafe"
@@ -162,6 +169,7 @@ class Settings(BaseSettings):
     source_verify_guest_ip_rate_limit_per_min: int = Field(default=8, gt=0)
     source_preview_guest_ip_rate_limit_per_min: int = Field(default=30, gt=0)
     source_verification_proxy_url: SecretStr = SecretStr("")
+    allow_fake_ip_in_dev: bool = False
     # Глобальная квота и обнаружение источников (012-source-discovery-and-quota).
     max_active_sources_per_user: int = Field(default=20, gt=0)
     source_discovery_search_user_rate_limit_per_min: int = Field(default=20, gt=0)
@@ -202,6 +210,15 @@ class Settings(BaseSettings):
         if self.auth_cookie_secure is not None:
             return self.auth_cookie_secure
         return self.app_env.strip().lower() != "development"
+
+    @property
+    def effective_allow_fake_ip(self) -> bool:
+        """Разрешает VPN Fake-IP (240.0.0.0/4, 198.18.0.0/15) только в локальном dev-окружении."""
+        return self.allow_fake_ip_in_dev and self.app_env.strip().lower() in {
+            "development",
+            "dev",
+            "local",
+        }
 
     @property
     def resolved_cors_allow_origins(self) -> list[str]:

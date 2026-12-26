@@ -18,10 +18,15 @@ class CeleryTaskScheduler:
             kwargs={"user_id": user_id, "kind": kind, "unit_id": unit_id},
         )
 
-    def schedule_user_recalculation(self, *, user_id: int) -> None:
+    def schedule_user_recalculation(
+        self, *, user_id: int, generation: int | None = None
+    ) -> None:
+        kwargs: dict[str, int] = {"user_id": user_id}
+        if generation is not None:
+            kwargs["generation"] = generation
         celery_app.send_task(
             "relevance.recalculate_user",
-            kwargs={"user_id": user_id},
+            kwargs=kwargs,
         )
 
     def schedule_source_recalculation(self, *, user_id: int, source_id: int) -> None:

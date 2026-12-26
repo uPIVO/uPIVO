@@ -102,6 +102,15 @@ export function countActiveByPlatform(
   return counts;
 }
 
+export interface LocalDiscoveryConfirmPayload {
+  attach: Array<{
+    platform: SupportedPlatform;
+    canonicalUrl: string;
+    title: string;
+  }>;
+  detach: ActiveSourceRef[];
+}
+
 export interface UsePlatformDiscoveryOptions {
   isGuest: boolean;
   isUnregisteredGuest?: boolean;
@@ -109,6 +118,7 @@ export interface UsePlatformDiscoveryOptions {
   activeSources: ActiveSourceRef[];
   maxActive: number;
   guestDetachMode?: 'remove' | 'disable';
+  onLocalConfirm?: (payload: LocalDiscoveryConfirmPayload) => void;
   onGuestUpdated?: () => void;
   onSyncSuccess?: (message?: string) => void;
 }
@@ -120,6 +130,7 @@ export function usePlatformDiscovery({
   activeSources,
   maxActive,
   guestDetachMode = 'remove',
+  onLocalConfirm,
   onGuestUpdated,
   onSyncSuccess,
 }: UsePlatformDiscoveryOptions) {
@@ -661,9 +672,11 @@ export function usePlatformDiscovery({
   const handleConfirm = useCallback(async () => {
     if (!openPlatform || saving) return;
 
+    const detachSources: ActiveSourceRef[] = [];
     const detachSourceIds: number[] = [];
     for (const [key, src] of initialActiveKeys.entries()) {
       if (!draftMap.has(key)) {
+        detachSources.push(src);
         detachSourceIds.push(src.sourceId);
       }
     }
@@ -676,6 +689,22 @@ export function usePlatformDiscovery({
     }
 
     if (detachSourceIds.length === 0 && toAttach.length === 0) {
+      closePicker();
+      return;
+    }
+
+    if (onLocalConfirm) {
+      onLocalConfirm({
+        attach: toAttach.map((entry) => ({
+          platform: entry.platform,
+          canonicalUrl: entry.canonicalUrl,
+          title: entry.title,
+        })),
+        detach: detachSources,
+      });
+      onSyncSuccess?.(
+        toAttach.length > 0 ? 'Источники обновлены' : 'Изменения сохранены',
+      );
       closePicker();
       return;
     }
@@ -774,6 +803,7 @@ export function usePlatformDiscovery({
     initialActiveKeys,
     isGuest,
     onGuestUpdated,
+    onLocalConfirm,
     onSyncSuccess,
     openPlatform,
     saving,
