@@ -19,7 +19,7 @@ export function useCreateFolderAction(
   return useCallback(
     async (payload: CreateFolderPayload): Promise<CreatedFolderResult> => {
       if (isDemo) {
-        const created = createGuestFolder(payload.name, null);
+        const created = createGuestFolder(payload.name);
         dispatch(setFolders(getGuestFoldersList()));
         onGuestCreated?.();
         return { id: created.id, name: created.name };
@@ -28,7 +28,6 @@ export function useCreateFolderAction(
       const result = await dispatch(
         createFolderThunk({
           name: payload.name,
-          description: null,
         }),
       );
       if (createFolderThunk.fulfilled.match(result)) {

@@ -138,20 +138,17 @@ export interface InterestResponse {
 
 export interface FolderCreateRequest {
   name: string;
-  description?: string | null;
   parent_id?: number | null;
 }
 
 export interface FolderUpdateRequest {
   name?: string;
-  description?: string | null;
 }
 
 export interface FolderResponse {
   id: number;
   user_id: number;
   name: string;
-  description: string | null;
   parent_id: number | null;
   feed_item_ids: number[];
   created_at: string;

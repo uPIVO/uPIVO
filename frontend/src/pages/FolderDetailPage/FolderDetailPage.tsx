@@ -245,7 +245,7 @@ export function FolderDetailPage() {
     setRenameError(null);
 
     if (isGuest) {
-      renameGuestFolder(currentFolder.id, payload.name, null);
+      renameGuestFolder(currentFolder.id, payload.name);
       dispatch(setFolders(getGuestFoldersList()));
       setRenameOpen(false);
       dispatch(showToast({ message: 'Папка переименована', tone: 'success' }));

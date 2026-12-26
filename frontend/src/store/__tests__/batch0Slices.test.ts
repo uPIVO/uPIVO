@@ -194,7 +194,6 @@ describe('Batch 0 Redux slices', () => {
             id: 20,
             user_id: 1,
             name: 'Прочитать',
-            description: null,
             parent_id: null,
             feed_item_ids: [100],
             created_at: '2026-12-21T00:00:00Z',

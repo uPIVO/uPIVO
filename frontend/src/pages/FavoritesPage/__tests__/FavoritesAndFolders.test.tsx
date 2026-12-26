@@ -25,7 +25,7 @@ describe('Favorites and Folders flows', () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = true;
-    guest.folders = [{ id: -1, name: 'Базы данных', description: 'PostgreSQL' }];
+    guest.folders = [{ id: -1, name: 'Базы данных' }];
     guest.bookmarks = [
       {
         targetType: 'feed_item',
@@ -189,8 +189,8 @@ describe('Favorites and Folders flows', () => {
     const guest = createDefaultGuestState();
     guest.demoMode = true;
     guest.folders = [
-      { id: -1, name: 'Папка А', description: null },
-      { id: -2, name: 'Папка Б', description: null },
+      { id: -1, name: 'Папка А' },
+      { id: -2, name: 'Папка Б' },
     ];
     guest.bookmarks = [
       {
@@ -269,7 +269,7 @@ describe('Favorites and Folders flows', () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = true;
-    guest.folders = [{ id: -1, name: 'Папка А', description: null }];
+    guest.folders = [{ id: -1, name: 'Папка А' }];
     guest.bookmarks = [
       {
         targetType: 'feed_item',
