@@ -54,6 +54,7 @@ export interface ImportSessionState {
   skippedCount: number;
   truncated: boolean;
   expiresInSeconds: number;
+  expiresAt: number;
 }
 
 export interface ActiveSourceRef {
@@ -88,6 +89,18 @@ function isSupportedPlatform(value: string): value is SupportedPlatform {
     value === 'habr' ||
     value === 'reddit'
   );
+}
+
+function getValidImportSession(
+  sessions: Partial<Record<SupportedPlatform, ImportSessionState>>,
+  platform: SupportedPlatform | null,
+): ImportSessionState | null {
+  if (!platform) return null;
+  const session = sessions[platform] ?? null;
+  if (!session || session.expiresAt <= Date.now()) {
+    return null;
+  }
+  return session;
 }
 
 export function countActiveByPlatform(
@@ -151,8 +164,13 @@ export function usePlatformDiscovery({
   const [capabilities, setCapabilities] = useState<SourceImportCapabilities>(
     GUEST_CAPABILITIES,
   );
-  const [importSession, setImportSession] =
-    useState<ImportSessionState | null>(null);
+  const [importSessionsByPlatform, setImportSessionsByPlatform] = useState<
+    Partial<Record<SupportedPlatform, ImportSessionState>>
+  >({});
+  const importSession = useMemo<ImportSessionState | null>(
+    () => getValidImportSession(importSessionsByPlatform, openPlatform),
+    [importSessionsByPlatform, openPlatform],
+  );
   const [importSessionLoading, setImportSessionLoading] = useState(false);
   const [oauthStarting, setOauthStarting] = useState(false);
 
@@ -220,6 +238,14 @@ export function usePlatformDiscovery({
       importSessionAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    importSessionAbortRef.current?.abort();
+    setImportSessionsByPlatform((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+    setImportSessionLoading(false);
+  }, [isAccountImportGuest, userId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -320,6 +346,10 @@ export function usePlatformDiscovery({
 
   const openPicker = useCallback(
     (platform: SupportedPlatform) => {
+      catalogAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
+      folderAbortRef.current?.abort();
+      importSessionAbortRef.current?.abort();
       userTouchedKeysRef.current = new Set();
       const nextInitial = new Map<string, ActiveSourceRef>();
       const nextDraft = new Map<string, DraftSelectionEntry>();
@@ -342,15 +372,29 @@ export function usePlatformDiscovery({
       setSearchQuery('');
       setCatalogItems([]);
       setSearchItems([]);
+      const cachedSession = importSessionsByPlatform[platform] ?? null;
+      const hasValidSession =
+        cachedSession !== null && cachedSession.expiresAt > Date.now();
+      if (cachedSession && !hasValidSession) {
+        setImportSessionsByPlatform((prev) => {
+          if (!prev[platform]) return prev;
+          const next = { ...prev };
+          delete next[platform];
+          return next;
+        });
+      }
       setFolderResult(null);
       setFolderError(null);
-      setImportSession(null);
       setImportSessionLoading(false);
       setError(null);
       setSearchNotice(null);
-      void loadCatalog(platform);
+      if (hasValidSession) {
+        setLoading(false);
+      } else {
+        void loadCatalog(platform);
+      }
     },
-    [activeSources, loadCatalog],
+    [activeSources, importSessionsByPlatform, loadCatalog],
   );
 
   const closePicker = useCallback(() => {
@@ -400,7 +444,12 @@ export function usePlatformDiscovery({
       setFolderError(null);
       setError(null);
       setSearchNotice(null);
-      setImportSession(null);
+      setImportSessionsByPlatform((prev) => {
+        if (!prev[platform]) return prev;
+        const next = { ...prev };
+        delete next[platform];
+        return next;
+      });
       setImportSessionLoading(true);
 
       const controller = new AbortController();
@@ -416,14 +465,18 @@ export function usePlatformDiscovery({
           ? res.platform
           : platform;
         setOpenPlatform(resolvedPlatform);
-        setImportSession({
-          importSessionId,
-          platform: resolvedPlatform,
-          candidates: res.candidates,
-          skippedCount: res.skipped_count,
-          truncated: Boolean(res.truncated),
-          expiresInSeconds: res.expires_in_seconds,
-        });
+        setImportSessionsByPlatform((prev) => ({
+          ...prev,
+          [resolvedPlatform]: {
+            importSessionId,
+            platform: resolvedPlatform,
+            candidates: res.candidates,
+            skippedCount: res.skipped_count,
+            truncated: Boolean(res.truncated),
+            expiresInSeconds: res.expires_in_seconds,
+            expiresAt: Date.now() + res.expires_in_seconds * 1000,
+          },
+        }));
       } catch (err: unknown) {
         if (isAbortError(err) || !mountedRef.current) return;
         const message =
@@ -448,7 +501,14 @@ export function usePlatformDiscovery({
   const clearImportSession = useCallback(() => {
     const activeSessionId = importSession?.importSessionId;
     importSessionAbortRef.current?.abort();
-    setImportSession(null);
+    if (openPlatform) {
+      setImportSessionsByPlatform((prev) => {
+        if (!prev[openPlatform]) return prev;
+        const next = { ...prev };
+        delete next[openPlatform];
+        return next;
+      });
+    }
     setImportSessionLoading(false);
     setSearchQuery('');
     setError(null);
@@ -745,7 +805,12 @@ export function usePlatformDiscovery({
           void deleteImportSession(activeSessionId).catch(() => {
             // Best-effort cleanup after successful save.
           });
-          setImportSession(null);
+          setImportSessionsByPlatform((prev) => {
+            if (!prev[openPlatform]) return prev;
+            const next = { ...prev };
+            delete next[openPlatform];
+            return next;
+          });
         }
         void dispatch(loadSourcesThunk());
         const msg =

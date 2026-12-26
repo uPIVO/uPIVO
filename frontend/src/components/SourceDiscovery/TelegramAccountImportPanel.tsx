@@ -472,7 +472,7 @@ export function TelegramAccountImportPanel({
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
-            placeholder="12345"
+            placeholder="123456"
             value={code}
             onChange={(event) => {
               setCode(event.target.value);
