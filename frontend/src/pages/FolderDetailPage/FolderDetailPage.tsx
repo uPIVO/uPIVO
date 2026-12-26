@@ -240,15 +240,12 @@ export function FolderDetailPage() {
     );
   };
 
-  const handleRename = async (payload: {
-    name: string;
-    description: string | null;
-  }) => {
+  const handleRename = async (payload: { name: string }) => {
     if (!currentFolder) return;
     setRenameError(null);
 
     if (isGuest) {
-      renameGuestFolder(currentFolder.id, payload.name, payload.description);
+      renameGuestFolder(currentFolder.id, payload.name, null);
       dispatch(setFolders(getGuestFoldersList()));
       setRenameOpen(false);
       dispatch(showToast({ message: 'Папка переименована', tone: 'success' }));
@@ -262,7 +259,6 @@ export function FolderDetailPage() {
           folderId: currentFolder.id,
           payload: {
             name: payload.name,
-            description: payload.description,
           },
         }),
       );
@@ -496,7 +492,6 @@ export function FolderDetailPage() {
             open={renameOpen}
             mode="rename"
             initialName={currentFolder.name}
-            initialDescription={currentFolder.description}
             saving={renaming}
             error={renameError}
             onClose={() => setRenameOpen(false)}

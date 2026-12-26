@@ -83,7 +83,7 @@ export function BottomSheet({
         aria-label={title ?? 'Диалог'}
         tabIndex={-1}
         className={cn(
-          'flex max-h-[88dvh] w-full max-w-[390px] flex-col rounded-t-sheet border border-b-0 border-border-default bg-surface-elevated shadow-overlay outline-none',
+          'flex max-h-[88dvh] w-full max-w-[390px] flex-col overflow-hidden rounded-t-sheet border border-b-0 border-border-default bg-surface-elevated shadow-overlay outline-none',
           className,
         )}
         onClick={(event) => event.stopPropagation()}
@@ -96,10 +96,14 @@ export function BottomSheet({
           <div className="flex items-start justify-between gap-3 border-b border-border-default px-4 pt-1 pb-3">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5 pt-1">
               {title && (
-                <h2 className="m-0 text-h3 text-text-primary">{title}</h2>
+                <h2 className="m-0 text-h3 text-text-primary [overflow-wrap:anywhere]">
+                  {title}
+                </h2>
               )}
               {subtitle && (
-                <p className="m-0 text-caption text-text-muted">{subtitle}</p>
+                <p className="m-0 line-clamp-2 text-caption text-text-muted [overflow-wrap:anywhere]">
+                  {subtitle}
+                </p>
               )}
             </div>
             {!hideCloseButton && (

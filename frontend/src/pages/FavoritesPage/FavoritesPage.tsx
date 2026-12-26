@@ -236,21 +236,18 @@ export function FavoritesPage() {
     setCreateSheetOpen(true);
   };
 
-  const handleSubmitFolder = async (payload: {
-    name: string;
-    description: string | null;
-  }) => {
+  const handleSubmitFolder = async (payload: { name: string }) => {
     setFolderError(null);
 
     if (isGuest) {
       if (createSheetMode === 'rename' && editingFolder) {
-        renameGuestFolder(editingFolder.id, payload.name, payload.description);
+        renameGuestFolder(editingFolder.id, payload.name, null);
         dispatch(setFolders(getGuestFoldersList()));
         dispatch(
           showToast({ message: 'Папка переименована', tone: 'success' }),
         );
       } else {
-        createGuestFolder(payload.name, payload.description);
+        createGuestFolder(payload.name, null);
         dispatch(setFolders(getGuestFoldersList()));
         dispatch(showToast({ message: 'Папка создана', tone: 'success' }));
       }
@@ -266,7 +263,6 @@ export function FavoritesPage() {
             folderId: editingFolder.id,
             payload: {
               name: payload.name,
-              description: payload.description,
             },
           }),
         );
@@ -282,7 +278,7 @@ export function FavoritesPage() {
         const result = await dispatch(
           createFolderThunk({
             name: payload.name,
-            description: payload.description,
+            description: null,
           }),
         );
         if (createFolderThunk.fulfilled.match(result)) {
@@ -527,9 +523,7 @@ export function FavoritesPage() {
                             {folder.name}
                           </span>
                           <span className="truncate text-caption text-text-muted">
-                            {folder.description
-                              ? `${folder.description} · ${pluralizeMaterials(count)}`
-                              : pluralizeMaterials(count)}
+                            {pluralizeMaterials(count)}
                           </span>
                         </div>
                       </button>
@@ -573,9 +567,6 @@ export function FavoritesPage() {
         open={createSheetOpen}
         mode={createSheetMode}
         initialName={createSheetMode === 'rename' ? editingFolder?.name : ''}
-        initialDescription={
-          createSheetMode === 'rename' ? editingFolder?.description : ''
-        }
         saving={folderSaving}
         error={folderError}
         onClose={() => setCreateSheetOpen(false)}

@@ -272,7 +272,6 @@ describe('useSavedBookmarkPicker (auth mode)', () => {
     await act(async () => {
       const created = await result.current.handleCreateFolder({
         name: 'Новая тема',
-        description: null,
       });
       await result.current.handleSelectFolder(created.id, created.name);
     });

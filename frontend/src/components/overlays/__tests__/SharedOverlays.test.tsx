@@ -173,8 +173,9 @@ describe('Shared Overlays', () => {
       screen.getByRole('button', { name: /Фронтенд/i }),
     ).toHaveAttribute('aria-pressed', 'true');
 
-    // Open CreateFolderSheet again -> submit with error -> stays open and displays error
+    // Open CreateFolderSheet again -> verify description field is removed -> submit with error -> stays open and displays error
     await user.click(screen.getByRole('button', { name: 'Новая папка' }));
+    expect(screen.queryByLabelText(/Описание/i)).not.toBeInTheDocument();
     await user.type(screen.getByLabelText('Название папки'), 'Фронтенд');
     await user.click(screen.getByRole('button', { name: 'Создать папку' }));
 
@@ -194,7 +195,6 @@ describe('Shared Overlays', () => {
 
     expect(onCreateFolder).toHaveBeenLastCalledWith({
       name: 'Архитектура',
-      description: null,
     });
     expect(onSelect).toHaveBeenCalledWith(99, 'Архитектура');
 

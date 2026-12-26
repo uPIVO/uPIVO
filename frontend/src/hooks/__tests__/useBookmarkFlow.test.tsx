@@ -565,7 +565,6 @@ describe('useBookmarkFlow', () => {
     await act(async () => {
       const created = await result.current.handleCreateFolder({
         name: 'Архитектура',
-        description: null,
       });
       await result.current.handleSelectFolder(created.id, created.name);
     });
@@ -581,7 +580,6 @@ describe('useBookmarkFlow', () => {
     await act(async () => {
       const created = await result.current.handleCreateFolder({
         name: 'Базы данных',
-        description: null,
       });
       await result.current.handleSelectFolder(created.id, created.name);
     });
@@ -618,7 +616,6 @@ describe('useBookmarkFlow', () => {
     await act(async () => {
       const created = await result.current.handleCreateFolder({
         name: 'На выходные',
-        description: null,
       });
       firstFolderId = created.id;
       await result.current.handleSelectFolder(created.id, created.name);
@@ -635,7 +632,6 @@ describe('useBookmarkFlow', () => {
     await act(async () => {
       const created = await result.current.handleCreateFolder({
         name: 'Прочитать срочно',
-        description: null,
       });
       await result.current.handleSelectFolder(created.id, created.name);
     });

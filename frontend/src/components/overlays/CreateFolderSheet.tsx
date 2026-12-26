@@ -1,19 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { BottomSheet } from '@/components/BottomSheet/BottomSheet';
 import { FormField } from '@/components/FormField/FormField';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
 
 export interface CreateFolderPayload {
   name: string;
-  description: string | null;
 }
 
 export interface CreateFolderSheetProps {
   open: boolean;
   mode: 'create' | 'rename';
   initialName?: string;
-  initialDescription?: string | null;
   saving?: boolean;
   error?: string | null;
   onClose: () => void;
@@ -24,26 +21,24 @@ export function CreateFolderSheet({
   open,
   mode,
   initialName = '',
-  initialDescription = '',
   saving = false,
   error = null,
   onClose,
   onSubmit,
 }: CreateFolderSheetProps) {
+  const formId = useId();
   const [name, setName] = useState(initialName);
-  const [description, setDescription] = useState(initialDescription ?? '');
   const [nameError, setNameError] = useState<string | null>(null);
   const submittingRef = useRef(false);
 
   useEffect(() => {
     if (open) {
       setName(initialName);
-      setDescription(initialDescription ?? '');
       setNameError(null);
     } else {
       submittingRef.current = false;
     }
-  }, [open, initialName, initialDescription]);
+  }, [open, initialName]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -63,14 +58,15 @@ export function CreateFolderSheet({
 
     setNameError(null);
     submittingRef.current = true;
-    void Promise.resolve(
-      onSubmit({
-        name: trimmedName,
-        description: description.trim() || null,
-      }),
-    ).finally(() => {
-      submittingRef.current = false;
-    });
+    void (async () => {
+      try {
+        await onSubmit({ name: trimmedName });
+      } catch {
+        // Ошибку сохранения обрабатывает вызывающая сторона.
+      } finally {
+        submittingRef.current = false;
+      }
+    })();
   };
 
   const title = mode === 'rename' ? 'Переименовать папку' : 'Создание папки';
@@ -93,7 +89,7 @@ export function CreateFolderSheet({
       footer={
         <Button
           type="submit"
-          form="create-folder-form"
+          form={formId}
           disabled={saving}
           className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed"
         >
@@ -102,7 +98,7 @@ export function CreateFolderSheet({
       }
     >
       <form
-        id="create-folder-form"
+        id={formId}
         onSubmit={handleSubmit}
         className="flex flex-col gap-4"
         noValidate
@@ -119,24 +115,6 @@ export function CreateFolderSheet({
           error={nameError ?? error}
           autoFocus
         />
-
-        <div className="flex flex-col gap-1.5">
-          <Label
-            htmlFor="folder-description-input"
-            className="text-body-medium text-text-primary"
-          >
-            Описание (необязательно)
-          </Label>
-          <textarea
-            id="folder-description-input"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder="Короткая подсказка, что хранить в этой папке"
-            rows={3}
-            maxLength={500}
-            className="w-full resize-none rounded-input border border-border-default bg-surface-elevated px-3.5 py-2.5 text-body text-text-primary outline-none placeholder:text-text-muted focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-border-focus/20"
-          />
-        </div>
       </form>
     </BottomSheet>
   );

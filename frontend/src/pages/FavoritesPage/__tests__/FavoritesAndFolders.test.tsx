@@ -61,10 +61,13 @@ describe('Favorites and Folders flows', () => {
     );
 
     expect(await screen.findByText('Базы данных')).toBeInTheDocument();
+    expect(screen.getByText('2 материала')).toBeInTheDocument();
+    expect(screen.queryByText(/PostgreSQL/)).not.toBeInTheDocument();
     expect(screen.getByText('Без папки')).toBeInTheDocument();
 
-    // Create a new folder
+    // Create a new folder (no description field in CreateFolderSheet)
     await user.click(screen.getByRole('button', { name: 'Создать папку' }));
+    expect(screen.queryByLabelText(/Описание/i)).not.toBeInTheDocument();
     await user.type(screen.getByLabelText('Название папки'), 'Фронтенд');
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', {
