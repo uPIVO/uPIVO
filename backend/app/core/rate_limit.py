@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from redis.exceptions import RedisError
 
-from app.core.redis import get_redis_client
+from app.core.redis import get_async_redis_client, get_redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,37 @@ def check_rate_limit(key: str, *, limit: int, window_seconds: int = 60) -> RateL
     try:
         client = get_redis_client()
         raw = client.eval(_FIXED_WINDOW_LUA, 1, key, window_seconds)
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            raise RedisError("unexpected lua rate-limit response")
+        count = int(raw[0])
+        ttl = int(raw[1])
+    except (RedisError, OSError, ValueError, TypeError):
+        logger.warning("Redis недоступен для rate limiting; используется in-memory fallback.")
+        return _check_in_memory(key, limit=limit, window_seconds=window_seconds)
+
+    allowed = count <= limit
+    retry_after = 0 if allowed else max(1, ttl if ttl > 0 else window_seconds)
+    return RateLimitResult(allowed=allowed, retry_after_seconds=retry_after, count=count)
+
+
+async def check_rate_limit_async(
+    key: str,
+    *,
+    limit: int,
+    window_seconds: int = 60,
+) -> RateLimitResult:
+    """Асинхронно проверяет и увеличивает счётчик fixed-window квоты в Redis с fallback в память."""
+    if limit < 1:
+        raise ValueError("limit должен быть положительным")
+    if window_seconds < 1:
+        raise ValueError("window_seconds должен быть положительным")
+
+    try:
+        client = get_async_redis_client()
+        eval_fn = getattr(client, "eval", None)
+        if not callable(eval_fn):
+            return _check_in_memory(key, limit=limit, window_seconds=window_seconds)
+        raw = await eval_fn(_FIXED_WINDOW_LUA, 1, key, window_seconds)
         if not isinstance(raw, (list, tuple)) or len(raw) < 2:
             raise RedisError("unexpected lua rate-limit response")
         count = int(raw[0])

@@ -43,6 +43,7 @@ from app.services.source_verification import GuestIP, verify_and_resolve_source
 from app.services.user_interests import normalize_interest_text
 from app.services.user_sources import (
     _EXTERNAL_ID_TYPES,
+    SourceQuotaExceededError,
     _get_or_create_source,
     _has_health_columns,
     _identity_from_resolved,
@@ -274,6 +275,11 @@ def complete_guest_onboarding(
     effective_ip = policy_check() if policy_check is not None else client_ip
 
     source_identities = _verify_and_deduplicate_sources(sources, client_ip=effective_ip)
+    if len(source_identities) > conf.max_active_sources_per_user:
+        raise SourceQuotaExceededError(
+            max_active=conf.max_active_sources_per_user,
+            active_count=len(source_identities),
+        )
     unique_interests = _normalize_unique_interests(interests)
 
     # Вызываем introspection до первой записи, чтобы на SQLite StaticPool не откатить tx.

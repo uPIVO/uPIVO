@@ -8,15 +8,19 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, undefer
 
+from app.core.config import Settings, get_settings
 from app.db.introspect import has_column
 from app.models.enums import SourceType
 from app.models.source import Source
+from app.models.user import User
 from app.models.user_source import UserSource
 from app.schemas.catalog import SourceLinkResponse, SourcePreviewResponse
+from app.schemas.source_discovery import SourceBatchSyncResponse, SourceQuotaResponse
+from app.services.source_discovery.tokens import verify_candidate_token
 from app.services.source_parsing import parse_source_input
 from app.services.source_verification import (
     AuthUser,
@@ -24,7 +28,7 @@ from app.services.source_verification import (
     ResolvedSourceIdentity,
     verify_and_resolve_source,
 )
-from app.services.users import require_user
+from app.services.users import UnknownUserError, require_user
 
 _EXTERNAL_ID_TYPES = frozenset({SourceType.YOUTUBE, SourceType.HABR, SourceType.REDDIT})
 _MANUAL_CHECK_COOLDOWN_SECONDS = 60
@@ -71,6 +75,207 @@ class SourceCheckCooldownError(Exception):
     def __init__(self, retry_after_seconds: int) -> None:
         self.retry_after_seconds = retry_after_seconds
         super().__init__(f"Повторная проверка доступна через {retry_after_seconds} сек.")
+
+
+class SourceQuotaExceededError(Exception):
+    """Превышена глобальная квота активных источников пользователя."""
+
+    code = "SOURCE_QUOTA_EXCEEDED"
+
+    def __init__(self, *, max_active: int, active_count: int) -> None:
+        self.max_active = max_active
+        self.active_count = active_count
+        super().__init__(
+            f"Превышен лимит источников: можно подключить не более {max_active} "
+            "активных источников."
+        )
+
+
+def _lock_user_for_update(session: Session, user_id: int) -> None:
+    locked_id = session.scalar(
+        select(User.id).where(User.id == user_id).with_for_update()
+    )
+    if locked_id is None:
+        raise UnknownUserError(user_id)
+
+
+def _count_active_sources(session: Session, user_id: int) -> int:
+    count = session.scalar(
+        select(func.count(UserSource.id)).where(
+            UserSource.user_id == user_id,
+            UserSource.enabled.is_(True),
+        )
+    )
+    return int(count or 0)
+
+
+def get_source_quota(
+    session: Session,
+    user_id: int,
+    *,
+    settings: Settings | None = None,
+) -> SourceQuotaResponse:
+    """Возвращает текущее использование глобальной квоты активных источников."""
+    conf = settings or get_settings()
+    require_user(session, user_id)
+    active_count = _count_active_sources(session, user_id)
+    max_active = conf.max_active_sources_per_user
+    return SourceQuotaResponse(
+        active_count=active_count,
+        max_active=max_active,
+        remaining=max(0, max_active - active_count),
+    )
+
+
+def batch_sync_sources(
+    session: Session,
+    user_id: int,
+    *,
+    attach_tokens: list[str],
+    detach_source_ids: list[int],
+    secret: str,
+    settings: Settings | None = None,
+) -> SourceBatchSyncResponse:
+    """Атомарно отключает указанные источники и подключает подписанных кандидатов."""
+    conf = settings or get_settings()
+    max_active = conf.max_active_sources_per_user
+
+    # 1. Проверяем все candidate_token строго ДО открытия write-транзакции.
+    allowed_scopes = {str(user_id), "public"}
+    verified_payloads = [
+        verify_candidate_token(token, secret=secret, allowed_scopes=allowed_scopes)
+        for token in attach_tokens
+    ]
+
+    # Дедуплицируем входящие токены между собой по (platform, db_external_id | canonical_url).
+    unique_identities: list[_SourceIdentity] = []
+    seen_identities: set[tuple[SourceType, str]] = set()
+    for payload in verified_payloads:
+        db_external_id = None if payload.platform is SourceType.TELEGRAM else payload.external_id
+        dedup_key = (
+            payload.platform,
+            (db_external_id or payload.canonical_url).strip().rstrip("/").lower(),
+        )
+        if dedup_key in seen_identities:
+            continue
+        seen_identities.add(dedup_key)
+        unique_identities.append(
+            _SourceIdentity(
+                type=payload.platform,
+                name=_display_name(None, payload.title),
+                canonical_url=payload.canonical_url,
+                external_id=db_external_id,
+            )
+        )
+
+    has_health = _has_health_columns(session)
+    has_display_name = _has_display_name_column(session)
+
+    # 2. Блокируем строку пользователя (SELECT ... FOR UPDATE) от гонок квоты.
+    _lock_user_for_update(session, user_id)
+
+    # 3. Сначала отвязываем detach_source_ids, принадлежащие user_id.
+    detached_ids: list[int] = []
+    unique_detach_ids = list(dict.fromkeys(detach_source_ids))
+    if unique_detach_ids:
+        links_to_detach = session.scalars(
+            select(UserSource).where(
+                UserSource.user_id == user_id,
+                UserSource.source_id.in_(unique_detach_ids),
+            )
+        ).all()
+        for link in links_to_detach:
+            detached_ids.append(link.source_id)
+            session.delete(link)
+        if detached_ids:
+            session.flush()
+
+    # 4. Считаем оставшиеся активные источники.
+    remaining_active = _count_active_sources(session, user_id)
+
+    # 5. Загружаем текущие связи пользователя (включая disabled) для дедупликации.
+    existing_rows = session.execute(
+        select(UserSource, Source)
+        .join(Source, Source.id == UserSource.source_id)
+        .where(UserSource.user_id == user_id)
+    ).all()
+    active_keys: set[tuple[SourceType, str]] = set()
+    disabled_by_key: dict[tuple[SourceType, str], tuple[UserSource, Source]] = {}
+    for link, source in existing_rows:
+        ext_key = (
+            source.external_id.strip().lower()
+            if (source.external_id and source.type in _EXTERNAL_ID_TYPES)
+            else source.canonical_url.strip().rstrip("/").lower()
+        )
+        key = (source.type, ext_key)
+        if link.enabled:
+            active_keys.add(key)
+        else:
+            disabled_by_key[key] = (link, source)
+
+    skipped_existing = 0
+    to_reenable: list[tuple[UserSource, Source]] = []
+    to_create: list[_SourceIdentity] = []
+    for identity in unique_identities:
+        ext_key = (
+            identity.external_id.strip().lower()
+            if (identity.external_id and identity.type in _EXTERNAL_ID_TYPES)
+            else identity.canonical_url.strip().rstrip("/").lower()
+        )
+        key = (identity.type, ext_key)
+        if key in active_keys:
+            skipped_existing += 1
+        elif key in disabled_by_key:
+            to_reenable.append(disabled_by_key[key])
+        else:
+            to_create.append(identity)
+
+    net_new_count = len(to_reenable) + len(to_create)
+
+    # 6. Проверка квоты с grandfathering: если net_new_count == 0, всегда разрешаем.
+    if net_new_count > 0 and remaining_active + net_new_count > max_active:
+        session.rollback()
+        raise SourceQuotaExceededError(max_active=max_active, active_count=remaining_active)
+
+    # 7. Переподключаем отключённые и апсертим новые источники.
+    attached_responses: list[SourceLinkResponse] = []
+    activated_source_ids: list[int] = []
+    for link, source in to_reenable:
+        link.enabled = True
+        reloaded = _load_source(session, source.id, has_health=has_health) or source
+        attached_responses.append(
+            _link_response(link, reloaded, has_health=has_health, has_display_name=has_display_name)
+        )
+        activated_source_ids.append(reloaded.id)
+
+    for identity in to_create:
+        source = _get_or_create_source(session, identity, has_health=has_health)
+        link, created = _get_or_create_link(session, user_id, source.id)
+        if not created:
+            if not link.enabled:
+                link.enabled = True
+                activated_source_ids.append(source.id)
+            else:
+                skipped_existing += 1
+                continue
+        else:
+            activated_source_ids.append(source.id)
+        attached_responses.append(
+            _link_response(link, source, has_health=has_health, has_display_name=has_display_name)
+        )
+
+    final_active_count = remaining_active + len(activated_source_ids)
+    _commit(session)
+    for src_id in activated_source_ids:
+        _notify_source_activated(user_id, src_id)
+
+    return SourceBatchSyncResponse(
+        attached=attached_responses,
+        detached_ids=detached_ids,
+        skipped_existing=skipped_existing,
+        active_count=final_active_count,
+        max_active=max_active,
+    )
 
 
 def _has_health_columns(session: Session) -> bool:
@@ -180,7 +385,7 @@ def attach_source(
     resolved = verify_and_resolve_source(parsed, actor=AuthUser(user_id))
     identity = _identity_from_resolved(resolved, custom_name=name)
 
-    require_user(session, user_id)
+    _lock_user_for_update(session, user_id)
     has_health = _has_health_columns(session)
     source = _get_or_create_source(session, identity, has_health=has_health)
     source_id = source.id
@@ -190,6 +395,11 @@ def attach_source(
             existing_source_id=source_id,
             existing_enabled=bool(existing_link.enabled),
         )
+    max_active = get_settings().max_active_sources_per_user
+    active_count = _count_active_sources(session, user_id)
+    if active_count >= max_active:
+        session.rollback()
+        raise SourceQuotaExceededError(max_active=max_active, active_count=active_count)
     link, created = _get_or_create_link(session, user_id, source_id)
     if not created:
         raise DuplicateSourceLinkError(
@@ -296,7 +506,21 @@ def update_source(
 
     if enabled is not None:
         if enabled and not link.enabled:
-            changed_to_enabled = True
+            _lock_user_for_update(session, user_id)
+            with session.no_autoflush:
+                fresh_enabled = session.scalar(
+                    select(UserSource.enabled).where(UserSource.id == link.id)
+                )
+            if fresh_enabled is None:
+                session.rollback()
+                raise UnknownSourceLinkError(source_id)
+            if not fresh_enabled:
+                max_active = get_settings().max_active_sources_per_user
+                active_count = _count_active_sources(session, user_id)
+                if active_count >= max_active:
+                    session.rollback()
+                    raise SourceQuotaExceededError(max_active=max_active, active_count=active_count)
+                changed_to_enabled = True
         link.enabled = enabled
 
     if relinked:
