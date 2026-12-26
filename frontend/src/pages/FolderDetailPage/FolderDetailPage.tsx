@@ -500,9 +500,7 @@ export function FolderDetailPage() {
             saving={renaming}
             error={renameError}
             onClose={() => setRenameOpen(false)}
-            onSubmit={(payload) => {
-              void handleRename(payload);
-            }}
+            onSubmit={handleRename}
           />
 
           <ConfirmDialog
@@ -530,7 +528,10 @@ export function FolderDetailPage() {
         subtitle="Выберите папку или уберите материал из избранного"
         saving={bookmarkPicker.saving}
         removing={bookmarkPicker.removing}
-        onSelect={(folderId) => void bookmarkPicker.handleSelectFolder(folderId)}
+        onSelect={(folderId, folderName) =>
+          bookmarkPicker.handleSelectFolder(folderId, folderName)
+        }
+        onCreateFolder={bookmarkPicker.handleCreateFolder}
         onRemove={() => void bookmarkPicker.handleRemove()}
       />
     </MobileShell>

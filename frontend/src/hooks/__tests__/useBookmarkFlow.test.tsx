@@ -489,4 +489,169 @@ describe('useBookmarkFlow', () => {
     expect(requestSpy.mock.calls[1]?.[0].method).toBe('POST');
     expect(result.current.pickerOpen).toBe(false);
   });
+
+  it('creates a new folder and saves with exact folder name in toast (auth new save and move + Undo)', async () => {
+    const favoriteInArch = {
+      id: 801,
+      user_id: 1,
+      target_type: 'feed_item' as const,
+      target_id: 42,
+      feed_item_id: 42,
+      cluster_id: null,
+      folder_id: 99,
+      folder_name: 'Архитектура',
+      note: null,
+      created_at: '2026-12-10T10:00:00Z',
+      card: {},
+    };
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      // 1. POST create folder
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 99,
+          user_id: 1,
+          name: 'Архитектура',
+          description: null,
+          parent_id: null,
+          feed_item_ids: [],
+          created_at: '2026-12-10T10:00:00Z',
+          updated_at: null,
+        }),
+      )
+      // 2. POST create favorite in new folder 99
+      .mockResolvedValueOnce(axiosResponse(favoriteInArch))
+      // 3. GET favorites when reopening active bookmark before favoritesLoaded is true
+      .mockResolvedValueOnce(
+        axiosResponse({
+          items: [favoriteInArch],
+          total: 1,
+        }),
+      )
+      // 4. POST create second folder for move
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 100,
+          user_id: 1,
+          name: 'Базы данных',
+          description: null,
+          parent_id: null,
+          feed_item_ids: [],
+          created_at: '2026-12-10T10:01:00Z',
+          updated_at: null,
+        }),
+      )
+      // 5. PATCH move favorite 801 to folder 100
+      .mockResolvedValueOnce(
+        axiosResponse({
+          ...favoriteInArch,
+          folder_id: 100,
+          folder_name: 'Базы данных',
+        }),
+      )
+      // 6. PATCH undo back to folder 99
+      .mockResolvedValueOnce(axiosResponse(favoriteInArch));
+
+    const store = createAuthedStore();
+    const { result } = renderHook(() => useBookmarkFlow(false), {
+      wrapper: createWrapper(store),
+    });
+
+    // New save into freshly created folder (call handleSelectFolder immediately in same act with created.name)
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 42, false);
+    });
+    await act(async () => {
+      const created = await result.current.handleCreateFolder({
+        name: 'Архитектура',
+        description: null,
+      });
+      await result.current.handleSelectFolder(created.id, created.name);
+    });
+
+    expect(result.current.pickerOpen).toBe(false);
+    expect(store.getState().ui.toast?.message).toBe('Сохранено в «Архитектура»');
+    expect(store.getState().ui.toast?.tone).toBe('success');
+
+    // Move existing bookmark into another freshly created folder + Undo
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 42, true);
+    });
+    await act(async () => {
+      const created = await result.current.handleCreateFolder({
+        name: 'Базы данных',
+        description: null,
+      });
+      await result.current.handleSelectFolder(created.id, created.name);
+    });
+
+    expect(result.current.pickerOpen).toBe(false);
+    expect(store.getState().ui.toast?.message).toBe('Перенесено в «Базы данных»');
+    expect(store.getState().ui.toast?.tone).toBe('undo');
+
+    const undoKey = store.getState().ui.toast?.undoKey;
+    expect(undoKey).toBeTruthy();
+    await act(async () => {
+      if (undoKey) {
+        runUndoCallback(undoKey);
+      }
+      await Promise.resolve();
+    });
+
+    expect(requestSpy).toHaveBeenCalledTimes(6);
+    expect(requestSpy.mock.calls[5]?.[0].method).toBe('PATCH');
+    expect(requestSpy.mock.calls[5]?.[0].data).toEqual({ folder_id: 99 });
+  });
+
+  it('creates a new guest folder and saves/moves with exact folder name in toast + Undo (demo mode)', async () => {
+    const store = createAppStore();
+    store.dispatch(enterDemoMode());
+    const { result } = renderHook(() => useBookmarkFlow(true), {
+      wrapper: createWrapper(store),
+    });
+
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 9001, false);
+    });
+    let firstFolderId = 0;
+    await act(async () => {
+      const created = await result.current.handleCreateFolder({
+        name: 'На выходные',
+        description: null,
+      });
+      firstFolderId = created.id;
+      await result.current.handleSelectFolder(created.id, created.name);
+    });
+
+    expect(result.current.pickerOpen).toBe(false);
+    expect(store.getState().ui.toast?.message).toBe('Сохранено в «На выходные»');
+    expect(loadGuestState().bookmarks[0]?.folderId).toBe(firstFolderId);
+
+    // Move to a second freshly created guest folder + Undo
+    await act(async () => {
+      await result.current.handleToggleBookmark('feed_item', 9001, true);
+    });
+    await act(async () => {
+      const created = await result.current.handleCreateFolder({
+        name: 'Прочитать срочно',
+        description: null,
+      });
+      await result.current.handleSelectFolder(created.id, created.name);
+    });
+
+    expect(store.getState().ui.toast?.message).toBe(
+      'Перенесено в «Прочитать срочно»',
+    );
+    expect(store.getState().ui.toast?.tone).toBe('undo');
+
+    const undoKey = store.getState().ui.toast?.undoKey;
+    expect(undoKey).toBeTruthy();
+    act(() => {
+      if (undoKey) {
+        runUndoCallback(undoKey);
+      }
+    });
+    expect(loadGuestState().bookmarks[0]?.folderId).toBe(firstFolderId);
+  });
 });

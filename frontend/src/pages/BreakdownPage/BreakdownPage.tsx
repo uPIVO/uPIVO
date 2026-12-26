@@ -669,7 +669,10 @@ export function BreakdownPage() {
         saving={bookmarkFlow.savingFolder}
         removing={bookmarkFlow.removingBookmark}
         loadingSelection={bookmarkFlow.loadingSelection}
-        onSelect={(folderId) => void bookmarkFlow.handleSelectFolder(folderId)}
+        onSelect={(folderId, folderName) =>
+          bookmarkFlow.handleSelectFolder(folderId, folderName)
+        }
+        onCreateFolder={bookmarkFlow.handleCreateFolder}
         onRemove={
           bookmarkFlow.isEditMode
             ? () => void bookmarkFlow.handleRemoveBookmark()

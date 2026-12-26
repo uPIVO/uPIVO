@@ -21,6 +21,7 @@ import {
   getGuestFoldersList,
   toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
+import { useCreateFolderAction } from '@/hooks/useCreateFolderAction';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   loadDigestsThunk,
@@ -114,6 +115,7 @@ export function DigestsPage() {
   const settingsReqRef = useRef<{ abort: () => void } | null>(null);
   const foldersReqRef = useRef<{ abort: () => void } | null>(null);
   const bookmarkBusyRef = useRef(false);
+  const handleCreateFolder = useCreateFolderAction(isGuest);
 
   useEffect(() => {
     if (isGuest) {
@@ -175,7 +177,10 @@ export function DigestsPage() {
     setPickerDigest(item);
   };
 
-  const handleSelectFolder = async (folderId: number | null) => {
+  const handleSelectFolder = async (
+    folderId: number | null,
+    folderNameOverride?: string,
+  ) => {
     if (!pickerDigest || bookmarkBusyRef.current) {
       return;
     }
@@ -191,7 +196,9 @@ export function DigestsPage() {
     const folderName =
       folderId === null
         ? 'Без папки'
-        : (folders.find((f) => f.id === folderId)?.name ?? 'выбранную папку');
+        : (folderNameOverride?.trim() ||
+          folders.find((f) => f.id === folderId)?.name ||
+          'выбранную папку');
 
     if (isGuest) {
       toggleGuestDigestFavorite(target.id, true, folderId);
@@ -599,9 +606,10 @@ export function DigestsPage() {
         }
         saving={savingFolder}
         removing={removingBookmark}
-        onSelect={(folderId) => {
-          void handleSelectFolder(folderId);
-        }}
+        onSelect={(folderId, folderName) =>
+          handleSelectFolder(folderId, folderName)
+        }
+        onCreateFolder={handleCreateFolder}
         onRemove={
           pickerDigest?.is_favorite
             ? () => {

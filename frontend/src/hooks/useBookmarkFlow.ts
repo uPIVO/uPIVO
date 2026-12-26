@@ -8,6 +8,7 @@ import {
   upsertGuestBookmark,
 } from '@/guest/guestFeedHelpers';
 import { loadGuestState } from '@/guest/guestStorage';
+import { useCreateFolderAction } from '@/hooks/useCreateFolderAction';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   createFavoriteThunk,
@@ -99,6 +100,8 @@ export function useBookmarkFlow(isDemo: boolean) {
       })),
     );
   }, []);
+
+  const handleCreateFolder = useCreateFolderAction(isDemo, refreshGuestFolders);
 
   const handleToggleBookmark = useCallback(
     async (
@@ -223,7 +226,7 @@ export function useBookmarkFlow(isDemo: boolean) {
   );
 
   const handleSelectFolder = useCallback(
-    async (folderId: number | null) => {
+    async (folderId: number | null, folderNameOverride?: string) => {
       if (!pendingTarget) {
         setPickerOpen(false);
         return;
@@ -247,7 +250,9 @@ export function useBookmarkFlow(isDemo: boolean) {
       const folderName =
         folderId === null
           ? 'Без папки'
-          : (folders.find((f) => f.id === folderId)?.name ?? 'выбранную папку');
+          : (folderNameOverride?.trim() ||
+            folders.find((f) => f.id === folderId)?.name ||
+            'выбранную папку');
       const targetKey = makeTargetKey(target.targetType, target.targetId);
 
       if (isDemo) {
@@ -538,6 +543,7 @@ export function useBookmarkFlow(isDemo: boolean) {
     selectedFolderId: pendingTarget?.selectedFolderId ?? null,
     handleToggleBookmark,
     handleSelectFolder,
+    handleCreateFolder,
     handleRemoveBookmark,
     closePicker,
   };

@@ -579,9 +579,7 @@ export function FavoritesPage() {
         saving={folderSaving}
         error={folderError}
         onClose={() => setCreateSheetOpen(false)}
-        onSubmit={(payload) => {
-          void handleSubmitFolder(payload);
-        }}
+        onSubmit={handleSubmitFolder}
       />
 
       <FolderMenuSheet
@@ -619,7 +617,10 @@ export function FavoritesPage() {
         subtitle="Выберите папку или уберите материал из избранного"
         saving={bookmarkPicker.saving}
         removing={bookmarkPicker.removing}
-        onSelect={(folderId) => void bookmarkPicker.handleSelectFolder(folderId)}
+        onSelect={(folderId, folderName) =>
+          bookmarkPicker.handleSelectFolder(folderId, folderName)
+        }
+        onCreateFolder={bookmarkPicker.handleCreateFolder}
         onRemove={() => void bookmarkPicker.handleRemove()}
       />
     </MobileShell>

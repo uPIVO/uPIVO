@@ -10,6 +10,7 @@ import {
   getGuestFoldersList,
   toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
+import { useCreateFolderAction } from '@/hooks/useCreateFolderAction';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   restoreFavoriteDigestLocal,
@@ -62,6 +63,8 @@ export function useSavedBookmarkPicker(isGuest: boolean) {
     dispatch(setFolders(getGuestFoldersList()));
   }, [dispatch]);
 
+  const handleCreateFolder = useCreateFolderAction(isGuest);
+
   const openArticlePicker = useCallback((favorite: FavoriteItemResponse) => {
     setTarget({ kind: 'article', favorite });
   }, []);
@@ -85,7 +88,7 @@ export function useSavedBookmarkPicker(isGuest: boolean) {
         : (target.digest.folder_id ?? null);
 
   const handleSelectFolder = useCallback(
-    async (folderId: number | null) => {
+    async (folderId: number | null, folderNameOverride?: string) => {
       if (!target || busyRef.current) {
         return;
       }
@@ -103,7 +106,9 @@ export function useSavedBookmarkPicker(isGuest: boolean) {
       const folderName =
         folderId === null
           ? 'Без папки'
-          : (folders.find((f) => f.id === folderId)?.name ?? 'выбранную папку');
+          : (folderNameOverride?.trim() ||
+            folders.find((f) => f.id === folderId)?.name ||
+            'выбранную папку');
       const movedMessage =
         folderId === null
           ? 'Перенесено в «Без папки»'
@@ -445,6 +450,7 @@ export function useSavedBookmarkPicker(isGuest: boolean) {
     openDigestPicker,
     closePicker,
     handleSelectFolder,
+    handleCreateFolder,
     handleRemove,
   };
 }

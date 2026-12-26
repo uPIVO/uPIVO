@@ -226,4 +226,71 @@ describe('useSavedBookmarkPicker (auth mode)', () => {
     );
     expect(requestSpy).toHaveBeenCalledTimes(4);
   });
+
+  it('creates a new folder and immediately moves saved article into it with exact folder name and Undo', async () => {
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      // POST create folder
+      .mockResolvedValueOnce(
+        axiosResponse({
+          id: 30,
+          user_id: 1,
+          name: 'Новая тема',
+          description: null,
+          parent_id: null,
+          feed_item_ids: [],
+          created_at: '2026-12-10T10:05:00Z',
+          updated_at: null,
+        }),
+      )
+      // PATCH move favorite 301 to folder 30
+      .mockResolvedValueOnce(
+        axiosResponse({
+          ...SAMPLE_FAVORITE,
+          folder_id: 30,
+          folder_name: 'Новая тема',
+        }),
+      )
+      // PATCH undo back to folder 10
+      .mockResolvedValueOnce(
+        axiosResponse({
+          ...SAMPLE_FAVORITE,
+          folder_id: 10,
+          folder_name: 'Папка А',
+        }),
+      );
+
+    const store = createAuthedStore();
+    const { result } = renderHook(() => useSavedBookmarkPicker(false), {
+      wrapper: createWrapper(store),
+    });
+
+    act(() => {
+      result.current.openArticlePicker(SAMPLE_FAVORITE);
+    });
+
+    await act(async () => {
+      const created = await result.current.handleCreateFolder({
+        name: 'Новая тема',
+        description: null,
+      });
+      await result.current.handleSelectFolder(created.id, created.name);
+    });
+
+    expect(result.current.pickerOpen).toBe(false);
+    expect(store.getState().favorites.items[0]?.folder_id).toBe(30);
+    expect(store.getState().ui.toast?.message).toBe('Перенесено в «Новая тема»');
+
+    const undoKey = store.getState().ui.toast?.undoKey;
+    expect(undoKey).toBeTruthy();
+    await act(async () => {
+      if (undoKey) {
+        runUndoCallback(undoKey);
+      }
+      await Promise.resolve();
+    });
+
+    expect(store.getState().favorites.items[0]?.folder_id).toBe(10);
+    expect(requestSpy).toHaveBeenCalledTimes(3);
+  });
 });

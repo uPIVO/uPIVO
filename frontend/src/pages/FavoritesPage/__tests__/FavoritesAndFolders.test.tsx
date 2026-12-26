@@ -261,4 +261,83 @@ describe('Favorites and Folders flows', () => {
     expect(screen.getByText('Перенесено в «Без папки»')).toBeInTheDocument();
     expect(loadGuestState().bookmarks[0]?.folderId).toBeNull();
   });
+
+  it('creates a new folder directly from FolderPickerSheet when moving an article on FolderDetailPage with Undo', async () => {
+    const user = userEvent.setup();
+    const guest = createDefaultGuestState();
+    guest.demoMode = true;
+    guest.folders = [{ id: -1, name: 'Папка А', description: null }];
+    guest.bookmarks = [
+      {
+        targetType: 'feed_item',
+        targetId: 9003,
+        folderId: -1,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    saveGuestState(guest);
+
+    const store = createAppStore();
+    store.dispatch(enterDemoMode());
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/favorites/folders/-1']}>
+          <Routes>
+            <Route
+              path="/favorites/folders/:folderId"
+              element={<FolderDetailPage />}
+            />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      screen.getByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Изменить папку или убрать из избранного',
+      }),
+    );
+    const picker = screen.getByRole('dialog');
+    await user.click(
+      within(picker).getByRole('button', { name: 'Новая папка' }),
+    );
+
+    const createDialog = screen.getByRole('dialog');
+    expect(
+      within(createDialog).getByRole('heading', { name: 'Создание папки' }),
+    ).toBeInTheDocument();
+    await user.type(
+      within(createDialog).getByLabelText('Название папки'),
+      'БД и хранилища',
+    );
+    await user.click(
+      within(createDialog).getByRole('button', { name: 'Создать папку' }),
+    );
+
+    expect(
+      await screen.findByText('Перенесено в «БД и хранилища»'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeNull();
+    const stateAfterMove = loadGuestState();
+    const createdFolder = stateAfterMove.folders.find(
+      (f) => f.name === 'БД и хранилища',
+    );
+    expect(createdFolder).toBeDefined();
+    expect(stateAfterMove.bookmarks[0]?.folderId).toBe(createdFolder?.id);
+
+    // Undo restores article back to Папка А
+    await user.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(
+      await screen.findByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+    expect(loadGuestState().bookmarks[0]?.folderId).toBe(-1);
+  });
 });
