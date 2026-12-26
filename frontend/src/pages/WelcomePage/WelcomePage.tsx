@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useAppDispatch, useAppSelector } from '@/store';
 import { clearGuestExpiredNotice } from '@/store/authSlice';
+import { resetOnboardingDraft } from '@/store/onboardingDraftSlice';
 import { selectGuestExpiredNotice } from '@/store/selectors';
 
 export function WelcomePage() {
@@ -17,6 +18,9 @@ export function WelcomePage() {
   const handleNavigate = (path: string) => {
     if (guestExpiredNotice) {
       dispatch(clearGuestExpiredNotice());
+    }
+    if (path === '/onboarding/sources') {
+      dispatch(resetOnboardingDraft());
     }
     navigate(path);
   };

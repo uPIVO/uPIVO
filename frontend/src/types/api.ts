@@ -26,12 +26,19 @@ export type FavoriteTargetType = TargetType | 'digest';
 export interface RegisterRequest {
   email: string;
   password: string;
+  sources?: SourceAttachRequest[];
+  interests?: InterestCreateRequest[];
+  complete_onboarding?: boolean;
 }
 
 export interface RegisteredUserResponse {
   id: number;
   email: string;
   created_at: string;
+  token?: string | null;
+  token_type?: string | null;
+  is_guest?: boolean;
+  initial_run?: InitialRunStatusResponse | null;
 }
 
 export interface LoginRequest {
@@ -134,6 +141,35 @@ export interface InterestResponse {
   text: string;
   created_at: string;
   updated_at: string | null;
+}
+
+export type InterestsRecalculationStatus =
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'completed_with_warnings'
+  | 'failed'
+  | 'rate_limited';
+
+export interface InterestsRecalculationStatusResponse {
+  status: InterestsRecalculationStatus;
+  generation: number;
+  total_units: number;
+  processed_units: number;
+  failed_units: number;
+  retry_after_seconds: number | null;
+  message: string | null;
+  updated_at: string;
+}
+
+export interface InterestReplaceRequest {
+  interests: InterestCreateRequest[];
+}
+
+export interface InterestReplaceResponse {
+  interests: InterestResponse[];
+  recalculation: InterestsRecalculationStatusResponse;
 }
 
 export interface FolderCreateRequest {

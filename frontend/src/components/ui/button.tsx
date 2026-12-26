@@ -9,6 +9,14 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        primary:
+          "bg-action-primary text-text-on-action hover:bg-action-primary-pressed",
+        primaryInactive:
+          "border border-border-default bg-surface-muted text-text-muted cursor-not-allowed hover:bg-surface-muted",
+        secondaryAccent:
+          "border border-action-primary-border bg-action-primary-soft text-action-primary shadow-none hover:bg-action-primary-soft-hover",
+        neutral:
+          "border border-border-default bg-surface-subtle text-text-primary shadow-none hover:bg-surface-muted",
         destructive:
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
         outline:
@@ -48,13 +56,17 @@ function Button({
     asChild?: boolean
   }) {
   const Comp = asChild ? Slot.Root : "button"
+  const isAriaDisabled =
+    props["aria-disabled"] === true || props["aria-disabled"] === "true"
+  const resolvedVariant =
+    variant === "primary" && isAriaDisabled ? "primaryInactive" : variant
 
   return (
     <Comp
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={cn(buttonVariants({ variant: resolvedVariant, size, className }))}
       {...props}
     />
   )

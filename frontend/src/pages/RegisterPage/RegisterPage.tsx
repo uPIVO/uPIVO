@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CheckboxRow } from '@/components/CheckboxRow/CheckboxRow';
@@ -11,17 +11,31 @@ import { loadGuestState } from '@/guest/guestStorage';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   clearAuthError,
-  registerThunk,
+  completeDeferredRegistrationThunk,
+  exitDemoMode,
   upgradeGuestThunk,
 } from '@/store/authSlice';
-import { completeOnboardingThunk } from '@/store/onboardingSlice';
+import {
+  setDraftAcceptedPrivacy,
+  setDraftAcceptedTerms,
+  setDraftConfirmPassword,
+  setDraftEmail,
+  setDraftPassword,
+  setRegistrationFlow,
+} from '@/store/onboardingDraftSlice';
 import {
   selectAuthError,
   selectAuthErrorField,
+  selectAuthMode,
   selectAuthPartialSignup,
   selectAuthSession,
   selectAuthStatus,
   selectOnboardingCompleting,
+  selectOnboardingDraftAcceptedPrivacy,
+  selectOnboardingDraftAcceptedTerms,
+  selectOnboardingDraftConfirmPassword,
+  selectOnboardingDraftEmail,
+  selectOnboardingDraftPassword,
 } from '@/store/selectors';
 import { showToast } from '@/store/uiSlice';
 import {
@@ -33,16 +47,31 @@ import {
 
 type RegisterOrigin = 'live_guest' | 'blocked_draft' | 'fresh_or_demo';
 
+interface RegisterLocationState {
+  fromBlockedDraft?: boolean;
+  notice?: string;
+  focusEmail?: boolean;
+}
+
 export function RegisterPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const dispatch = useAppDispatch();
   const session = useAppSelector(selectAuthSession);
+  const authMode = useAppSelector(selectAuthMode);
   const status = useAppSelector(selectAuthStatus);
   const serverError = useAppSelector(selectAuthError);
   const serverErrorField = useAppSelector(selectAuthErrorField);
   const partialSignup = useAppSelector(selectAuthPartialSignup);
   const onboardingCompleting = useAppSelector(selectOnboardingCompleting);
+
+  const email = useAppSelector(selectOnboardingDraftEmail);
+  const password = useAppSelector(selectOnboardingDraftPassword);
+  const confirmPassword = useAppSelector(selectOnboardingDraftConfirmPassword);
+  const acceptedTerms = useAppSelector(selectOnboardingDraftAcceptedTerms);
+  const acceptedPrivacy = useAppSelector(selectOnboardingDraftAcceptedPrivacy);
+
+  const routeState = location.state as RegisterLocationState | null;
 
   // Capture at mount so switching auth.mode -> 'authenticated' during submit
   // doesn't flicker "Шаг 1 из 3" or back link before navigation completes.
@@ -50,7 +79,6 @@ export function RegisterPage() {
     if (session?.isGuest === true) {
       return 'live_guest';
     }
-    const routeState = location.state as { fromBlockedDraft?: boolean } | null;
     if (
       !session &&
       routeState?.fromBlockedDraft === true &&
@@ -62,13 +90,28 @@ export function RegisterPage() {
   });
   const isFreshOrDemo = origin === 'fresh_or_demo';
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [acceptedTerms, setAcceptedTerms] = useState(false);
-  const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<RegisterFieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (routeState?.focusEmail) {
+      document.getElementById('register-email')?.focus();
+    }
+  }, [routeState?.focusEmail]);
+
+  const validationErrors = validateRegisterForm({
+    email,
+    password,
+    confirmPassword,
+    acceptedTerms,
+    acceptedPrivacy,
+  });
+  const isFormReady =
+    !validationErrors.email &&
+    !validationErrors.password &&
+    !validationErrors.confirmPassword &&
+    !validationErrors.acceptedTerms &&
+    !validationErrors.acceptedPrivacy;
 
   const isLoading = status === 'loading' || onboardingCompleting || submitting;
   const emailError =
@@ -105,6 +148,25 @@ export function RegisterPage() {
       if (serverError) {
         dispatch(clearAuthError());
       }
+      const firstInvalidId = errors.email
+        ? 'register-email'
+        : errors.password
+          ? 'register-password'
+          : errors.confirmPassword
+            ? 'register-confirm-password'
+            : errors.acceptedTerms
+              ? 'register-terms'
+              : 'register-privacy';
+      document.getElementById(firstInvalidId)?.focus();
+      return;
+    }
+
+    if (origin === 'fresh_or_demo') {
+      if (authMode === 'demo') {
+        dispatch(exitDemoMode());
+      }
+      dispatch(setRegistrationFlow(true));
+      navigate('/onboarding/sources');
       return;
     }
 
@@ -131,63 +193,33 @@ export function RegisterPage() {
         return;
       }
 
+      const guest = loadGuestState();
       const result = await dispatch(
-        registerThunk({
+        completeDeferredRegistrationThunk({
           email: email.trim(),
           password,
-          migrateGuest: origin === 'blocked_draft',
+          sources: guest.sources
+            .filter((source) => source.enabled)
+            .map((source) => ({
+              type: source.type,
+              url: source.url,
+              name: source.name,
+            })),
+          interests: guest.interests.map((interest) => ({
+            text: interest.text,
+          })),
         }),
       );
 
-      if (registerThunk.fulfilled.match(result)) {
-        if (result.payload.migratedFromGuest) {
-          const migration = result.payload.migrationResult;
-          const migratedSources = migration?.migratedSources ?? 0;
-          const failedSources = migration?.failedSources ?? 0;
-          const failedInterests = migration?.failedInterests ?? 0;
-          const failedSourceDetails = migration?.failedSourceDetails ?? [];
-          if (failedSources > 0 || failedInterests > 0) {
-            const parts: string[] = [];
-            if (failedSources > 0) {
-              if (failedSourceDetails.length > 0) {
-                const detailsText = failedSourceDetails
-                  .map((item) => `${item.name} (${item.reason})`)
-                  .join('; ');
-                parts.push(`источники: ${detailsText}`);
-              } else {
-                parts.push(`источники: ${failedSources}`);
-              }
-            }
-            if (failedInterests > 0) {
-              parts.push(`интересы: ${failedInterests}`);
-            }
-            dispatch(
-              showToast({
-                message: `Аккаунт создан, но часть настроек не перенеслась (${parts.join(', ')}). Неперенесённые данные сохранены на устройстве.`,
-                tone: 'error',
-              }),
-            );
-          } else {
-            dispatch(
-              showToast({
-                message: 'Аккаунт создан, настройки перенесены',
-                tone: 'success',
-              }),
-            );
-          }
-          if (migratedSources >= 1) {
-            try {
-              await dispatch(completeOnboardingThunk());
-            } catch {
-              // Ошибка запуска первичной синхронизации не блокирует переход в ленту.
-            }
-          }
-          navigated = true;
-          navigate('/feed', { replace: true });
-        } else {
-          navigated = true;
-          navigate('/onboarding/sources', { replace: true });
-        }
+      if (completeDeferredRegistrationThunk.fulfilled.match(result)) {
+        dispatch(
+          showToast({
+            message: 'Аккаунт создан, настройки перенесены',
+            tone: 'success',
+          }),
+        );
+        navigated = true;
+        navigate('/feed', { replace: true });
       }
     } finally {
       if (!navigated) {
@@ -226,6 +258,10 @@ export function RegisterPage() {
           </div>
         )}
 
+        {routeState?.notice && (
+          <InfoBanner tone="warning" description={routeState.notice} />
+        )}
+
         <form
           className="flex flex-1 flex-col gap-4"
           onSubmit={handleSubmit}
@@ -243,7 +279,7 @@ export function RegisterPage() {
               error={emailError}
               disabled={isLoading}
               onChange={(event) => {
-                setEmail(event.target.value);
+                dispatch(setDraftEmail(event.target.value));
                 if (fieldErrors.email) {
                   setFieldErrors((prev) => ({ ...prev, email: undefined }));
                 }
@@ -262,7 +298,7 @@ export function RegisterPage() {
               error={passwordError}
               disabled={isLoading}
               onChange={(event) => {
-                setPassword(event.target.value);
+                dispatch(setDraftPassword(event.target.value));
                 if (fieldErrors.password) {
                   setFieldErrors((prev) => ({ ...prev, password: undefined }));
                 }
@@ -280,7 +316,7 @@ export function RegisterPage() {
               error={fieldErrors.confirmPassword ?? null}
               disabled={isLoading}
               onChange={(event) => {
-                setConfirmPassword(event.target.value);
+                dispatch(setDraftConfirmPassword(event.target.value));
                 if (fieldErrors.confirmPassword) {
                   setFieldErrors((prev) => ({
                     ...prev,
@@ -300,7 +336,7 @@ export function RegisterPage() {
                 disabled={isLoading}
                 className="items-center"
                 onCheckedChange={(checked) => {
-                  setAcceptedTerms(checked);
+                  dispatch(setDraftAcceptedTerms(checked));
                   if (fieldErrors.acceptedTerms) {
                     setFieldErrors((prev) => ({
                       ...prev,
@@ -344,7 +380,7 @@ export function RegisterPage() {
                 disabled={isLoading}
                 className="items-center"
                 onCheckedChange={(checked) => {
-                  setAcceptedPrivacy(checked);
+                  dispatch(setDraftAcceptedPrivacy(checked));
                   if (fieldErrors.acceptedPrivacy) {
                     setFieldErrors((prev) => ({
                       ...prev,
@@ -401,7 +437,9 @@ export function RegisterPage() {
 
             <Button
               type="submit"
-              className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed disabled:opacity-60"
+              variant="primary"
+              aria-disabled={!isFormReady || isLoading}
+              className="h-[52px] min-h-11 w-full rounded-button px-6 text-body-semibold disabled:opacity-60"
               disabled={isLoading}
             >
               {isLoading

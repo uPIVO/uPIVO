@@ -10,6 +10,7 @@ import favoritesReducer from './favoritesSlice';
 import feedReducer from './feedSlice';
 import interestsReducer from './interestsSlice';
 import manualRunReducer from './manualRunSlice';
+import onboardingDraftReducer from './onboardingDraftSlice';
 import onboardingReducer from './onboardingSlice';
 import sourcesReducer from './sourcesSlice';
 import uiReducer from './uiSlice';
@@ -25,6 +26,7 @@ export function createAppStore() {
       interests: interestsReducer,
       manualRun: manualRunReducer,
       onboarding: onboardingReducer,
+      onboardingDraft: onboardingDraftReducer,
       ui: uiReducer,
     },
   });

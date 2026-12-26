@@ -18,15 +18,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
+import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
 
+from redis.exceptions import RedisError
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -34,8 +39,10 @@ from app.ai.base import LLMError
 from app.ai.factory import create_relevance_adapter
 from app.ai.repository import FeedItemInClusterError
 from app.ai.service import RelevanceService
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
+from app.core.redis import get_redis_client
 from app.db.session import get_engine
+from app.schemas.interest import InterestsRecalculationStatus, InterestsRecalculationStatusResponse
 from app.services import viewed_status
 from app.services.analyze_feed_item import (
     AnalysisOperation,
@@ -78,7 +85,9 @@ class RelevanceTaskScheduler(Protocol):
 
     def schedule_content_unit(self, *, user_id: int, kind: str, unit_id: int) -> None: ...
 
-    def schedule_user_recalculation(self, *, user_id: int) -> None: ...
+    def schedule_user_recalculation(
+        self, *, user_id: int, generation: int | None = None
+    ) -> None: ...
 
     def schedule_source_recalculation(self, *, user_id: int, source_id: int) -> None: ...
 
@@ -301,6 +310,131 @@ class UserRelevanceService:
     ) -> list[ContentUnitRef]:
         """То же для одного источника после его повторного включения."""
         return self._recalculate(user_id, source_id=source_id)
+
+    async def recalculate_recent_window_for_user(
+        self,
+        user_id: int,
+        *,
+        generation: int,
+        settings: Settings | None = None,
+        now: datetime | None = None,
+    ) -> InterestsRecalculationStatusResponse:
+        """Ограниченный асинхронный пересчёт актуального окна единиц контента с generation-guard.
+
+        Все AI-вызовы выполняются через ``score_user_content_unit`` вне открытых транзакций БД
+        с ограничением параллелизма ``asyncio.Semaphore(concurrency)``. При смене поколения
+        в Redis устаревший цикл немедленно прерывается без перезаписи статуса.
+        """
+        conf = settings if settings is not None else get_settings()
+        ttl = conf.interests_recalc_status_ttl_seconds
+
+        if not is_current_recalculation_generation(user_id, generation):
+            return get_interests_recalculation_status(user_id)
+
+        interests = self._catalog.load_user_interests(user_id)
+        if not interests:
+            idle = _build_recalc_status(status="idle", generation=generation)
+            if is_current_recalculation_generation(user_id, generation):
+                _save_recalc_status(user_id, idle, ttl_seconds=ttl)
+            return idle
+
+        units = self._catalog.recent_candidate_units(
+            user_id,
+            max_units=conf.interests_recalc_max_units,
+            window_days=conf.interests_recalc_window_days,
+            now=now,
+        )
+        total_units = len(units)
+        if total_units == 0:
+            completed = _build_recalc_status(
+                status="completed",
+                generation=generation,
+                message="Лента обновлена с учётом ваших интересов.",
+            )
+            if is_current_recalculation_generation(user_id, generation):
+                _save_recalc_status(user_id, completed, ttl_seconds=ttl)
+            return completed
+
+        if not is_current_recalculation_generation(user_id, generation):
+            return get_interests_recalculation_status(user_id)
+
+        _save_recalc_status(
+            user_id,
+            _build_recalc_status(
+                status="running",
+                generation=generation,
+                total_units=total_units,
+                message="Подстраиваем ленту под новые интересы…",
+            ),
+            ttl_seconds=ttl,
+        )
+
+        semaphore = asyncio.Semaphore(max(1, conf.interests_recalc_concurrency))
+        processed_units = 0
+        failed_units = 0
+        aborted = False
+
+        async def _score_one(ref: ContentUnitRef) -> None:
+            nonlocal processed_units, failed_units, aborted
+            if aborted or not is_current_recalculation_generation(user_id, generation):
+                aborted = True
+                return
+            async with semaphore:
+                if aborted or not is_current_recalculation_generation(user_id, generation):
+                    aborted = True
+                    return
+                outcome = await self.score_user_content_unit(user_id, ref.kind, ref.unit_id)
+                if aborted or not is_current_recalculation_generation(user_id, generation):
+                    aborted = True
+                    return
+                processed_units += 1
+                if outcome.status is UserRelevanceStatus.FAILED:
+                    failed_units += 1
+                if is_current_recalculation_generation(user_id, generation):
+                    _save_recalc_status(
+                        user_id,
+                        _build_recalc_status(
+                            status="running",
+                            generation=generation,
+                            total_units=total_units,
+                            processed_units=processed_units,
+                            failed_units=failed_units,
+                            message="Подстраиваем ленту под новые интересы…",
+                        ),
+                        ttl_seconds=ttl,
+                    )
+
+        await asyncio.gather(*(_score_one(ref) for ref in units))
+
+        if aborted or not is_current_recalculation_generation(user_id, generation):
+            return get_interests_recalculation_status(user_id)
+
+        final_status: InterestsRecalculationStatus
+        final_message: str
+        if failed_units == 0:
+            final_status = "completed"
+            final_message = "Лента обновлена с учётом ваших интересов."
+        elif failed_units < total_units:
+            final_status = "completed_with_warnings"
+            final_message = "Лента обновлена, но часть материалов не удалось переоценить."
+        else:
+            final_status = "failed"
+            final_message = (
+                "Не удалось переоценить материалы из-за ошибки AI-сервиса. Попробуйте позже."
+            )
+
+        result = _build_recalc_status(
+            status=final_status,
+            generation=generation,
+            total_units=total_units,
+            processed_units=processed_units,
+            failed_units=failed_units,
+            message=final_message,
+        )
+        if is_current_recalculation_generation(user_id, generation):
+            _save_recalc_status(user_id, result, ttl_seconds=ttl)
+            return result
+        return get_interests_recalculation_status(user_id)
 
     def schedule_interests_recalculation(self, user_id: int) -> bool:
         """Фоновый пересчёт после фактического изменения интересов."""
@@ -530,14 +664,209 @@ def build_default_service(
     )
 
 
+_RECALC_GENERATION_TTL_SECONDS = 24 * 60 * 60
+_RECALC_QUEUED_MESSAGE = "Интересы сохранены — подстраиваем ленту под новые темы…"
+_RECALC_RATE_LIMIT_MESSAGE = (
+    "Интересы сохранены. Вы обновляли их слишком часто — пересчёт ленты станет доступен чуть позже."
+)
+_RECALC_DISPATCH_FAILED_MESSAGE = (
+    "Не удалось запустить пересчёт ленты. Попробуйте повторить чуть позже."
+)
+
+
+def interests_recalc_gen_key(user_id: int) -> str:
+    """Ключ счётчика поколений пересчёта интересов пользователя в Redis."""
+    return f"upivo:interests_recalc_gen:{user_id}"
+
+
+def interests_recalc_status_key(user_id: int) -> str:
+    """Ключ JSON-статуса пересчёта интересов пользователя в Redis."""
+    return f"upivo:interests_recalc_status:{user_id}"
+
+
+def interests_recalc_rate_limit_key(user_id: int) -> str:
+    """Ключ ZSET скользящего окна лимита запусков пересчёта в Redis."""
+    return f"upivo:interests_recalc_rl:{user_id}"
+
+
+def _build_recalc_status(
+    *,
+    status: InterestsRecalculationStatus,
+    generation: int = 0,
+    total_units: int = 0,
+    processed_units: int = 0,
+    failed_units: int = 0,
+    retry_after_seconds: int | None = None,
+    message: str | None = None,
+    updated_at: datetime | None = None,
+) -> InterestsRecalculationStatusResponse:
+    return InterestsRecalculationStatusResponse(
+        status=status,
+        generation=max(0, generation),
+        total_units=max(0, total_units),
+        processed_units=max(0, processed_units),
+        failed_units=max(0, failed_units),
+        retry_after_seconds=retry_after_seconds,
+        message=message,
+        updated_at=updated_at if updated_at is not None else datetime.now(UTC),
+    )
+
+
+def _save_recalc_status(
+    user_id: int,
+    status_obj: InterestsRecalculationStatusResponse,
+    *,
+    ttl_seconds: int,
+) -> None:
+    key = interests_recalc_status_key(user_id)
+    try:
+        get_redis_client().set(key, status_obj.model_dump_json(), ex=ttl_seconds)
+    except (RedisError, OSError):
+        logger.warning("Не удалось записать статус пересчёта интересов в Redis: %s", key)
+
+
+def is_current_recalculation_generation(user_id: int, generation: int) -> bool:
+    """Проверяет, является ли ``generation`` актуальным поколением пересчёта в Redis."""
+    key = interests_recalc_gen_key(user_id)
+    try:
+        raw = get_redis_client().get(key)
+    except (RedisError, OSError):
+        logger.warning("Не удалось прочитать поколение пересчёта из Redis: %s", key)
+        return True
+    if raw is None:
+        return True
+    try:
+        return int(raw) == generation
+    except (TypeError, ValueError):
+        return False
+
+
+def get_interests_recalculation_status(user_id: int) -> InterestsRecalculationStatusResponse:
+    """Читает статус фонового пересчёта интересов из Redis (fallback: idle)."""
+    key = interests_recalc_status_key(user_id)
+    try:
+        raw = get_redis_client().get(key)
+    except (RedisError, OSError):
+        logger.warning("Не удалось прочитать статус пересчёта интересов из Redis: %s", key)
+        return _build_recalc_status(status="idle")
+    if not raw:
+        return _build_recalc_status(status="idle")
+    try:
+        parsed = json.loads(raw)
+        return InterestsRecalculationStatusResponse.model_validate(parsed)
+    except Exception:
+        logger.warning("Некорректный JSON статуса пересчёта в Redis для %s", key)
+        return _build_recalc_status(status="idle")
+
+
+def trigger_interests_recalculation(
+    user_id: int,
+    *,
+    has_interests: bool,
+    scheduler: RelevanceTaskScheduler | None = None,
+    settings: Settings | None = None,
+    now_ts: float | None = None,
+) -> InterestsRecalculationStatusResponse:
+    """Увеличивает поколение, проверяет мягкий rate limit (5/5 мин) и ставит пересчёт в очередь.
+
+    При пустом списке интересов пересчёт не ставится (статус ``idle``), но поколение
+    инкрементируется, чтобы отбросить возможный устаревший воркер.
+    При срабатывании лимита интересы уже сохранены в БД, возвращается ``rate_limited``.
+    """
+    from app.workers.scheduler import CeleryTaskScheduler
+
+    conf = settings if settings is not None else get_settings()
+    ttl = conf.interests_recalc_status_ttl_seconds
+    ts = now_ts if now_ts is not None else time.time()
+    gen_key = interests_recalc_gen_key(user_id)
+    rl_key = interests_recalc_rate_limit_key(user_id)
+
+    try:
+        client = get_redis_client()
+        generation = int(client.incr(gen_key))
+        client.expire(gen_key, _RECALC_GENERATION_TTL_SECONDS)
+    except (RedisError, OSError):
+        logger.warning(
+            "Redis недоступен при запуске пересчёта интересов для user_id=%s", user_id
+        )
+        if not has_interests:
+            return _build_recalc_status(status="idle")
+        return _build_recalc_status(status="failed", message=_RECALC_DISPATCH_FAILED_MESSAGE)
+
+    if not has_interests:
+        idle = _build_recalc_status(status="idle", generation=generation)
+        _save_recalc_status(user_id, idle, ttl_seconds=ttl)
+        return idle
+
+    window = conf.interests_recalc_rate_limit_window_seconds
+    limit = conf.interests_recalc_rate_limit_count
+    try:
+        client.zremrangebyscore(rl_key, "-inf", ts - window)
+        current_count = int(client.zcard(rl_key))
+        if current_count >= limit:
+            oldest = client.zrange(rl_key, 0, 0, withscores=True)
+            oldest_score = float(oldest[0][1]) if oldest else ts
+            retry_after = max(1, math.ceil(oldest_score + window - ts))
+            limited = _build_recalc_status(
+                status="rate_limited",
+                generation=generation,
+                retry_after_seconds=retry_after,
+                message=_RECALC_RATE_LIMIT_MESSAGE,
+            )
+            _save_recalc_status(user_id, limited, ttl_seconds=ttl)
+            return limited
+
+        member = f"{ts:.6f}:{generation}"
+        client.zadd(rl_key, {member: ts})
+        client.expire(rl_key, window)
+    except (RedisError, OSError):
+        logger.warning("Redis недоступен при проверке rate limit пересчёта: user_id=%s", user_id)
+
+    queued = _build_recalc_status(
+        status="queued",
+        generation=generation,
+        message=_RECALC_QUEUED_MESSAGE,
+    )
+    _save_recalc_status(user_id, queued, ttl_seconds=ttl)
+
+    resolved_scheduler = scheduler if scheduler is not None else CeleryTaskScheduler()
+    try:
+        resolved_scheduler.schedule_user_recalculation(
+            user_id=user_id, generation=generation
+        )
+    except Exception:
+        logger.warning(
+            "Не удалось поставить задачу пересчёта интересов в Celery: user_id=%s generation=%s",
+            user_id,
+            generation,
+            exc_info=True,
+        )
+        failed = _build_recalc_status(
+            status="failed",
+            generation=generation,
+            message=_RECALC_DISPATCH_FAILED_MESSAGE,
+        )
+        _save_recalc_status(user_id, failed, ttl_seconds=ttl)
+        return failed
+
+    return queued
+
+
 def notify_interests_changed(
-    user_id: int, *, service: UserRelevanceService | None = None
+    user_id: int,
+    *,
+    service: UserRelevanceService | None = None,
+    has_interests: bool | None = None,
 ) -> bool:
     """Узкий хук после фактического изменения списка интересов.
 
-    Без `ViewedStatusProvider` пересчёт истории не планируется. Ошибка
-    планировщика не отменяет уже сохранённое изменение интересов.
+    При явном ``has_interests`` запускает только ограниченный пересчёт с
+    generation-guard и rate limit (без legacy-ветки ``ViewedStatusProvider``).
+    Без ``has_interests`` сохраняет прежнее поведение для прямых legacy-вызовов.
     """
+    if has_interests is not None:
+        status = trigger_interests_recalculation(user_id, has_interests=has_interests)
+        return status.status == "queued"
     return _notify(
         service,
         "интересов",

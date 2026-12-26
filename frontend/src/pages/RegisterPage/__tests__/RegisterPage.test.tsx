@@ -66,46 +66,45 @@ describe('RegisterPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows 409 duplicate email error and navigates fresh user to /onboarding/sources', async () => {
+  it('defers account creation on step 1, preserves draft across /documents, and navigates fresh user to /onboarding/sources', async () => {
     const user = userEvent.setup();
-    const requestSpy = vi
-      .spyOn(httpClient, 'request')
-      .mockRejectedValueOnce(axiosHttpError({ detail: 'Email exists' }, 409))
-      .mockResolvedValueOnce(
-        axiosResponse({ id: 1, email: 'new@example.com', created_at: '2026-12-20T00:00:00Z' }),
-      )
-      .mockResolvedValueOnce(
-        axiosResponse({
-          token: 'tok',
-          token_type: 'bearer',
-          user_id: 1,
-          email: 'new@example.com',
-        }),
-      );
+    const requestSpy = vi.spyOn(httpClient, 'request');
 
-    renderRegister();
+    const store = renderRegister();
 
     await user.type(screen.getByLabelText('Электронная почта'), 'new@example.com');
     await user.type(screen.getByLabelText('Пароль'), 'strongpass1');
     await user.type(screen.getByLabelText('Повторите пароль'), 'strongpass1');
     await user.click(screen.getByRole('checkbox', { name: /условия сервиса/i }));
     await user.click(screen.getByRole('checkbox', { name: /персональных данных/i }));
-    await user.click(screen.getByRole('button', { name: 'Продолжить' }));
 
+    // Переход к юридическим документам не стирает черновик
+    await user.click(screen.getByRole('link', { name: /условия сервиса/i }));
+    expect(await screen.findByText('DOCUMENTS_PAGE')).toBeInTheDocument();
+    expect(store.getState().onboardingDraft.email).toBe('new@example.com');
+    expect(store.getState().onboardingDraft.password).toBe('strongpass1');
+    expect(store.getState().onboardingDraft.acceptedTerms).toBe(true);
+    expect(store.getState().onboardingDraft.acceptedPrivacy).toBe(true);
+
+    // Повторный рендер /register с тем же store восстанавливает все поля
+    const store2 = renderRegister(store);
+    expect(screen.getByLabelText('Электронная почта')).toHaveValue('new@example.com');
+    expect(screen.getByLabelText('Пароль')).toHaveValue('strongpass1');
+    expect(screen.getByLabelText('Повторите пароль')).toHaveValue('strongpass1');
+    expect(screen.getByRole('checkbox', { name: /условия сервиса/i })).toBeChecked();
     expect(
-      await screen.findByText('Аккаунт с такой почтой уже зарегистрирован'),
-    ).toBeInTheDocument();
+      screen.getByRole('checkbox', { name: /персональных данных/i }),
+    ).toBeChecked();
 
     await user.click(screen.getByRole('button', { name: 'Продолжить' }));
 
     expect(await screen.findByText('ONBOARDING_SOURCES')).toBeInTheDocument();
-    expect(requestSpy).toHaveBeenCalledTimes(3);
-    expect(requestSpy).not.toHaveBeenCalledWith(
-      expect.objectContaining({ url: '/api/onboarding/complete' }),
-    );
+    expect(store2.getState().onboardingDraft.isRegistrationFlow).toBe(true);
+    expect(store2.getState().auth.session).toBeNull();
+    expect(requestSpy).not.toHaveBeenCalled();
   });
 
-  it('skips step subtitle, migrates guest data, and lands straight on /feed from completed guest mode', async () => {
+  it('skips step subtitle, registers atomically with guest draft, and lands straight on /feed from blocked_draft', async () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = false;
@@ -126,49 +125,36 @@ describe('RegisterPage', () => {
     const requestSpy = vi.spyOn(httpClient, 'request').mockImplementation((config) => {
       if (config.url === '/api/auth/register') {
         return Promise.resolve(
-          axiosResponse({ id: 5, email: 'guest@example.com', created_at: '2026-12-20T00:00:00Z' }),
-        );
-      }
-      if (config.url === '/api/auth/login') {
-        return Promise.resolve(
-          axiosResponse({
-            token: 'tok',
-            token_type: 'bearer',
-            user_id: 5,
-            email: 'guest@example.com',
-          }),
-        );
-      }
-      if (config.url === '/api/users/5/sources') {
-        return Promise.resolve(axiosResponse({ id: 10, source_id: 10 }));
-      }
-      if (config.url === '/api/users/5/interests') {
-        return Promise.resolve(axiosResponse({ id: 20, text: 'PostgreSQL' }));
-      }
-      if (config.url === '/api/onboarding/complete') {
-        return Promise.resolve(
           axiosResponse(
             {
-              status: 'queued',
-              is_active: true,
-              generation: 1,
-              sources_total: 1,
-              sources_processed: 0,
-              sources_failed: 0,
-              items_collected: 0,
-              items_analyzed: 0,
-              items_reused: 0,
-              reason_code: null,
-              message: 'Ставим первичную синхронизацию в очередь.',
-              can_retry: false,
-              manual_retries_used: 0,
-              manual_retries_remaining: 2,
-              queued_at: '2026-12-21T17:00:00Z',
-              started_at: null,
-              completed_at: null,
-              updated_at: '2026-12-21T17:00:00Z',
+              id: 5,
+              email: 'guest@example.com',
+              created_at: '2026-12-20T00:00:00Z',
+              token: 'tok',
+              token_type: 'bearer',
+              is_guest: false,
+              initial_run: {
+                status: 'queued',
+                is_active: true,
+                generation: 1,
+                sources_total: 1,
+                sources_processed: 0,
+                sources_failed: 0,
+                items_collected: 0,
+                items_analyzed: 0,
+                items_reused: 0,
+                reason_code: null,
+                message: 'Ставим первичную синхронизацию в очередь.',
+                can_retry: false,
+                manual_retries_used: 0,
+                manual_retries_remaining: 2,
+                queued_at: '2026-12-21T17:00:00Z',
+                started_at: null,
+                completed_at: null,
+                updated_at: '2026-12-21T17:00:00Z',
+              },
             },
-            202,
+            201,
           ),
         );
       }
@@ -195,25 +181,30 @@ describe('RegisterPage', () => {
       'Аккаунт создан, настройки перенесены',
     );
     expect(localStorage.getItem('upivo_guest_v1')).toBeNull();
+    expect(store.getState().onboarding.run?.status).toBe('queued');
+    expect(requestSpy).toHaveBeenCalledTimes(1);
     expect(requestSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ url: '/api/users/5/sources', method: 'POST' }),
-    );
-    expect(requestSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ url: '/api/users/5/interests', method: 'POST' }),
-    );
-    const completeCalls = requestSpy.mock.calls.filter(
-      ([config]) => config.url === '/api/onboarding/complete',
-    );
-    expect(completeCalls).toHaveLength(1);
-    expect(completeCalls[0]?.[0]).toEqual(
       expect.objectContaining({
-        url: '/api/onboarding/complete',
+        url: '/api/auth/register',
         method: 'POST',
+        data: {
+          email: 'guest@example.com',
+          password: 'strongpass1',
+          sources: [
+            {
+              type: 'telegram',
+              url: 'https://t.me/dev_news',
+              name: '@dev_news',
+            },
+          ],
+          interests: [{ text: 'PostgreSQL' }],
+          complete_onboarding: true,
+        },
       }),
     );
   });
 
-  it('shows honest warning toast when guest migration partially fails', async () => {
+  it('preserves blocked_draft in localStorage and shows 409 error when email is already registered', async () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = false;
@@ -231,32 +222,9 @@ describe('RegisterPage', () => {
     guest.interests = [{ id: -1, text: 'PostgreSQL' }];
     saveGuestState(guest);
 
-    const requestSpy = vi
-      .spyOn(httpClient, 'request')
-      .mockImplementation((config) => {
-        if (config.url === '/api/auth/register') {
-          return Promise.resolve(
-            axiosResponse({ id: 5, email: 'guest@example.com', created_at: '2026-12-20T00:00:00Z' }),
-          );
-        }
-        if (config.url === '/api/auth/login') {
-          return Promise.resolve(
-            axiosResponse({
-              token: 'tok',
-              token_type: 'bearer',
-              user_id: 5,
-              email: 'guest@example.com',
-            }),
-          );
-        }
-        if (config.url === '/api/users/5/sources') {
-          return Promise.reject(axiosHttpError({ detail: 'Server Error' }, 500));
-        }
-        if (config.url === '/api/users/5/interests') {
-          return Promise.resolve(axiosResponse({ id: 20, text: 'PostgreSQL' }));
-        }
-        return Promise.resolve(axiosResponse({}));
-      });
+    vi.spyOn(httpClient, 'request').mockRejectedValueOnce(
+      axiosHttpError({ detail: 'Email already registered' }, 409),
+    );
 
     const store = createAppStore();
     renderRegister(store, {
@@ -271,20 +239,14 @@ describe('RegisterPage', () => {
     await user.click(screen.getByRole('checkbox', { name: /персональных данных/i }));
     await user.click(screen.getByRole('button', { name: 'Создать аккаунт' }));
 
-    expect(await screen.findByText('FEED_HOME')).toBeInTheDocument();
-    expect(store.getState().ui.toast?.message).toContain(
-      'часть настроек не перенеслась',
-    );
-    expect(store.getState().ui.toast?.message).toContain(
-      'источники: @dev_news (Server Error)',
-    );
+    expect(
+      await screen.findByText('Аккаунт с такой почтой уже зарегистрирован'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('FEED_HOME')).toBeNull();
     expect(localStorage.getItem('upivo_guest_v1')).not.toBeNull();
-    expect(requestSpy).not.toHaveBeenCalledWith(
-      expect.objectContaining({ url: '/api/onboarding/complete' }),
-    );
   });
 
-  it('keeps submit button disabled while POST /api/onboarding/complete is in-flight after guest migration', async () => {
+  it('keeps submit button disabled while atomic POST /api/auth/register is in-flight for blocked_draft', async () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = false;
@@ -301,35 +263,13 @@ describe('RegisterPage', () => {
     ];
     saveGuestState(guest);
 
-    let resolveComplete!: (value: unknown) => void;
+    let resolveRegister!: (value: unknown) => void;
     const requestSpy = vi
       .spyOn(httpClient, 'request')
       .mockImplementation((config) => {
         if (config.url === '/api/auth/register') {
-          return Promise.resolve(
-            axiosResponse({
-              id: 5,
-              email: 'guest@example.com',
-              created_at: '2026-12-20T00:00:00Z',
-            }),
-          );
-        }
-        if (config.url === '/api/auth/login') {
-          return Promise.resolve(
-            axiosResponse({
-              token: 'tok',
-              token_type: 'bearer',
-              user_id: 5,
-              email: 'guest@example.com',
-            }),
-          );
-        }
-        if (config.url === '/api/users/5/sources') {
-          return Promise.resolve(axiosResponse({ id: 10, source_id: 10 }));
-        }
-        if (config.url === '/api/onboarding/complete') {
           return new Promise((resolve) => {
-            resolveComplete = resolve;
+            resolveRegister = resolve;
           }) as ReturnType<typeof httpClient.request>;
         }
         return Promise.resolve(axiosResponse({}));
@@ -355,34 +295,39 @@ describe('RegisterPage', () => {
     expect(screen.queryByText('FEED_HOME')).toBeNull();
 
     await user.click(pendingButton);
-    const completeCalls = requestSpy.mock.calls.filter(
-      ([config]) => config.url === '/api/onboarding/complete',
-    );
-    expect(completeCalls).toHaveLength(1);
+    expect(requestSpy).toHaveBeenCalledTimes(1);
 
-    resolveComplete(
+    resolveRegister(
       axiosResponse(
         {
-          status: 'queued',
-          is_active: true,
-          generation: 1,
-          sources_total: 1,
-          sources_processed: 0,
-          sources_failed: 0,
-          items_collected: 0,
-          items_analyzed: 0,
-          items_reused: 0,
-          reason_code: null,
-          message: 'Ставим первичную синхронизацию в очередь.',
-          can_retry: false,
-          manual_retries_used: 0,
-          manual_retries_remaining: 2,
-          queued_at: '2026-12-21T17:00:00Z',
-          started_at: null,
-          completed_at: null,
-          updated_at: '2026-12-21T17:00:00Z',
+          id: 5,
+          email: 'guest@example.com',
+          created_at: '2026-12-20T00:00:00Z',
+          token: 'tok',
+          token_type: 'bearer',
+          is_guest: false,
+          initial_run: {
+            status: 'queued',
+            is_active: true,
+            generation: 1,
+            sources_total: 1,
+            sources_processed: 0,
+            sources_failed: 0,
+            items_collected: 0,
+            items_analyzed: 0,
+            items_reused: 0,
+            reason_code: null,
+            message: 'Ставим первичную синхронизацию в очередь.',
+            can_retry: false,
+            manual_retries_used: 0,
+            manual_retries_remaining: 2,
+            queued_at: '2026-12-21T17:00:00Z',
+            started_at: null,
+            completed_at: null,
+            updated_at: '2026-12-21T17:00:00Z',
+          },
         },
-        202,
+        201,
       ),
     );
     expect(await screen.findByText('FEED_HOME')).toBeInTheDocument();
@@ -467,7 +412,7 @@ describe('RegisterPage', () => {
     );
   });
 
-  it('registers from Demo Mode cleanly with zero demo sources migrated', async () => {
+  it('starts deferred registration from Demo Mode cleanly with zero demo sources migrated', async () => {
     const user = userEvent.setup();
     const guest = createDefaultGuestState();
     guest.demoMode = true;
@@ -484,24 +429,7 @@ describe('RegisterPage', () => {
     ];
     saveGuestState(guest);
 
-    const requestSpy = vi
-      .spyOn(httpClient, 'request')
-      .mockResolvedValueOnce(
-        axiosResponse({
-          id: 9,
-          email: 'demo-user@example.com',
-          created_at: '2026-12-21T00:00:00Z',
-        }),
-      )
-      .mockResolvedValueOnce(
-        axiosResponse({
-          token: 'tok',
-          token_type: 'bearer',
-          user_id: 9,
-          email: 'demo-user@example.com',
-          is_guest: false,
-        }),
-      );
+    const requestSpy = vi.spyOn(httpClient, 'request');
 
     const store = createAppStore();
     store.dispatch(enterDemoMode());
@@ -521,7 +449,9 @@ describe('RegisterPage', () => {
     await user.click(screen.getByRole('button', { name: 'Продолжить' }));
 
     expect(await screen.findByText('ONBOARDING_SOURCES')).toBeInTheDocument();
-    expect(requestSpy).toHaveBeenCalledTimes(2);
+    expect(requestSpy).not.toHaveBeenCalled();
     expect(localStorage.getItem('upivo_guest_v1')).toBeNull();
+    expect(store.getState().onboardingDraft.isRegistrationFlow).toBe(true);
+    expect(store.getState().onboardingDraft.sources).toEqual([]);
   });
 });

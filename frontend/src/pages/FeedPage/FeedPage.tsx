@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,9 @@ import {
   toggleReaction,
 } from '@/store/feedSlice';
 import {
+  fetchInterestsRecalculationStatusThunk,
+} from '@/store/interestsSlice';
+import {
   applyManualRunStreamProgress,
   clearManualRunError,
   fetchManualRunStatusThunk,
@@ -77,6 +81,7 @@ import {
   selectFeedCardItems,
   selectFeedError,
   selectFeedHasMore,
+  selectFeedIsBackgroundSyncing,
   selectFeedOfflineCached,
   selectFeedQuery,
   selectFeedScrollY,
@@ -86,16 +91,19 @@ import {
   selectFeedTotal,
   selectInitialRun,
   selectInitialRunDismissKey,
+  selectInterestsRecalculation,
   selectIsDemoMode,
   selectIsGuestUnrestricted,
   selectIsInitialRunActive,
   selectIsInitialRunBannerDismissed,
+  selectIsInterestsRecalculating,
   selectIsLiveGuest,
   selectOnboardingError,
   selectOnboardingRetrying,
   selectSourcesItems,
 } from '@/store/selectors';
 import { loadSourcesThunk } from '@/store/sourcesSlice';
+import { showToast } from '@/store/uiSlice';
 import {
   SUPPORTED_PLATFORMS,
   type FeedbackType,
@@ -120,6 +128,7 @@ function isSupportedPlatform(value: SourceType): value is SupportedPlatform {
 const SEARCH_DEBOUNCE_MS = 300;
 const INITIAL_RUN_POLL_INTERVAL_MS = 3000;
 const MANUAL_RUN_POLL_INTERVAL_MS = 3000;
+const INTERESTS_RECALC_POLL_INTERVAL_MS = 2000;
 const AUTO_INSERT_SCROLL_THRESHOLD_PX = 120;
 const STREAM_FILTER_REFRESH_DEBOUNCE_MS = 300;
 const STREAM_RECONNECT_DELAYS_MS = [3000, 6000, 12000] as const;
@@ -172,6 +181,7 @@ export function FeedPage() {
   const cardItems = useAppSelector(selectFeedCardItems);
   const total = useAppSelector(selectFeedTotal);
   const status = useAppSelector(selectFeedStatus);
+  const isBackgroundSyncing = useAppSelector(selectFeedIsBackgroundSyncing);
   const error = useAppSelector(selectFeedError);
   const hasMore = useAppSelector(selectFeedHasMore);
   const scrollY = useAppSelector(selectFeedScrollY);
@@ -196,6 +206,8 @@ export function FeedPage() {
   const manualRunLastSeenMap = useAppSelector(selectManualRunLastSeenMap);
   const pendingNewCount = useAppSelector(selectFeedPendingNewCount);
   const streamStatus = useAppSelector(selectFeedStreamStatus);
+  const interestsRecalculation = useAppSelector(selectInterestsRecalculation);
+  const isInterestsRecalculating = useAppSelector(selectIsInterestsRecalculating);
 
   const [searchInput, setSearchInput] = useState(query);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -211,9 +223,11 @@ export function FeedPage() {
   const sourcesLoadRef = useRef<{ abort: () => void } | null>(null);
   const initialRunLoadRef = useRef<{ abort: () => void } | null>(null);
   const manualRunLoadRef = useRef<{ abort: () => void } | null>(null);
+  const interestsRecalcLoadRef = useRef<{ abort: () => void } | null>(null);
   const isMountedRef = useRef(true);
   const prevIsInitialRunActiveRef = useRef(false);
   const prevIsManualRunActiveRef = useRef(false);
+  const prevIsInterestsRecalculatingRef = useRef(isInterestsRecalculating);
   const sseReloadedInitialRunGenRef = useRef<number | null>(null);
   const sseReloadedManualRunIdRef = useRef<number | null>(null);
   const surfacedManualRunIdRef = useRef<number | null>(null);
@@ -323,8 +337,61 @@ export function FeedPage() {
       initialRunLoadRef.current = null;
       manualRunLoadRef.current?.abort();
       manualRunLoadRef.current = null;
+      interestsRecalcLoadRef.current?.abort();
+      interestsRecalcLoadRef.current = null;
     };
   }, []);
+
+  // Hydrate interests recalculation status on authenticated mount
+  useEffect(() => {
+    if (isGuest || !authSession) {
+      return;
+    }
+
+    const req = dispatch(fetchInterestsRecalculationStatusThunk());
+    interestsRecalcLoadRef.current = req;
+    return () => {
+      req.abort();
+      if (interestsRecalcLoadRef.current === req) {
+        interestsRecalcLoadRef.current = null;
+      }
+    };
+  }, [isGuest, authSession, dispatch]);
+
+  // Poll interests recalculation status every 2s while queued/running
+  useEffect(() => {
+    if (isGuest || !authSession || !isInterestsRecalculating) {
+      return;
+    }
+
+    const poll = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      interestsRecalcLoadRef.current?.abort();
+      interestsRecalcLoadRef.current = dispatch(
+        fetchInterestsRecalculationStatusThunk(),
+      );
+    };
+
+    const intervalId = window.setInterval(
+      poll,
+      INTERESTS_RECALC_POLL_INTERVAL_MS,
+    );
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        poll();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isGuest, authSession, isInterestsRecalculating, dispatch]);
 
   // Hydrate initial-run status on authenticated mount (0 requests for guest)
   useEffect(() => {
@@ -480,13 +547,13 @@ export function FeedPage() {
     };
   }, [canUseManualRun, validManualRunStatus, startManualRunStatusFetch]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (scrollRestoredRef.current) {
       return;
     }
     if (scrollY > 0 && cardItems.length > 0) {
       scrollRestoredRef.current = true;
-      window.scrollTo(0, scrollY);
+      window.scrollTo({ top: scrollY, left: 0, behavior: 'instant' });
       dispatch(setScrollY(0));
     }
   }, [scrollY, cardItems.length, dispatch]);
@@ -495,6 +562,69 @@ export function FeedPage() {
     activeLoadRef.current?.abort();
     activeLoadRef.current = dispatch(loadFeedPage({ reset: true }));
   }, [dispatch]);
+
+  const syncFilteredAuthFeed = useCallback(() => {
+    activeLoadRef.current?.abort();
+    activeLoadRef.current = dispatch(
+      loadFeedPage({ reset: true, backgroundFilterSync: true }),
+    );
+  }, [dispatch]);
+
+  // Reload feed & notify when interests recalculation transitions active -> terminal
+  useEffect(() => {
+    const wasRecalculating = prevIsInterestsRecalculatingRef.current;
+    prevIsInterestsRecalculatingRef.current = isInterestsRecalculating;
+
+    if (isGuest || !authSession || !wasRecalculating || isInterestsRecalculating) {
+      return;
+    }
+
+    reloadAuthFeed();
+
+    const recalcStatus = interestsRecalculation?.status;
+    if (recalcStatus === 'completed') {
+      dispatch(
+        showToast({
+          message: 'Лента обновлена под новые интересы',
+          tone: 'success',
+        }),
+      );
+    } else if (recalcStatus === 'completed_with_warnings') {
+      dispatch(
+        showToast({
+          message:
+            interestsRecalculation?.message ??
+            'Лента обновлена частично — часть публикаций не удалось переоценить',
+          tone: 'info',
+        }),
+      );
+    } else if (recalcStatus === 'failed') {
+      dispatch(
+        showToast({
+          message:
+            interestsRecalculation?.message ??
+            'Не удалось пересчитать релевантность — попробуйте позже',
+          tone: 'error',
+        }),
+      );
+    } else if (recalcStatus === 'rate_limited') {
+      dispatch(
+        showToast({
+          message:
+            interestsRecalculation?.message ??
+            'Пересчёт временно ограничен — попробуйте чуть позже',
+          tone: 'info',
+        }),
+      );
+    }
+  }, [
+    isGuest,
+    authSession,
+    isInterestsRecalculating,
+    interestsRecalculation,
+    reloadAuthFeed,
+    dispatch,
+  ]);
 
   const isAnyRunActive = isInitialRunActive || isManualRunActive;
   const isSearchActive = query.trim().length > 0;
@@ -881,10 +1011,10 @@ export function FeedPage() {
       const normalized = nextQuery.trim();
       dispatch(setFeedQuery(normalized));
       if (!isGuest) {
-        reloadAuthFeed();
+        syncFilteredAuthFeed();
       }
     },
-    [dispatch, isGuest, reloadAuthFeed],
+    [dispatch, isGuest, syncFilteredAuthFeed],
   );
 
   // Debounced live search
@@ -947,7 +1077,7 @@ export function FeedPage() {
   }) => {
     dispatch(setFeedFilters(filters));
     if (!isGuest) {
-      reloadAuthFeed();
+      syncFilteredAuthFeed();
     }
   };
 
@@ -958,7 +1088,7 @@ export function FeedPage() {
     }
     dispatch(setFeedFilters({ sourceTypes: [], sourceIds: [] }));
     if (!isGuest) {
-      reloadAuthFeed();
+      syncFilteredAuthFeed();
     }
   };
 
@@ -970,7 +1100,7 @@ export function FeedPage() {
     setSearchInput('');
     dispatch(resetFeedFilters());
     if (!isGuest) {
-      reloadAuthFeed();
+      syncFilteredAuthFeed();
     }
   };
 
@@ -989,7 +1119,7 @@ export function FeedPage() {
     const next = selectedPlatforms.filter((item) => item !== platform);
     dispatch(setFeedFilters({ sourceTypes: next }));
     if (!isGuest) {
-      reloadAuthFeed();
+      syncFilteredAuthFeed();
     }
   };
 
@@ -997,7 +1127,7 @@ export function FeedPage() {
     const next = sourceIds.filter((id) => id !== sourceId);
     dispatch(setFeedFilters({ sourceIds: next }));
     if (!isGuest) {
-      reloadAuthFeed();
+      syncFilteredAuthFeed();
     }
   };
 
@@ -1097,6 +1227,8 @@ export function FeedPage() {
   }, [isGuest, cardItems, query, sourceTypes, sourceIds]);
 
   const visibleTotal = isGuest ? displayedItems.length : total;
+  const showInterestsRecalcState =
+    !isGuest && Boolean(authSession) && isInterestsRecalculating;
   const hasAuthInitialRun = !isGuest && Boolean(authSession) && initialRun !== null;
   const showInitialRunActiveBanner = hasAuthInitialRun && isInitialRunActive;
   const showInitialRunTerminalBanner =
@@ -1181,7 +1313,7 @@ export function FeedPage() {
         return 'Обновление уже выполняется';
       case null:
         if (isGuestUnrestricted) {
-          return null;
+          return 'Ограничения на обновление выключены для демонстрации';
         }
         return `Осталось ${validManualRunStatus.daily_runs_remaining} из ${validManualRunStatus.daily_runs_limit} на сегодня`;
     }
@@ -1495,12 +1627,12 @@ export function FeedPage() {
           />
         </form>
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div className="flex flex-nowrap items-center justify-between gap-2 min-w-0">
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-11 min-w-11 shrink-0 gap-2 px-3.5"
+            className="min-h-11 min-w-11 shrink-0 whitespace-nowrap gap-2 px-3.5"
             disabled={isManualRunButtonDisabled}
             onClick={handleTriggerManualRun}
           >
@@ -1524,7 +1656,7 @@ export function FeedPage() {
             </span>
           </Button>
           {manualRunStatusCaption && (
-            <span className="min-w-0 text-caption text-text-muted">
+            <span className="min-w-0 flex-1 text-right text-caption leading-tight text-text-muted">
               {manualRunStatusCaption}
             </span>
           )}
@@ -1629,7 +1761,24 @@ export function FeedPage() {
 
         {renderManualRunBanner()}
 
-        {!isGuest && !isSearchOrFiltered && pendingNewCount > 0 && (
+        {showInterestsRecalcState && (
+          <InfoBanner
+            tone="primary"
+            icon={<Loader2 className="size-[18px] animate-spin" strokeWidth={1.9} />}
+            title="Подстраиваем ленту под новые интересы…"
+            description={
+              interestsRecalculation?.total_units &&
+              interestsRecalculation.total_units > 0
+                ? `Пересчитано ${interestsRecalculation.processed_units} из ${interestsRecalculation.total_units} материалов.`
+                : undefined
+            }
+          />
+        )}
+
+        {!isGuest &&
+          !showInterestsRecalcState &&
+          !isSearchOrFiltered &&
+          pendingNewCount > 0 && (
           <div className="sticky top-2 z-20 flex justify-center">
             <Button
               type="button"
@@ -1648,12 +1797,16 @@ export function FeedPage() {
           </div>
         )}
 
-        {(status === 'loading' ||
-          showInitialRunSkeleton ||
-          showManualRunSkeleton) &&
-          displayedItems.length === 0 && <FeedSkeleton count={4} />}
+        {(showInterestsRecalcState ||
+          ((status === 'loading' ||
+            isBackgroundSyncing ||
+            showInitialRunSkeleton ||
+            showManualRunSkeleton) &&
+            displayedItems.length === 0)) && <FeedSkeleton count={4} />}
 
-        {status === 'failed' && displayedItems.length === 0 && (
+        {!showInterestsRecalcState &&
+          status === 'failed' &&
+          displayedItems.length === 0 && (
           <EmptyState
             variant="error"
             title="Не удалось загрузить ленту"
@@ -1665,7 +1818,8 @@ export function FeedPage() {
           />
         )}
 
-        {displayedItems.map(({ item, targetRef, bookmarked, reaction, hidden }) => (
+        {!showInterestsRecalcState &&
+          displayedItems.map(({ item, targetRef, bookmarked, reaction, hidden }) => (
           <FeedCard
             key={item.id}
             item={item}
@@ -1699,7 +1853,7 @@ export function FeedPage() {
           />
         ))}
 
-        {status === 'loadingMore' && (
+        {!showInterestsRecalcState && status === 'loadingMore' && (
           <div
             className="py-2 text-center text-ui text-text-muted"
             role="status"
@@ -1708,11 +1862,16 @@ export function FeedPage() {
           </div>
         )}
 
-        {!isGuest && hasMore && status === 'succeeded' && (
+        {!showInterestsRecalcState &&
+          !isGuest &&
+          hasMore &&
+          status === 'succeeded' && (
           <div ref={sentinelRef} className="h-px w-full" aria-hidden="true" />
         )}
 
-        {status === 'succeeded' &&
+        {!showInterestsRecalcState &&
+          !isBackgroundSyncing &&
+          status === 'succeeded' &&
           displayedItems.length === 0 &&
           isSearchOrFiltered && (
             <EmptyState
@@ -1736,7 +1895,9 @@ export function FeedPage() {
             />
           )}
 
-        {status === 'succeeded' &&
+        {!showInterestsRecalcState &&
+          !isBackgroundSyncing &&
+          status === 'succeeded' &&
           displayedItems.length === 0 &&
           !isSearchOrFiltered &&
           !showInitialRunActiveBanner &&
@@ -1754,7 +1915,9 @@ export function FeedPage() {
             />
           )}
 
-        {status === 'succeeded' &&
+        {!showInterestsRecalcState &&
+          !isBackgroundSyncing &&
+          status === 'succeeded' &&
           displayedItems.length > 0 &&
           (!hasMore || isGuest) &&
           !isSearchOrFiltered && (

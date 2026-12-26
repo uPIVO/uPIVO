@@ -1,5 +1,6 @@
 """Create a user and check email plus password. Does not guard other APIs."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -23,6 +24,18 @@ from app.models.user_initial_run import UserInitialRun
 from app.models.user_interest import UserInterest
 from app.models.user_item_score import UserItemScore
 from app.models.user_source import UserSource
+from app.schemas.catalog import SourceAttachRequest
+from app.schemas.interest import InterestCreateRequest
+from app.services.source_parsing import parse_source_input
+from app.services.source_verification import GuestIP, verify_and_resolve_source
+from app.services.user_interests import normalize_interest_text
+from app.services.user_sources import (
+    _EXTERNAL_ID_TYPES,
+    _get_or_create_source,
+    _has_health_columns,
+    _identity_from_resolved,
+    _SourceIdentity,
+)
 
 
 class InvalidRegistrationError(ValueError):
@@ -79,6 +92,126 @@ def register_user(session: Session, email: str, password: str) -> User:
         raise DuplicateEmailError(normalized) from None
     session.refresh(user)
     return user
+
+
+def register_user_with_onboarding(
+    session: Session,
+    email: str,
+    password: str,
+    *,
+    sources: Sequence[SourceAttachRequest] | None = None,
+    interests: Sequence[InterestCreateRequest] | None = None,
+    client_ip: str = "unknown",
+) -> User:
+    """Атомарно создаёт пользователя, привязывает источники и интересы в одной транзакции БД.
+
+    Все проверки валидации, SSRF и per-IP rate limit источников выполняются до открытия
+    транзакции записи; при любой ошибке в транзакции выполняется полный rollback.
+    """
+    normalized = _email(email)
+    if not 8 <= len(password) <= 128:
+        raise InvalidRegistrationError("Password must be 8 to 128 characters")
+
+    unique_interests = _normalize_unique_interests(interests or ())
+
+    # Закрываем возможную read-транзакцию до внешних сетевых/SSRF-проверок.
+    if session.in_transaction():
+        session.rollback()
+
+    source_identities = _verify_and_deduplicate_sources(sources or (), client_ip=client_ip)
+    password_hash = hash_password(password)
+    current_time = _now()
+
+    # Вызываем introspection до первой записи, чтобы на SQLite StaticPool не откатить tx.
+    has_health = _has_health_columns(session) if source_identities else False
+
+    try:
+        if session.scalar(select(User.id).where(User.email == normalized)) is not None:
+            session.rollback()
+            raise DuplicateEmailError(normalized)
+
+        user = User(
+            email=normalized,
+            password_hash=password_hash,
+            is_guest=False,
+            created_at=current_time,
+        )
+        session.add(user)
+        session.flush()
+
+        for identity in source_identities:
+            source = _get_or_create_source(session, identity, has_health=has_health)
+            session.add(
+                UserSource(
+                    user_id=user.id,
+                    source_id=source.id,
+                    enabled=True,
+                    created_at=current_time,
+                )
+            )
+
+        for text in unique_interests:
+            session.add(
+                UserInterest(
+                    user_id=user.id,
+                    text=text,
+                    created_at=current_time,
+                )
+            )
+
+        session.commit()
+    except DuplicateEmailError:
+        raise
+    except IntegrityError:
+        session.rollback()
+        if session.scalar(select(User.id).where(User.email == normalized)) is not None:
+            raise DuplicateEmailError(normalized) from None
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+    session.refresh(user)
+    return user
+
+
+def _verify_and_deduplicate_sources(
+    sources: Sequence[SourceAttachRequest],
+    *,
+    client_ip: str,
+) -> list[_SourceIdentity]:
+    actor = GuestIP(client_ip)
+    identities: list[_SourceIdentity] = []
+    seen: set[tuple[str, str]] = set()
+    for item in sources:
+        parsed = parse_source_input(item.url, expected_platform=item.type)
+        resolved = verify_and_resolve_source(parsed, actor=actor)
+        identity = _identity_from_resolved(resolved, custom_name=item.name)
+        dedup_key = _source_dedup_key(identity)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        identities.append(identity)
+    return identities
+
+
+def _source_dedup_key(identity: _SourceIdentity) -> tuple[str, str]:
+    if identity.external_id is not None and identity.type in _EXTERNAL_ID_TYPES:
+        return (identity.type.value, f"ext:{identity.external_id}")
+    return (identity.type.value, f"url:{identity.canonical_url}")
+
+
+def _normalize_unique_interests(interests: Sequence[InterestCreateRequest]) -> list[str]:
+    unique: list[str] = []
+    seen: set[str] = set()
+    for item in interests:
+        cleaned = normalize_interest_text(item.text)
+        folded = cleaned.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        unique.append(cleaned)
+    return unique
 
 
 def upgrade_guest_account(

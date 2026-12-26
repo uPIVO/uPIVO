@@ -112,7 +112,7 @@ describe('Guest onboarding flow', () => {
       ),
     ).toBeInTheDocument();
     const continueButton = screen.getByRole('button', { name: 'Продолжить' });
-    expect(continueButton).toBeDisabled();
+    expect(continueButton).not.toBeDisabled();
     expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     const urlInput = screen.getByLabelText('Ссылка на источник');
@@ -125,7 +125,7 @@ describe('Guest onboarding flow', () => {
       SOURCE_ERROR_MESSAGES.UNSUPPORTED_DOMAIN,
     );
     expect(requestSpy).not.toHaveBeenCalled();
-    expect(continueButton).toBeDisabled();
+    expect(continueButton).toHaveAttribute('aria-disabled', 'true');
 
     await user.clear(urlInput);
     await user.type(urlInput, 'https://t.me/pg_news');
@@ -201,7 +201,9 @@ describe('Guest onboarding flow', () => {
       </Provider>,
     );
 
-    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Продолжить' }),
+    ).toHaveAttribute('aria-disabled', 'true');
     const demoButton = screen.getByRole('button', {
       name: 'Открыть демо без настройки',
     });

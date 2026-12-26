@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_metadata import interests_input_fingerprint
@@ -249,3 +250,108 @@ class UserRelevanceCatalog:
                 for cluster_id in session.scalars(clusters.order_by(ClusterItem.cluster_id))
             )
             return candidates
+
+    def recent_candidate_units(
+        self,
+        user_id: int,
+        *,
+        max_units: int,
+        window_days: int,
+        now: datetime | None = None,
+    ) -> list[ContentUnitRef]:
+        """Возвращает до ``max_units`` свежих единиц за последние ``window_days`` дней.
+
+        Учитываются только включённые источники пользователя (``user_sources.enabled = true``)
+        и единицы с непустой выжимкой; участники кластера возвращаются один раз как кластер.
+        """
+        if max_units <= 0 or window_days <= 0:
+            return []
+        current_time = (
+            _normalize_utc_naive(now)
+            if now is not None
+            else datetime.now(UTC).replace(tzinfo=None)
+        )
+        cutoff = current_time - timedelta(days=window_days)
+
+        with self._session_factory() as session:
+            enabled_sources = (
+                select(UserSource.source_id)
+                .where(UserSource.user_id == user_id, UserSource.enabled.is_(True))
+                .scalar_subquery()
+            )
+            member_cluster = select(ClusterItem.cluster_id).where(
+                ClusterItem.feed_item_id == FeedItem.id
+            )
+            item_freshness = func.coalesce(
+                FeedItem.published_at,
+                FeedItem.collected_at,
+                FeedItem.created_at,
+            )
+            item_stmt = (
+                select(FeedItem.id, item_freshness.label("freshness"))
+                .where(
+                    FeedItem.source_id.in_(enabled_sources),
+                    FeedItem.summary.is_not(None),
+                    func.length(func.trim(FeedItem.summary)) > 0,
+                    ~member_cluster.exists(),
+                    item_freshness >= cutoff,
+                )
+                .order_by(item_freshness.desc(), FeedItem.id.desc())
+                .limit(max_units)
+            )
+            cluster_freshness = func.coalesce(
+                func.max(item_freshness),
+                ContentCluster.created_at,
+            )
+            cluster_stmt = (
+                select(ContentCluster.id, cluster_freshness.label("freshness"))
+                .join(ClusterItem, ClusterItem.cluster_id == ContentCluster.id)
+                .join(FeedItem, FeedItem.id == ClusterItem.feed_item_id)
+                .where(
+                    FeedItem.source_id.in_(enabled_sources),
+                    ContentCluster.summary.is_not(None),
+                    func.length(func.trim(ContentCluster.summary)) > 0,
+                )
+                .group_by(ContentCluster.id, ContentCluster.created_at)
+                .having(cluster_freshness >= cutoff)
+                .order_by(cluster_freshness.desc(), ContentCluster.id.desc())
+                .limit(max_units)
+            )
+
+            ranked: list[tuple[datetime, int, ContentUnitRef]] = []
+            for unit_id, freshness in session.execute(item_stmt).all():
+                ranked.append(
+                    (
+                        _coerce_datetime(freshness),
+                        int(unit_id),
+                        ContentUnitRef(kind="feed_item", unit_id=int(unit_id)),
+                    )
+                )
+            for cluster_id, freshness in session.execute(cluster_stmt).all():
+                ranked.append(
+                    (
+                        _coerce_datetime(freshness),
+                        int(cluster_id),
+                        ContentUnitRef(kind="cluster", unit_id=int(cluster_id)),
+                    )
+                )
+
+            ranked.sort(key=lambda entry: (entry[0], entry[1], entry[2].kind), reverse=True)
+            return [entry[2] for entry in ranked[:max_units]]
+
+
+def _normalize_utc_naive(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _coerce_datetime(value: datetime | str | None) -> datetime:
+    if isinstance(value, datetime):
+        return _normalize_utc_naive(value)
+    if isinstance(value, str):
+        try:
+            return _normalize_utc_naive(datetime.fromisoformat(value.replace("Z", "+00:00")))
+        except ValueError:
+            pass
+    return datetime.min

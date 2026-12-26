@@ -28,8 +28,10 @@ import type {
   ChangePasswordRequest,
   GuestOnboardingCompleteRequest,
   InitialRunStatusResponse,
+  InterestCreateRequest,
   LoginRequest,
   RegisterRequest,
+  SourceAttachRequest,
   UserSession,
 } from '../types/api';
 import {
@@ -272,6 +274,85 @@ export const registerThunk = createAsyncThunk<
         return rejectWithValue({
           status: err.status,
           message: err.detail,
+        });
+      }
+      return rejectWithValue({
+        message: 'Не удалось создать аккаунт. Попробуйте ещё раз.',
+      });
+    }
+  },
+);
+
+export interface CompleteDeferredRegistrationArgs {
+  email: string;
+  password: string;
+  sources: SourceAttachRequest[];
+  interests: InterestCreateRequest[];
+}
+
+export interface CompleteDeferredRegistrationResult {
+  session: UserSession;
+  initialRun: InitialRunStatusResponse | null;
+}
+
+export interface CompleteDeferredRegistrationReject {
+  field?: LoginField;
+  message: string;
+  status?: number;
+  retryAfterSeconds?: number;
+}
+
+export const completeDeferredRegistrationThunk = createAsyncThunk<
+  CompleteDeferredRegistrationResult,
+  CompleteDeferredRegistrationArgs,
+  { rejectValue: CompleteDeferredRegistrationReject }
+>(
+  'auth/completeDeferredRegistration',
+  async (payload, { rejectWithValue, signal }) => {
+    clearLegacySessionStorage();
+    clearOfflineFeedCache();
+    try {
+      const response = await registerRequest(
+        {
+          email: payload.email.trim(),
+          password: payload.password,
+          sources: payload.sources,
+          interests: payload.interests,
+          complete_onboarding: true,
+        },
+        signal,
+      );
+      clearLiveGuestHint();
+      discardGuestDraft();
+      return {
+        session: {
+          userId: response.id,
+          email: response.email,
+          isGuest: Boolean(response.is_guest ?? false),
+          guestUnrestrictedMode: false,
+        },
+        initialRun: response.initial_run ?? null,
+      };
+    } catch (err: unknown) {
+      if (isAbortError(err)) {
+        throw err;
+      }
+      if (err instanceof ApiError) {
+        if (err.status === 409) {
+          const localizedMessage =
+            err.detail === 'Email already registered' || !err.detail
+              ? 'Аккаунт с такой почтой уже зарегистрирован'
+              : err.detail;
+          return rejectWithValue({
+            field: 'email',
+            status: 409,
+            message: localizedMessage,
+          });
+        }
+        return rejectWithValue({
+          status: err.status,
+          message: err.detail,
+          retryAfterSeconds: err.retryAfterSeconds,
         });
       }
       return rejectWithValue({
@@ -632,6 +713,39 @@ const authSlice = createSlice({
           'Не удалось создать аккаунт. Попробуйте ещё раз.';
         state.errorField = action.payload?.field ?? null;
         state.partialSignup = Boolean(action.payload?.partialSignup);
+      })
+      .addCase(completeDeferredRegistrationThunk.pending, (state) => {
+        state.status = 'loading';
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
+      })
+      .addCase(completeDeferredRegistrationThunk.fulfilled, (state, action) => {
+        state.status = 'idle';
+        state.session = action.payload.session;
+        state.mode = 'authenticated';
+        state.initStatus = 'ready';
+        state.initError = null;
+        state.error = null;
+        state.errorField = null;
+        state.partialSignup = false;
+        state.sessionNotice = null;
+        state.sessionExpiredFlag = false;
+        state.guestExpiredNotice = null;
+      })
+      .addCase(completeDeferredRegistrationThunk.rejected, (state, action) => {
+        if (action.meta.aborted) {
+          state.status = 'idle';
+          return;
+        }
+        state.status = 'error';
+        state.error =
+          action.payload?.message ??
+          'Не удалось создать аккаунт. Попробуйте ещё раз.';
+        state.errorField = action.payload?.field ?? null;
       })
       .addCase(completeGuestOnboardingThunk.pending, (state) => {
         state.status = 'loading';

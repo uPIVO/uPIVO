@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -18,7 +19,11 @@ from sqlalchemy.orm import Session
 from app.ai.repository import ContentUnitAnalysisRepository
 from app.models.user import User
 from app.models.user_interest import UserInterest
-from app.schemas.interest import InterestResponse
+from app.schemas.interest import (
+    InterestReplaceResponse,
+    InterestResponse,
+    InterestsRecalculationStatusResponse,
+)
 from app.services.users import require_user
 
 
@@ -84,7 +89,7 @@ def create_interest(session: Session, user_id: int, text: str) -> InterestRespon
         raise DuplicateInterestError(cleaned) from None
     _invalidate_scores(session, user_id)
     _commit(session)
-    _notify_change(user_id)
+    _notify_change(user_id, has_interests=True)
     return _response(interest)
 
 
@@ -114,7 +119,7 @@ def update_interest(
         raise DuplicateInterestError(cleaned) from None
     _invalidate_scores(session, user_id)
     _commit(session)
-    _notify_change(user_id)
+    _notify_change(user_id, has_interests=True)
     return _response(interest)
 
 
@@ -125,9 +130,100 @@ def delete_interest(session: Session, user_id: int, interest_id: int) -> None:
     interest = _require_interest(session, user_id, interest_id)
     session.delete(interest)
     session.flush()
+    has_remaining = bool(read_interest_texts(session, user_id))
     _invalidate_scores(session, user_id)
     _commit(session)
-    _notify_change(user_id)
+    _notify_change(user_id, has_interests=has_remaining)
+
+
+def replace_interests(
+    session: Session, user_id: int, texts: Sequence[str]
+) -> InterestReplaceResponse:
+    """Атомарно заменяет весь список интересов пользователя и запускает один цикл пересчёта."""
+    from app.services.user_relevance import (
+        get_interests_recalculation_status,
+        trigger_interests_recalculation,
+    )
+
+    require_user(session, user_id)
+    desired: list[str] = []
+    seen_folded: set[str] = set()
+    for raw_text in texts:
+        cleaned = normalize_interest_text(raw_text)
+        folded = cleaned.casefold()
+        if folded in seen_folded:
+            continue
+        seen_folded.add(folded)
+        desired.append(cleaned)
+
+    _lock_user(session, user_id)
+    existing = list(
+        session.scalars(
+            select(UserInterest)
+            .where(UserInterest.user_id == user_id)
+            .order_by(UserInterest.id)
+        )
+    )
+    if [row.text for row in existing] == desired:
+        current = get_interests_recalculation_status(user_id)
+        recalculation = (
+            current
+            if current.status in ("queued", "running")
+            else InterestsRecalculationStatusResponse(
+                status="idle",
+                generation=current.generation,
+                total_units=0,
+                processed_units=0,
+                failed_units=0,
+                retry_after_seconds=None,
+                message=None,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        return InterestReplaceResponse(
+            interests=[_response(row) for row in existing],
+            recalculation=recalculation,
+        )
+
+    desired_by_folded = {item.casefold(): item for item in desired}
+    existing_by_folded: dict[str, UserInterest] = {}
+    now = _now()
+    for row in existing:
+        folded = row.text.casefold()
+        if folded not in desired_by_folded:
+            session.delete(row)
+        else:
+            existing_by_folded[folded] = row
+            target_text = desired_by_folded[folded]
+            if row.text != target_text:
+                row.text = target_text
+                row.updated_at = now
+
+    session.flush()
+
+    for item in desired:
+        folded = item.casefold()
+        if folded not in existing_by_folded:
+            session.add(UserInterest(user_id=user_id, text=item, created_at=now))
+
+    session.flush()
+    _invalidate_scores(session, user_id)
+    _commit(session)
+
+    saved_rows = list(
+        session.scalars(
+            select(UserInterest)
+            .where(UserInterest.user_id == user_id)
+            .order_by(UserInterest.id)
+        )
+    )
+    recalculation = trigger_interests_recalculation(
+        user_id, has_interests=bool(saved_rows)
+    )
+    return InterestReplaceResponse(
+        interests=[_response(row) for row in saved_rows],
+        recalculation=recalculation,
+    )
 
 
 def _require_interest(session: Session, user_id: int, interest_id: int) -> UserInterest:
@@ -169,10 +265,10 @@ def _invalidate_scores(session: Session, user_id: int) -> None:
     ContentUnitAnalysisRepository().invalidate_user_relevance(session, user_id=user_id)
 
 
-def _notify_change(user_id: int) -> None:
+def _notify_change(user_id: int, *, has_interests: bool = True) -> None:
     from app.services.user_relevance import notify_interests_changed
 
-    notify_interests_changed(user_id)
+    notify_interests_changed(user_id, has_interests=has_interests)
 
 
 def _response(interest: UserInterest) -> InterestResponse:

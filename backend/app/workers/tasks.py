@@ -104,10 +104,18 @@ def score_content_unit_for_eligible_users_task(
 
 
 @celery_app.task(name="relevance.recalculate_user")
-def recalculate_user_task(user_id: int) -> list[dict[str, Any]]:
-    """Пересчитать только непросмотренные единицы пользователя."""
-    selected = build_default_service().recalculate_unviewed_for_user(user_id)
-    return [{"kind": ref.kind, "unit_id": ref.unit_id} for ref in selected]
+def recalculate_user_task(
+    user_id: int, generation: int | None = None
+) -> dict[str, Any] | list[dict[str, Any]]:
+    """Пересчитать актуальное окно релевантности пользователя (или legacy-непросмотренное)."""
+    service = build_default_service()
+    if generation is None:
+        selected = service.recalculate_unviewed_for_user(user_id)
+        return [{"kind": ref.kind, "unit_id": ref.unit_id} for ref in selected]
+    status = asyncio.run(
+        service.recalculate_recent_window_for_user(user_id, generation=generation)
+    )
+    return status.model_dump(mode="json")
 
 
 @celery_app.task(name="relevance.recalculate_user_source")

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Check, Link2, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, Link2, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, isAbortError } from '@/api/client';
 import { previewSource } from '@/api/sourcesApi';
@@ -22,8 +22,14 @@ import {
 import { useAppDispatch, useAppSelector } from '@/store';
 import { enterDemoMode, exitDemoMode } from '@/store/authSlice';
 import {
+  addDraftSource,
+  removeDraftSource,
+} from '@/store/onboardingDraftSlice';
+import {
   selectAuthMode,
   selectAuthSession,
+  selectIsDeferredRegistrationActive,
+  selectOnboardingDraftSources,
   selectSourcesItems,
 } from '@/store/selectors';
 import {
@@ -55,13 +61,18 @@ export function OnboardingSourcesPage() {
   const session = useAppSelector(selectAuthSession);
   const authMode = useAppSelector(selectAuthMode);
   const authSources = useAppSelector(selectSourcesItems);
-  const isGuest = !session;
+  const isDeferredRegistration = useAppSelector(
+    selectIsDeferredRegistrationActive,
+  );
+  const draftSources = useAppSelector(selectOnboardingDraftSources);
+  const isGuestOnboarding = !session && !isDeferredRegistration;
 
   const [guestSources, setGuestSources] = useState<GuestSource[]>(() =>
-    isGuest ? loadGuestState().sources : [],
+    isGuestOnboarding ? loadGuestState().sources : [],
   );
   const [urlInput, setUrlInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [continueError, setContinueError] = useState<string | null>(null);
   const [disabledDuplicateId, setDisabledDuplicateId] = useState<number | null>(
     null,
   );
@@ -93,30 +104,38 @@ export function OnboardingSourcesPage() {
   }, [authMode, dispatch]);
 
   useEffect(() => {
-    if (isGuest) {
+    if (!session) {
       return;
     }
     const promise = dispatch(loadSourcesThunk());
     return () => {
       promise.abort();
     };
-  }, [dispatch, isGuest]);
+  }, [dispatch, session]);
 
-  const items: DisplaySourceItem[] = isGuest
-    ? guestSources.map((source) => ({
-        id: source.id,
+  const items: DisplaySourceItem[] = isDeferredRegistration
+    ? draftSources.map((source, index) => ({
+        id: -(index + 1),
         name: source.name,
         url: source.url,
         type: source.type,
-        enabled: source.enabled,
+        enabled: true,
       }))
-    : authSources.map((source) => ({
-        id: source.source_id,
-        name: source.name,
-        url: source.canonical_url,
-        type: source.type,
-        enabled: source.enabled,
-      }));
+    : isGuestOnboarding
+      ? guestSources.map((source) => ({
+          id: source.id,
+          name: source.name,
+          url: source.url,
+          type: source.type,
+          enabled: source.enabled,
+        }))
+      : authSources.map((source) => ({
+          id: source.source_id,
+          name: source.name,
+          url: source.canonical_url,
+          type: source.type,
+          enabled: source.enabled,
+        }));
 
   const handleAdd = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -146,7 +165,28 @@ export function OnboardingSourcesPage() {
         return;
       }
 
-      if (isGuest) {
+      if (isDeferredRegistration) {
+        const canonicalKey = preview.canonical_url.trim().toLowerCase();
+        const duplicate = draftSources.some(
+          (source) => source.url.trim().toLowerCase() === canonicalKey,
+        );
+        if (duplicate) {
+          setError('Вы уже подписаны на этот источник');
+          return;
+        }
+        dispatch(
+          addDraftSource({
+            type: preview.platform,
+            url: preview.canonical_url,
+            name: preview.name,
+          }),
+        );
+        setUrlInput('');
+        setContinueError(null);
+        return;
+      }
+
+      if (isGuestOnboarding) {
         const duplicate = findGuestSourceDuplicate(
           preview.platform,
           preview.canonical_url,
@@ -170,6 +210,7 @@ export function OnboardingSourcesPage() {
         );
         setGuestSources(loadGuestState().sources);
         setUrlInput('');
+        setContinueError(null);
         return;
       }
 
@@ -185,6 +226,7 @@ export function OnboardingSourcesPage() {
       }
       if (addSourceThunk.fulfilled.match(result)) {
         setUrlInput('');
+        setContinueError(null);
       } else if (!result.meta.aborted) {
         const payload = result.payload;
         setError(payload?.message ?? 'Не удалось добавить источник');
@@ -221,7 +263,7 @@ export function OnboardingSourcesPage() {
       return;
     }
 
-    if (isGuest) {
+    if (isGuestOnboarding) {
       const updated = updateGuestSourceLink(disabledDuplicateId, {
         enabled: true,
       });
@@ -229,6 +271,7 @@ export function OnboardingSourcesPage() {
         setGuestSources(loadGuestState().sources);
       }
       setError(null);
+      setContinueError(null);
       setDisabledDuplicateId(null);
       setUrlInput('');
       return;
@@ -257,22 +300,39 @@ export function OnboardingSourcesPage() {
     }
   };
 
-  const handleRemove = async (itemId: number) => {
+  const handleRemove = async (item: DisplaySourceItem) => {
     setError(null);
     setDisabledDuplicateId(null);
-    if (isGuest) {
+    if (isDeferredRegistration) {
+      dispatch(removeDraftSource(item.url));
+      return;
+    }
+    if (isGuestOnboarding) {
       const nextState = updateGuestState((current) => ({
         ...current,
-        sources: current.sources.filter((source) => source.id !== itemId),
+        sources: current.sources.filter((source) => source.id !== item.id),
       }));
       setGuestSources(nextState.sources);
       return;
     }
 
-    const result = await dispatch(deleteSourceThunk(itemId));
+    const result = await dispatch(deleteSourceThunk(item.id));
     if (deleteSourceThunk.rejected.match(result) && !result.meta.aborted) {
       setError(result.payload ?? 'Не удалось удалить источник');
     }
+  };
+
+  const handleContinue = () => {
+    if (submitting) {
+      return;
+    }
+    if (items.length === 0) {
+      setContinueError('Добавьте хотя бы один источник, чтобы продолжить');
+      document.getElementById('onboarding-source-url')?.focus();
+      return;
+    }
+    setContinueError(null);
+    navigate('/onboarding/interests');
   };
 
   return (
@@ -280,16 +340,16 @@ export function OnboardingSourcesPage() {
       <TopBar
         variant="back"
         title="Источники"
-        onBack={() => navigate(isGuest ? '/' : '/register')}
+        onBack={() => navigate(isGuestOnboarding ? '/' : '/register')}
       />
 
       <main className="flex flex-1 flex-col gap-4 p-4">
         <div className="flex flex-col gap-2">
           <span className="text-caption-medium text-text-secondary">
-            {isGuest ? 'Шаг 1 из 2' : 'Шаг 2 из 3'}
+            {isGuestOnboarding ? 'Шаг 1 из 2' : 'Шаг 2 из 3'}
           </span>
           <div className="flex items-center gap-1.5" aria-hidden="true">
-            {isGuest ? (
+            {isGuestOnboarding ? (
               <>
                 <span className="h-[3px] flex-1 rounded-full bg-text-primary" />
                 <span className="h-[3px] flex-1 rounded-full bg-surface-muted" />
@@ -347,8 +407,9 @@ export function OnboardingSourcesPage() {
           )}
           <Button
             type="submit"
+            variant="secondaryAccent"
             disabled={submitting || enablingDuplicate}
-            className="h-12 min-h-11 w-full rounded-button border-0 bg-surface-subtle px-4 text-body-semibold text-text-primary shadow-none hover:bg-surface-muted"
+            className="h-12 min-h-11 w-full rounded-button px-4 text-body-semibold"
           >
             {submitting ? 'Проверяем…' : 'Добавить источник'}
           </Button>
@@ -398,7 +459,7 @@ export function OnboardingSourcesPage() {
                     variant="ghost"
                     size="icon"
                     onClick={() => {
-                      void handleRemove(item.id);
+                      void handleRemove(item);
                     }}
                     aria-label={`Удалить источник ${item.name}`}
                     className="size-11 shrink-0 rounded-input text-text-secondary hover:bg-surface-danger hover:text-status-danger"
@@ -412,20 +473,34 @@ export function OnboardingSourcesPage() {
         </section>
 
         <div className="mt-auto flex flex-col gap-2 pt-2 pb-1">
+          {continueError && items.length === 0 && (
+            <span
+              role="alert"
+              className="inline-flex items-center gap-1.5 text-caption-medium text-status-danger"
+            >
+              <AlertCircle
+                className="size-3.5 shrink-0"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+              <span>{continueError}</span>
+            </span>
+          )}
           <Button
             type="button"
-            disabled={items.length === 0 || submitting}
+            variant="primary"
+            disabled={submitting}
             aria-disabled={items.length === 0 || submitting}
-            className="h-[52px] min-h-11 w-full rounded-button bg-action-primary px-6 text-body-semibold text-text-on-action hover:bg-action-primary-pressed disabled:opacity-50"
-            onClick={() => navigate('/onboarding/interests')}
+            className="h-[52px] min-h-11 w-full rounded-button px-6 text-body-semibold disabled:opacity-50"
+            onClick={handleContinue}
           >
             Продолжить
           </Button>
-          {isGuest && (
+          {isGuestOnboarding && (
             <Button
               type="button"
-              variant="outline"
-              className="h-12 min-h-11 w-full rounded-button border-border-strong bg-surface-elevated px-6 text-body-semibold text-text-primary shadow-none hover:bg-surface-subtle"
+              variant="neutral"
+              className="h-12 min-h-11 w-full rounded-button px-6 text-body-semibold"
               onClick={() => {
                 dispatch(enterDemoMode());
                 navigate('/feed', { replace: true });

@@ -56,6 +56,8 @@ export const selectFontSizePx = (state: RootState) => state.ui.fontSizePx;
 export const selectFeedItems = (state: RootState) => state.feed.items;
 export const selectFeedTotal = (state: RootState) => state.feed.total;
 export const selectFeedStatus = (state: RootState) => state.feed.status;
+export const selectFeedIsBackgroundSyncing = (state: RootState) =>
+  state.feed.isBackgroundSyncing;
 export const selectFeedError = (state: RootState) => state.feed.error;
 export const selectFeedHasMore = (state: RootState) => state.feed.hasMore;
 export const selectFeedScrollY = (state: RootState) => state.feed.scrollY;
@@ -222,6 +224,13 @@ export const selectInterestsItems = (state: RootState) => state.interests.items;
 export const selectInterestsLoading = (state: RootState) =>
   state.interests.loading;
 export const selectInterestsError = (state: RootState) => state.interests.error;
+export const selectInterestsRecalculation = (state: RootState) =>
+  state.interests.recalculation;
+export const selectIsInterestsRecalculating = createSelector(
+  [selectInterestsRecalculation],
+  (recalculation): boolean =>
+    recalculation?.status === 'queued' || recalculation?.status === 'running',
+);
 
 /* --- Onboarding (Initial Run) --- */
 export const selectInitialRun = (state: RootState) => state.onboarding.run;
@@ -255,4 +264,34 @@ export const selectIsInitialRunBannerDismissed = createSelector(
   [selectInitialRunDismissKey, selectInitialRunDismissedKey],
   (currentKey, dismissedKey): boolean =>
     currentKey !== null && currentKey === dismissedKey,
+);
+
+/* --- Onboarding Register Draft --- */
+export const selectOnboardingDraftIsRegistrationFlow = (state: RootState) =>
+  state.onboardingDraft.isRegistrationFlow;
+export const selectOnboardingDraftEmail = (state: RootState) =>
+  state.onboardingDraft.email;
+export const selectOnboardingDraftPassword = (state: RootState) =>
+  state.onboardingDraft.password;
+export const selectOnboardingDraftConfirmPassword = (state: RootState) =>
+  state.onboardingDraft.confirmPassword;
+export const selectOnboardingDraftAcceptedTerms = (state: RootState) =>
+  state.onboardingDraft.acceptedTerms;
+export const selectOnboardingDraftAcceptedPrivacy = (state: RootState) =>
+  state.onboardingDraft.acceptedPrivacy;
+export const selectOnboardingDraftSources = (state: RootState) =>
+  state.onboardingDraft.sources;
+export const selectOnboardingDraftInterests = (state: RootState) =>
+  state.onboardingDraft.interests;
+
+export const selectIsDeferredRegistrationActive = createSelector(
+  [
+    selectAuthSession,
+    selectOnboardingDraftIsRegistrationFlow,
+    selectOnboardingDraftSources,
+    selectOnboardingDraftInterests,
+  ],
+  (session, isRegistrationFlow, sources, interests): boolean =>
+    !session &&
+    (isRegistrationFlow || sources.length > 0 || interests.length > 0),
 );

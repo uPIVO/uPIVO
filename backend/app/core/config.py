@@ -79,6 +79,13 @@ class Settings(BaseSettings):
     summary_feed_lead_max_chars: int = Field(default=350, ge=100, le=2000)
     personal_relevance_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     enrichment_status_ttl_seconds: int = Field(default=600, gt=0)
+    # Ограниченный асинхронный пересчёт релевантности при изменении интересов (012).
+    interests_recalc_window_days: int = Field(default=7, gt=0)
+    interests_recalc_max_units: int = Field(default=40, gt=0)
+    interests_recalc_concurrency: int = Field(default=4, gt=0)
+    interests_recalc_rate_limit_count: int = Field(default=5, gt=0)
+    interests_recalc_rate_limit_window_seconds: int = Field(default=300, gt=0)
+    interests_recalc_status_ttl_seconds: int = Field(default=600, gt=0)
     db_pool_size: int = Field(default=10, gt=0)
     db_max_overflow: int = Field(default=20, ge=0)
     importance_provider: str = "typesafe"

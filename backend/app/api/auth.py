@@ -1,12 +1,15 @@
 """Маршруты регистрации, входа, апгрейда гостя, проверки текущей сессии и выхода."""
 
+import logging
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from app.api.onboarding import get_task_dispatcher
 from app.auth.tokens import issue_token
 from app.core.auth import (
     authenticate_request,
@@ -16,6 +19,7 @@ from app.core.auth import (
     security,
     set_auth_cookie,
 )
+from app.core.client_ip import extract_client_ip
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.user import User
@@ -27,6 +31,7 @@ from app.schemas.auth import (
     RegisteredUser,
     RegisterRequest,
 )
+from app.schemas.onboarding import InitialRunStatusResponse, resolve_initial_run_message
 from app.services.auth import (
     DuplicateEmailError,
     GuestPasswordChangeError,
@@ -40,9 +45,20 @@ from app.services.auth import (
     delete_user_account,
     login_user,
     register_user,
+    register_user_with_onboarding,
     upgrade_guest_account,
 )
+from app.services.onboarding_initial_run import TaskDispatcher, complete_onboarding
+from app.services.source_parsing import SourceParsingError
+from app.services.source_verification import (
+    SourceRateLimitError,
+    SourceVerificationNotFoundError,
+    SourceVerificationUnavailableError,
+)
+from app.services.user_interests import InvalidInterestError
+from app.services.user_sources import InvalidSourceAttachError
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
@@ -56,6 +72,33 @@ def _raise_http(exc: Exception) -> None:
     raise exc
 
 
+def _dispatch_failed_fallback(
+    settings: Settings,
+    *,
+    sources_total: int,
+) -> InitialRunStatusResponse:
+    now = datetime.now(UTC)
+    max_retries = settings.onboarding_initial_run_max_manual_retries
+    return InitialRunStatusResponse(
+        status="failed",
+        is_active=False,
+        generation=1,
+        sources_total=sources_total,
+        sources_processed=0,
+        sources_failed=0,
+        items_collected=0,
+        items_analyzed=0,
+        items_reused=0,
+        reason_code="dispatch_failed",
+        message=resolve_initial_run_message("failed", "dispatch_failed"),
+        can_retry=max_retries > 0,
+        manual_retries_used=0,
+        manual_retries_remaining=max_retries,
+        completed_at=now,
+        updated_at=now,
+    )
+
+
 @router.post(
     "/register",
     response_model=RegisteredUser,
@@ -63,20 +106,104 @@ def _raise_http(exc: Exception) -> None:
     summary="Регистрация",
     description=(
         "Создаёт users по email и паролю. В базе хранится только password_hash. "
-        "Повторный email — 409."
+        "При передаче sources/interests или complete_onboarding=true атомарно "
+        "привязывает источники и интересы в одной транзакции, затем выдаёт "
+        "HttpOnly cookie и запускает первичную синхронизацию. Повторный email — 409."
     ),
 )
 def post_register(
     payload: RegisterRequest,
+    request: Request,
+    response: Response,
     session: Annotated[Session, Depends(get_db)],
-) -> RegisteredUser:
+    settings: Annotated[Settings, Depends(get_settings)],
+    dispatcher: Annotated[TaskDispatcher, Depends(get_task_dispatcher)],
+) -> RegisteredUser | JSONResponse:
+    has_onboarding_payload = (
+        payload.sources is not None
+        or payload.interests is not None
+        or payload.complete_onboarding
+    )
     try:
-        user = register_user(session, payload.email, payload.password)
+        if has_onboarding_payload:
+            client_ip = extract_client_ip(request, settings.resolved_trusted_proxy_cidrs)
+            user = register_user_with_onboarding(
+                session,
+                payload.email,
+                payload.password,
+                sources=payload.sources,
+                interests=payload.interests,
+                client_ip=client_ip,
+            )
+        else:
+            user = register_user(session, payload.email, payload.password)
     except (DuplicateEmailError, InvalidRegistrationError) as exc:
         _raise_http(exc)
         raise
+    except SourceRateLimitError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+            content={
+                "detail": str(exc),
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+        )
+    except (
+        InvalidSourceAttachError,
+        InvalidInterestError,
+        SourceParsingError,
+        SourceVerificationNotFoundError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SourceVerificationUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
     assert user.email is not None
-    return RegisteredUser(id=user.id, email=user.email, created_at=user.created_at)
+    if not payload.complete_onboarding:
+        return RegisteredUser(id=user.id, email=user.email, created_at=user.created_at)
+
+    token = issue_token(
+        user_id=user.id,
+        secret=get_auth_secret(),
+        ttl_seconds=settings.auth_token_ttl_seconds,
+    )
+    set_auth_cookie(
+        response,
+        token,
+        ttl_seconds=settings.auth_token_ttl_seconds,
+        settings=settings,
+    )
+    try:
+        action = complete_onboarding(
+            session,
+            user.id,
+            settings=settings,
+            dispatcher=dispatcher,
+        )
+        initial_run = action.response
+    except Exception:
+        logger.warning(
+            "Сбой постановки первичного запуска после регистрации user_id=%s",
+            user.id,
+            exc_info=True,
+        )
+        initial_run = _dispatch_failed_fallback(
+            settings,
+            sources_total=len(payload.sources or ()),
+        )
+    return RegisteredUser(
+        id=user.id,
+        email=user.email,
+        created_at=user.created_at,
+        token=token,
+        token_type="bearer",
+        is_guest=False,
+        initial_run=initial_run,
+    )
 
 
 @router.post(
