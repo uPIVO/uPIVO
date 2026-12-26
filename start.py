@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -90,11 +91,98 @@ def ensure_auth_token_secret(env_path: Path):
         print("Сгенерирован AUTH_TOKEN_SECRET в .env.", flush=True)
 
 
-def ensure_env():
-    env = ROOT / ".env"
+def _find_primary_checkout_env(root: Path) -> Path | None:
+    """Если root — git worktree, возвращает путь к .env основного checkout (если он есть)."""
+    if not (root / ".git").is_file():
+        return None
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        result = subprocess.run(
+            [git, "-C", str(root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    raw_dir = result.stdout.strip()
+    if not raw_dir:
+        return None
+    common_dir = Path(raw_dir)
+    if not common_dir.is_absolute():
+        common_dir = (root / common_dir).resolve()
+    else:
+        common_dir = common_dir.resolve()
+    primary_root = common_dir.parent
+    primary_env = primary_root / ".env"
+    if primary_root != root.resolve() and primary_env.is_file():
+        return primary_env
+    return None
+
+
+def _parse_env_keys(content: str) -> set[str]:
+    keys: set[str] = set()
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key:
+            keys.add(key)
+    return keys
+
+
+def merge_missing_env_keys(env_path: Path, example_path: Path) -> list[str]:
+    """Дописывает отсутствующие ключи из .env.example в .env, не трогая существующие."""
+    if not example_path.is_file():
+        return []
+    env_content = env_path.read_text(encoding="utf-8")
+    existing_keys = _parse_env_keys(env_content)
+    added_keys: list[str] = []
+    lines_to_append: list[str] = []
+
+    for line in example_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key and key not in existing_keys:
+            added_keys.append(key)
+            existing_keys.add(key)
+            lines_to_append.append(line.rstrip("\r\n"))
+
+    if not lines_to_append:
+        return []
+
+    prefix = env_content
+    if prefix and not prefix.endswith(("\n", "\r\n")):
+        prefix += "\n"
+    env_path.write_text(prefix + "\n".join(lines_to_append) + "\n", encoding="utf-8")
+    return added_keys
+
+
+def ensure_env(root: Path = ROOT):
+    env = root / ".env"
+    example = root / ".env.example"
     if not env.exists():
-        shutil.copyfile(ROOT / ".env.example", env)
-        print("Создан .env из .env.example.", flush=True)
+        primary_env = _find_primary_checkout_env(root)
+        if primary_env is not None:
+            shutil.copyfile(primary_env, env)
+            print(f"Создан .env из основного репозитория ({primary_env}).", flush=True)
+        else:
+            shutil.copyfile(example, env)
+            print("Создан .env из .env.example.", flush=True)
+    added_keys = merge_missing_env_keys(env, example)
+    if added_keys:
+        print(
+            f"В .env добавлены новые ключи из .env.example: {', '.join(added_keys)}.",
+            flush=True,
+        )
     ensure_auth_token_secret(env)
 
 
@@ -181,11 +269,13 @@ def serve(*, with_frontend=True, with_worker=True):
     if npm:
         ensure_frontend_dependencies(npm)
 
+    worker_log_path = Path(tempfile.gettempdir()) / "upivo-celery-worker.log"
+
     print(f"\nSwagger:  http://localhost:{port}/docs", flush=True)
     if npm:
         print("Frontend: http://localhost:5173", flush=True)
     if with_worker:
-        print("Celery:   worker запущен (фоновый сбор и пересчёт интересов)", flush=True)
+        print(f"Celery:   worker запущен (логи: {worker_log_path})", flush=True)
     print("Остановка сервисов: Ctrl+C.", flush=True)
     print("Остановка БД и Redis: python start.py --stop", flush=True)
 
@@ -208,6 +298,8 @@ def serve(*, with_frontend=True, with_worker=True):
         "app.workers.celery_app:celery_app",
         "worker",
         "--loglevel=INFO",
+        "--logfile",
+        str(worker_log_path),
         "--pool=solo" if os.name == "nt" else "--concurrency=2",
     ]
     if not npm and not with_worker:
@@ -225,7 +317,14 @@ def serve(*, with_frontend=True, with_worker=True):
         api_proc = subprocess.Popen(api_cmd, cwd=BACKEND)
         procs.append(api_proc)
         if with_worker:
-            procs.append(subprocess.Popen(worker_cmd, cwd=BACKEND))
+            procs.append(
+                subprocess.Popen(
+                    worker_cmd,
+                    cwd=BACKEND,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            )
         if npm:
             procs.append(subprocess.Popen([npm, "run", "dev"], cwd=FRONTEND))
         api_proc.wait()
