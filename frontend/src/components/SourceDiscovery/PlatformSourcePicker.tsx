@@ -309,8 +309,12 @@ export function PlatformSourcePicker({
   useEffect(() => {
     if (!open) {
       setActiveTelegramTab('catalog');
+      return;
     }
-  }, [open, platform]);
+    if (platform === 'telegram' && importSession) {
+      setActiveTelegramTab('account');
+    }
+  }, [open, platform, importSession]);
 
   useEffect(() => {
     if (isFirstRenderRef.current) {
@@ -438,6 +442,7 @@ export function PlatformSourcePicker({
               type="button"
               onClick={() => {
                 setLocalQuery('');
+                setActiveTelegramTab('catalog');
                 onClearImportSession();
               }}
               className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-input px-2.5 text-caption-semibold text-text-secondary transition-colors hover:bg-surface-subtle hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
@@ -482,7 +487,15 @@ export function PlatformSourcePicker({
             title="Подписок не найдено"
             description="Не найдено публичных каналов для импорта. Вы можете найти нужные через поиск."
             actionLabel={onClearImportSession ? 'Перейти к поиску' : undefined}
-            onAction={onClearImportSession}
+            onAction={
+              onClearImportSession
+                ? () => {
+                    setLocalQuery('');
+                    setActiveTelegramTab('catalog');
+                    onClearImportSession();
+                  }
+                : undefined
+            }
           />
         ) : filteredImportCandidates.length === 0 ? (
           <EmptyState

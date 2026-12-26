@@ -63,6 +63,7 @@ describe('TelegramAccountImportPanel', () => {
     const codeInput = await screen.findByLabelText('Код из Telegram');
     expect(codeInput).toHaveAttribute('inputmode', 'numeric');
     expect(codeInput).toHaveAttribute('autocomplete', 'one-time-code');
+    expect(codeInput).toHaveAttribute('placeholder', '123456');
 
     fireEvent.change(codeInput, { target: { value: '12345' } });
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));

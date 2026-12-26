@@ -182,4 +182,350 @@ describe('usePlatformDiscovery', () => {
     );
     expect(capabilitiesCalls).toHaveLength(1);
   });
+
+  it('preserves importSession when closing without saving and clears it after successful handleConfirm', async () => {
+    const store = createAppStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+
+    const tgCandidate: ImportCandidate = {
+      platform: 'telegram',
+      external_id: 'tg_chan_1',
+      canonical_url: 'https://t.me/tg_chan_1',
+      title: 'TG Channel One',
+      subtitle: '@tg_chan_1',
+      avatar_url: null,
+      subscribers_count: 10_000,
+      category: null,
+      already_added: false,
+      existing_source_id: null,
+      candidate_token: 'tok-tg-1',
+    };
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.url === '/api/source-import/capabilities') {
+          return Promise.resolve(
+            axiosResponse({
+              youtube_oauth: true,
+              reddit_oauth: false,
+              telegram_mtproto: true,
+            }),
+          );
+        }
+        if (config.url === '/api/source-import/sessions/sess-tg-1') {
+          if (config.method?.toLowerCase() === 'delete') {
+            return Promise.resolve(axiosResponse({}));
+          }
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'telegram',
+              candidates: [tgCandidate],
+              skipped_count: 1,
+              expires_in_seconds: 900,
+              truncated: false,
+            }),
+          );
+        }
+        if (config.url === '/api/users/3/sources/batch-sync') {
+          return Promise.resolve(
+            axiosResponse({
+              sources: [],
+              attached: [],
+              detached_source_ids: [],
+              max_active: 20,
+            }),
+          );
+        }
+        if (config.url?.startsWith('/api/source-discovery/catalog')) {
+          return Promise.resolve(axiosResponse({ categories: [], items: [] }));
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
+
+    const { result } = renderHook(
+      () =>
+        usePlatformDiscovery({
+          isGuest: false,
+          isUnregisteredGuest: false,
+          userId: 3,
+          activeSources: [],
+          maxActive: 20,
+        }),
+      { wrapper },
+    );
+
+    // Wait for initial capabilities effect to settle (avoids act warnings)
+    await waitFor(() => {
+      expect(result.current.capabilities.telegram_mtproto).toBe(true);
+    });
+
+    // Hydrate Telegram import session
+    await act(async () => {
+      await result.current.hydrateImportSession('sess-tg-1', 'telegram');
+    });
+
+    expect(result.current.importSession?.importSessionId).toBe('sess-tg-1');
+    expect(result.current.displayedCandidates).toEqual([tgCandidate]);
+
+    const catalogCallsBefore = () =>
+      requestSpy.mock.calls.filter(([cfg]) =>
+        cfg.url?.startsWith('/api/source-discovery/catalog'),
+      ).length;
+
+    // Close picker without saving and reopen Telegram — valid session skips catalog fetch
+    act(() => {
+      result.current.closePicker();
+    });
+    expect(result.current.openPlatform).toBeNull();
+    expect(result.current.importSession).toBeNull();
+
+    const catalogCountBeforeReopen = catalogCallsBefore();
+    act(() => {
+      result.current.openPicker('telegram');
+    });
+    expect(result.current.openPlatform).toBe('telegram');
+    expect(result.current.importSession?.importSessionId).toBe('sess-tg-1');
+    expect(result.current.displayedCandidates).toEqual([tgCandidate]);
+    expect(catalogCallsBefore()).toBe(catalogCountBeforeReopen);
+
+    // Opening another platform does not expose Telegram session
+    act(() => {
+      result.current.openPicker('youtube');
+    });
+    expect(result.current.importSession).toBeNull();
+    await waitFor(() => {
+      expect(catalogCallsBefore()).toBe(catalogCountBeforeReopen + 1);
+    });
+
+    // Reopen Telegram — session is still there and catalog is not refetched
+    const catalogCountBeforeSecondReopen = catalogCallsBefore();
+    act(() => {
+      result.current.openPicker('telegram');
+    });
+    expect(result.current.importSession?.importSessionId).toBe('sess-tg-1');
+    expect(catalogCallsBefore()).toBe(catalogCountBeforeSecondReopen);
+
+    // handleConfirm with no changes behaves like closing without saving
+    await act(async () => {
+      await result.current.handleConfirm();
+    });
+    expect(
+      requestSpy.mock.calls.filter(
+        ([cfg]) =>
+          cfg.url === '/api/source-import/sessions/sess-tg-1' &&
+          cfg.method?.toLowerCase() === 'delete',
+      ),
+    ).toHaveLength(0);
+
+    act(() => {
+      result.current.openPicker('telegram');
+    });
+    expect(result.current.importSession?.importSessionId).toBe('sess-tg-1');
+
+    // Select a candidate and confirm — clears session and deletes it on server
+    act(() => {
+      result.current.handleToggleCandidate(tgCandidate, true);
+    });
+    await act(async () => {
+      await result.current.handleConfirm();
+    });
+
+    await waitFor(() => {
+      expect(
+        requestSpy.mock.calls.filter(
+          ([cfg]) =>
+            cfg.url === '/api/source-import/sessions/sess-tg-1' &&
+            cfg.method?.toLowerCase() === 'delete',
+        ),
+      ).toHaveLength(1);
+    });
+
+    act(() => {
+      result.current.openPicker('telegram');
+    });
+    expect(result.current.importSession).toBeNull();
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+  });
+
+  it('ignores expired importSession and fetches catalog when reopening picker', async () => {
+    const store = createAppStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.url === '/api/source-import/capabilities') {
+          return Promise.resolve(
+            axiosResponse({
+              youtube_oauth: false,
+              reddit_oauth: false,
+              telegram_mtproto: true,
+            }),
+          );
+        }
+        if (config.url === '/api/source-import/sessions/sess-expired') {
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'telegram',
+              candidates: [],
+              skipped_count: 0,
+              expires_in_seconds: 0,
+              truncated: false,
+            }),
+          );
+        }
+        if (config.url?.startsWith('/api/source-discovery/catalog')) {
+          return Promise.resolve(axiosResponse({ categories: [], items: [] }));
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
+
+    const { result } = renderHook(
+      () =>
+        usePlatformDiscovery({
+          isGuest: false,
+          isUnregisteredGuest: false,
+          userId: 3,
+          activeSources: [],
+          maxActive: 20,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.capabilities.telegram_mtproto).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.hydrateImportSession('sess-expired', 'telegram');
+    });
+
+    act(() => {
+      result.current.closePicker();
+      result.current.openPicker('telegram');
+    });
+
+    expect(result.current.importSession).toBeNull();
+    await waitFor(() => {
+      expect(
+        requestSpy.mock.calls.filter(([cfg]) =>
+          cfg.url?.startsWith('/api/source-discovery/catalog'),
+        ),
+      ).toHaveLength(1);
+      expect(result.current.loading).toBe(false);
+    });
+  });
+
+  it('clears importSession cache on clearImportSession (with DELETE + catalog fetch) and on userId change', async () => {
+    const store = createAppStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+
+    const requestSpy = vi
+      .spyOn(httpClient, 'request')
+      .mockImplementation((config) => {
+        if (config.url === '/api/source-import/capabilities') {
+          return Promise.resolve(
+            axiosResponse({
+              youtube_oauth: false,
+              reddit_oauth: false,
+              telegram_mtproto: true,
+            }),
+          );
+        }
+        if (
+          config.url === '/api/source-import/sessions/sess-clear' ||
+          config.url === '/api/source-import/sessions/sess-user-1'
+        ) {
+          if (config.method?.toLowerCase() === 'delete') {
+            return Promise.resolve(axiosResponse({}));
+          }
+          return Promise.resolve(
+            axiosResponse({
+              platform: 'telegram',
+              candidates: [],
+              skipped_count: 0,
+              expires_in_seconds: 900,
+              truncated: false,
+            }),
+          );
+        }
+        if (config.url?.startsWith('/api/source-discovery/catalog')) {
+          return Promise.resolve(axiosResponse({ categories: [], items: [] }));
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
+
+    const { result, rerender } = renderHook(
+      ({ userId }: { userId: number }) =>
+        usePlatformDiscovery({
+          isGuest: false,
+          isUnregisteredGuest: false,
+          userId,
+          activeSources: [],
+          maxActive: 20,
+        }),
+      { initialProps: { userId: 3 }, wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.capabilities.telegram_mtproto).toBe(true);
+    });
+
+    // 1. Explicit clearImportSession removes cache, sends DELETE, and loads catalog
+    await act(async () => {
+      await result.current.hydrateImportSession('sess-clear', 'telegram');
+    });
+    expect(result.current.importSession?.importSessionId).toBe('sess-clear');
+
+    act(() => {
+      result.current.clearImportSession();
+    });
+
+    expect(result.current.importSession).toBeNull();
+    await waitFor(() => {
+      expect(
+        requestSpy.mock.calls.filter(
+          ([cfg]) =>
+            cfg.url === '/api/source-import/sessions/sess-clear' &&
+            cfg.method?.toLowerCase() === 'delete',
+        ),
+      ).toHaveLength(1);
+      expect(
+        requestSpy.mock.calls.filter(([cfg]) =>
+          cfg.url?.startsWith('/api/source-discovery/catalog'),
+        ),
+      ).toHaveLength(1);
+      expect(result.current.loading).toBe(false);
+    });
+
+    // 2. Switching userId clears cached importSessionsByPlatform
+    await act(async () => {
+      await result.current.hydrateImportSession('sess-user-1', 'telegram');
+    });
+    expect(result.current.importSession?.importSessionId).toBe('sess-user-1');
+
+    rerender({ userId: 42 });
+
+    await waitFor(() => {
+      expect(result.current.importSession).toBeNull();
+    });
+
+    act(() => {
+      result.current.closePicker();
+      result.current.openPicker('telegram');
+    });
+    expect(result.current.importSession).toBeNull();
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+  });
 });

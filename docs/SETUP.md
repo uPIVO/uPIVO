@@ -93,30 +93,111 @@ Swagger: http://localhost:8000/docs. Проверки: `/health` и `/health/db`
 
 ## Конфигурация и ключи
 
-Приложение читает корневой `.env` независимо от текущей директории; переменные
-процесса имеют приоритет. `.env.example` содержит названия и безопасные dev-примеры.
-Локальные DATABASE_URL/REDIS_URL используют localhost; Compose переопределяет
-их на postgres/redis внутри своей сети. При смене пароля/имени БД обновите и
-DATABASE_URL для локального запуска. Спецсимволы пароля в URL нужно URL-encode;
-простые dev-примеры не предназначены для production.
+Приложение читает файл `.env` из корня **текущего чекаута / worktree** (рядом с папками `backend/` и `frontend/`, а не из `backend/.env`), независимо от того, из какой поддиректории запущена команда. У каждого worktree может быть свой независимый `.env`; переменные окружения процесса имеют приоритет над файлом. `.env.example` содержит названия переменных и безопасные dev-примеры.
 
-APP_HOST/APP_PORT используются `uv run python -m app.main` и Docker.
-AUTH_TOKEN_SECRET подписывает токен входа. В development есть значение по
-умолчанию `dev-only-change-me`; вне локальной разработки задайте свой секрет.
-Срок токена — `AUTH_TOKEN_TTL_SECONDS` (по умолчанию 7 суток).
-Прямой вызов uvicorn использует свои флаги: `--host 0.0.0.0 --port 8000`.
-При смене POSTGRES_PORT измените локальный DATABASE_URL на тот же порт.
-При смене REDIS_PORT измените локальный REDIS_URL; внутри Compose порт всегда 6379.
+### 1. Базовые переменные (БД, Redis, API, авторизация, LLM)
 
-TELEGRAM_API_ID и TELEGRAM_API_HASH каждый разработчик получает отдельно
-через https://my.telegram.org или безопасным способом от тимлида.
-До задачи Telegram они могут оставаться пустыми. Session — чувствительные данные.
-Реальные ключи, api_hash, session-файлы и `.env` содержат секреты: храните их локально
-и не выводите в логи.
-LLM_PROVIDER/LLM_API_KEY сейчас пустые; provider не выбран.
+- Локальные `DATABASE_URL` / `REDIS_URL` используют `localhost`; Compose переопределяет их на `postgres` / `redis` внутри своей сети. При смене пароля, имени БД или `POSTGRES_PORT` / `REDIS_PORT` обновите локальные `DATABASE_URL` / `REDIS_URL` (внутри Compose порт Redis всегда `6379`). Спецсимволы пароля в URL нужно URL-encode; простые dev-примеры не предназначены для production.
+- `APP_HOST` / `APP_PORT` используются `uv run python -m app.main` и Docker (прямой вызов `uvicorn` использует свои флаги: `--host 0.0.0.0 --port 8000`).
+- `AUTH_TOKEN_SECRET` подписывает токен входа и используется для вывода ключа шифрования временных сессий импорта. В development есть значение по умолчанию `dev-only-change-me`; вне локальной разработки задайте свой секрет длиной не менее 32 символов. Срок токена — `AUTH_TOKEN_TTL_SECONDS` (по умолчанию 7 суток).
+- `LLM_PROVIDER` / `LLM_API_KEY` по умолчанию пустые; для AI-анализа задайте провайдера и ключ в `.env`.
 
-Локальная Telegram-сессия и запуск консольного коллектора описаны в
-[Telegram collector](TELEGRAM.md). Ключи и StringSession остаются только в root `.env`.
+### 2. Telegram: API-ключи, сессии и импорт подписок
+
+Все Telegram-переменные настраиваются в одном месте в `.env`. Реальные ключи, `api_hash`, `StringSession` и `.env` содержат секреты — храните их локально и не выводите в логи.
+
+- **`TELEGRAM_API_ID` и `TELEGRAM_API_HASH`** — каждый разработчик получает отдельно на <https://my.telegram.org> (раздел **API development tools**) или безопасным способом от тимлида.
+- **`TELEGRAM_SESSION`** — основная сессия скрапера публичных каналов. Как её сгенерировать и запустить консольный коллектор, описано в [Telegram collector](TELEGRAM.md).
+- **`TELEGRAM_DISCOVERY_SESSION`** — выделенная read-only Telegram-сессия для живого поиска каналов и импорта папок `t.me/addlist/...` (отдельно от `TELEGRAM_SESSION` скрапера; если не задана, поиск Telegram работает в режиме каталога):
+  1. Сгенерируйте `StringSession` на отдельном аккаунте:
+     ```bash
+     uv run python -c "from telethon.sync import TelegramClient; from telethon.sessions import StringSession; c=TelegramClient(StringSession(), API_ID, 'API_HASH'); c.start(); print(c.session.save())"
+     ```
+  2. Добавьте в `.env`:
+     ```env
+     TELEGRAM_API_ID=123456
+     TELEGRAM_API_HASH=your_api_hash
+     TELEGRAM_DISCOVERY_SESSION=your_discovery_string_session
+     ```
+- **`TELEGRAM_USER_IMPORT_ENABLED`** — одноразовый MTProto-импорт публичных каналов пользователя. По умолчанию включён (`true`), но кнопка в UI появляется только если в `.env` также заданы непустые `TELEGRAM_API_ID` и `TELEGRAM_API_HASH`. Отключить на сервере можно через `TELEGRAM_USER_IMPORT_ENABLED=false`.
+  ```env
+  TELEGRAM_USER_IMPORT_ENABLED=true
+  # Опциональные лимиты импорта в час на пользователя:
+  SOURCE_IMPORT_OAUTH_RATE_LIMIT_PER_HOUR=10
+  SOURCE_IMPORT_TELEGRAM_RATE_LIMIT_PER_HOUR=3
+  ```
+
+> Временная сессия пользователя шифруется Fernet (ключ выводится через HKDF-SHA256 из `AUTH_TOKEN_SECRET`), хранится в Redis не более 5 минут без открытого номера телефона и завершается через `client.log_out()` сразу после чтения списка публичных каналов (включая ошибки).
+
+### 3. Google OAuth2 (`youtube.readonly`) — импорт подписок YouTube
+
+Если переменные ниже не заданы, кнопка импорта YouTube автоматически скрывается через `GET /api/source-import/capabilities`.
+
+1. **Создайте проект и включите YouTube Data API v3:**
+   - Откройте [Google Cloud Console](https://console.cloud.google.com/).
+   - В верхней панели слева нажмите на выбор проекта → **New Project**, задайте название (например, `Upivo`) и выберите созданный проект.
+   - Откройте левое меню `☰` → **APIs & Services** → **Library**.
+   - В поиске библиотеки введите `YouTube Data API v3`, откройте карточку API и нажмите **Enable**.
+2. **Настройте экран согласия (Google Auth Platform / OAuth consent screen):**
+   - Откройте левое меню `☰` → **Google Auth Platform** (в старом интерфейсе: **APIs & Services → OAuth consent screen**).
+   - Если раздел ещё не настроен, нажмите **Get started** и заполните:
+     - **App name:** `Upivo`
+     - **User support email:** ваш Google-email
+     - **Audience (User Type):** выберите **External**
+     - **Contact Information:** ваш email → нажмите **Create**.
+   - Пока приложение находится в статусе **Testing**, откройте в левом меню **Google Auth Platform → Audience** → блок **Test users** → **+ Add users** и добавьте свой Google-email (и email тестировщиков), иначе при входе Google вернёт `Error 403: access_denied`.
+3. **Добавьте scope `youtube.readonly`:**
+   - В левом меню откройте **Google Auth Platform → Data Access** (в старом интерфейсе: **OAuth consent screen → Scopes**).
+   - Нажмите кнопку **Add or remove scopes**.
+   - В открывшейся панели справа прокрутите вниз к полю **Manually add scopes** (или используйте фильтр сверху), вставьте:
+     ```text
+     https://www.googleapis.com/auth/youtube.readonly
+     ```
+   - Нажмите **Add to table** (убедитесь, что напротив scope стоит галочка) → **Update** → внизу страницы нажмите **Save**.
+4. **Создайте OAuth 2.0 Client ID и укажите Authorized redirect URI:**
+   - В левом меню откройте **Google Auth Platform → Clients** (или **APIs & Services → Credentials**).
+   - Нажмите **+ Create client** (в старом интерфейсе: **+ Create Credentials → OAuth client ID**).
+   - В поле **Application type** выберите **Web application**.
+   - В поле **Name** введите, например, `Upivo Web`.
+   - Внутри этой же формы прокрутите ниже до секции **Authorized redirect URIs** (через глобальный поиск консоли это поле не ищется — оно находится только внутри формы OAuth-клиента) → нажмите **+ ADD URI** и добавьте:
+     - для локального запуска: `http://localhost:5173/oauth/callback/youtube`
+     - для продакшена (можно добавить вторым URI): `https://<ваш-домен>/oauth/callback/youtube`
+   - Нажмите **Create**.
+5. **Скопируйте Client ID и Client secret в `.env`:**
+   - В открывшемся окне (или кликнув по созданному клиенту в списке **Clients**) скопируйте **Client ID** и **Client secret** в `.env`:
+     ```env
+     YOUTUBE_OAUTH_CLIENT_ID=...apps.googleusercontent.com
+     YOUTUBE_OAUTH_CLIENT_SECRET=...
+     YOUTUBE_OAUTH_REDIRECT_URI=http://localhost:5173/oauth/callback/youtube
+     ```
+   - `YOUTUBE_OAUTH_REDIRECT_URI` в `.env` должен **посимвольно** совпадать с одним из URI, указанных в **Authorized redirect URIs** (включая `http`/`https`, порт и без лишнего `/` на конце).
+
+> Upivo использует одноразовый Authorization Code + PKCE поток: после загрузки списка каналов токен немедленно отзывается через `https://oauth2.googleapis.com/revoke` и не сохраняется в PostgreSQL.
+
+### 4. Reddit OAuth2 (`mysubreddits`) — импорт сабреддитов
+
+Если переменные ниже не заданы, кнопка импорта Reddit автоматически скрывается через `GET /api/source-import/capabilities`.
+
+1. Откройте <https://www.reddit.com/prefs/apps>, прокрутите вниз и нажмите **create another app...** (или **are you a developer? create an app...**).
+2. Заполните форму:
+   - **name:** `Upivo`
+   - Тип приложения: выберите **web app**
+   - **redirect uri:**
+     - локально: `http://localhost:5173/oauth/callback/reddit`
+     - прод: `https://<ваш-домен>/oauth/callback/reddit`
+3. Нажмите **create app**.
+4. В карточке созданного приложения скопируйте:
+   - `REDDIT_OAUTH_CLIENT_ID` — короткая строка прямо под названием приложения и подписью `web app`;
+   - `REDDIT_OAUTH_CLIENT_SECRET` — значение поля **secret**.
+5. Добавьте в `.env`:
+   ```env
+   REDDIT_OAUTH_CLIENT_ID=...
+   REDDIT_OAUTH_CLIENT_SECRET=...
+   REDDIT_OAUTH_REDIRECT_URI=http://localhost:5173/oauth/callback/reddit
+   REDDIT_OAUTH_USER_AGENT=Upivo/1.0 (by /u/<your_username>)
+   ```
+
+> Используется `duration=temporary` и scope `mysubreddits`. После загрузки подписок (без NSFW) токен отзывается через `/api/v1/revoke_token`.
 
 ## Опциональные workers
 
@@ -133,74 +214,3 @@ broker; result backend пока не нужен. Обычный API не имп�
 Из корня: `bash scripts/bootstrap.sh` или `./scripts/bootstrap.ps1`.
 Сначала создайте `.env` и запустите PostgreSQL. Скрипт выполняет locked sync,
 миграции и выводит следующие команды; существующий `.env` не перезаписывает.
-
-
-## Настройка внешних провайдеров обнаружения и импорта подписок (012 / 013)
-
-Каждый провайдер включается независимо через переменные окружения в `.env`. Если переменные не заданы, соответствующие кнопки скрываются через `GET /api/source-import/capabilities` (а поиск Telegram падает в режим каталога).
-
-### 1. `TELEGRAM_DISCOVERY_SESSION` (поиск каналов и импорт папок `012`)
-
-Используется выделенная read-only Telegram-сессия (отдельно от `TELEGRAM_SESSION` скрапера).
-
-1. Получите `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` на <https://my.telegram.org>.
-2. Сгенерируйте `StringSession` на отдельном аккаунте:
-   ```bash
-   uv run python -c "from telethon.sync import TelegramClient; from telethon.sessions import StringSession; c=TelegramClient(StringSession(), API_ID, 'API_HASH'); c.start(); print(c.session.save())"
-   ```
-3. Добавьте в `.env`:
-   ```env
-   TELEGRAM_API_ID=123456
-   TELEGRAM_API_HASH=your_api_hash
-   TELEGRAM_DISCOVERY_SESSION=your_discovery_string_session
-   ```
-
-### 2. Google OAuth2 (`youtube.readonly`) — импорт подписок YouTube (`013`)
-
-1. Откройте [Google Cloud Console](https://console.cloud.google.com/) → создайте проект и включите **YouTube Data API v3**.
-2. Настройте **OAuth consent screen** (добавьте scope `https://www.googleapis.com/auth/youtube.readonly`).
-3. Создайте **OAuth 2.0 Client ID** (тип: *Web application*).
-4. Добавьте Authorized redirect URI:
-   - локально: `http://localhost:5173/oauth/callback/youtube`
-   - прод: `https://<ваш-домен>/oauth/callback/youtube`
-5. Добавьте в `.env`:
-   ```env
-   YOUTUBE_OAUTH_CLIENT_ID=...apps.googleusercontent.com
-   YOUTUBE_OAUTH_CLIENT_SECRET=...
-   YOUTUBE_OAUTH_REDIRECT_URI=http://localhost:5173/oauth/callback/youtube
-   ```
-
-> Upivo использует одноразовый Authorization Code + PKCE поток: после загрузки списка каналов токен немедленно отзывается через `https://oauth2.googleapis.com/revoke` и не сохраняется в PostgreSQL.
-
-### 3. Reddit App (`mysubreddits`) — импорт сабреддитов (`013`)
-
-1. Откройте <https://www.reddit.com/prefs/apps> → **Create another app**.
-2. Выберите тип **web app**, укажите redirect URI:
-   - локально: `http://localhost:5173/oauth/callback/reddit`
-   - прод: `https://<ваш-домен>/oauth/callback/reddit`
-3. Добавьте в `.env`:
-   ```env
-   REDDIT_OAUTH_CLIENT_ID=...
-   REDDIT_OAUTH_CLIENT_SECRET=...
-   REDDIT_OAUTH_REDIRECT_URI=http://localhost:5173/oauth/callback/reddit
-   REDDIT_OAUTH_USER_AGENT=Upivo/1.0 (by /u/<your_username>)
-   ```
-
-> Используется `duration=temporary` и scope `mysubreddits`. После загрузки подписок (без NSFW) токен отзывается через `/api/v1/revoke_token`.
-
-### 4. `TELEGRAM_USER_IMPORT_ENABLED` — одноразовый MTProto-импорт (`013`)
-
-Переиспользует `TELEGRAM_API_ID` и `TELEGRAM_API_HASH`, по умолчанию выключен:
-
-```env
-TELEGRAM_USER_IMPORT_ENABLED=true
-```
-
-Опциональные лимиты:
-
-```env
-SOURCE_IMPORT_OAUTH_RATE_LIMIT_PER_HOUR=10
-SOURCE_IMPORT_TELEGRAM_RATE_LIMIT_PER_HOUR=3
-```
-
-> Временная сессия пользователя шифруется Fernet (ключ выводится через HKDF-SHA256 из `AUTH_TOKEN_SECRET`), хранится в Redis не более 5 минут без plaintext телефона, и гарантированно завершается через `client.log_out()` сразу после чтения списка публичных каналов (включая ошибки).

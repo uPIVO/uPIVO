@@ -464,4 +464,79 @@ describe('PlatformSourcePicker', () => {
       screen.queryByRole('button', { name: 'Создать аккаунт' }),
     ).not.toBeInTheDocument();
   });
+
+  it('reopens Telegram picker directly on imported channels list when importSession exists, and returns to catalog tab on "К поиску"', () => {
+    const onClearImportSession = vi.fn();
+    const importSession = {
+      platform: 'telegram' as const,
+      candidates: CANDIDATES,
+      skipped_count: 1,
+      expires_in_seconds: 900,
+      truncated: false,
+    };
+
+    const { rerender } = render(
+      <PlatformSourcePicker
+        open={false}
+        platform="telegram"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={CANDIDATES}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        importSession={importSession}
+        onClearImportSession={onClearImportSession}
+      />,
+    );
+
+    rerender(
+      <PlatformSourcePicker
+        open
+        platform="telegram"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={CANDIDATES}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        importSession={importSession}
+        onClearImportSession={onClearImportSession}
+      />,
+    );
+
+    expect(screen.getByText('Мои подписки (2)')).toBeInTheDocument();
+    expect(screen.getByText('Pavel Durov')).toBeInTheDocument();
+    expect(screen.getByText('AI News Daily')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Номер телефона')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'К поиску' }));
+    expect(onClearImportSession).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <PlatformSourcePicker
+        open
+        platform="telegram"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={CANDIDATES}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        importSession={null}
+        onClearImportSession={onClearImportSession}
+      />,
+    );
+
+    expect(
+      screen.getByRole('tab', { name: 'Поиск и подборки' }),
+    ).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByLabelText('Номер телефона')).not.toBeInTheDocument();
+  });
 });
