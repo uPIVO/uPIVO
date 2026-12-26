@@ -50,7 +50,6 @@ def create_topic(
     session: Session,
     user_id: int,
     name: str,
-    description: str | None,
     parent_id: int | None,
 ) -> TopicResponse:
     require_user(session, user_id)
@@ -59,7 +58,6 @@ def create_topic(
     folder = Folder(
         user_id=user_id,
         name=_clean_name(name),
-        description=_clean_description(description),
         parent_id=parent_id,
         created_at=_now(),
     )
@@ -76,17 +74,12 @@ def update_topic(
     topic_id: int,
     *,
     name: str | None,
-    description: str | None,
-    update_description: bool,
 ) -> TopicResponse:
     require_user(session, user_id)
-    if name is None and not update_description:
+    if name is None:
         raise InvalidTopicError("Nothing to update")
     folder = _owned_topic(session, user_id, topic_id)
-    if name is not None:
-        folder.name = _clean_name(name)
-    if update_description:
-        folder.description = _clean_description(description)
+    folder.name = _clean_name(name)
     folder.updated_at = _now()
     response = _topic_response(folder, _item_ids(session, folder.id))
     _commit(session)
@@ -216,7 +209,6 @@ def _topic_response(folder: Folder, feed_item_ids: list[int]) -> TopicResponse:
         id=folder.id,
         user_id=folder.user_id,
         name=folder.name,
-        description=folder.description,
         parent_id=folder.parent_id,
         feed_item_ids=feed_item_ids,
         created_at=folder.created_at,
@@ -229,13 +221,6 @@ def _clean_name(name: str) -> str:
     if not cleaned:
         raise InvalidTopicError("Topic name is required")
     return cleaned[:255]
-
-
-def _clean_description(description: str | None) -> str | None:
-    if description is None:
-        return None
-    cleaned = description.strip()
-    return cleaned or None
 
 
 def _commit(session: Session) -> None:

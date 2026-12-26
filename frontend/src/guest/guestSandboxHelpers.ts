@@ -172,7 +172,6 @@ export function getGuestFoldersList(
     id: folder.id,
     user_id: 0,
     name: folder.name,
-    description: folder.description,
     parent_id: null,
     feed_item_ids: folderItemIds.get(folder.id) ?? [],
     created_at: '',
@@ -180,12 +179,8 @@ export function getGuestFoldersList(
   }));
 }
 
-export function createGuestFolder(
-  name: string,
-  description: string | null,
-): FolderResponse {
+export function createGuestFolder(name: string): FolderResponse {
   const trimmedName = name.trim();
-  const trimmedDesc = description?.trim() || null;
   let created: FolderResponse | null = null;
   updateGuestState((current) => {
     const id = nextGuestNegativeId(current.folders);
@@ -193,7 +188,6 @@ export function createGuestFolder(
       id,
       user_id: 0,
       name: trimmedName,
-      description: trimmedDesc,
       parent_id: null,
       feed_item_ids: [],
       created_at: new Date().toISOString(),
@@ -201,7 +195,7 @@ export function createGuestFolder(
     };
     return {
       ...current,
-      folders: [...current.folders, { id, name: trimmedName, description: trimmedDesc }],
+      folders: [...current.folders, { id, name: trimmedName }],
     };
   });
   if (!created) {
@@ -213,16 +207,12 @@ export function createGuestFolder(
 export function renameGuestFolder(
   folderId: number,
   name: string,
-  description: string | null,
 ): FolderResponse {
   const trimmedName = name.trim();
-  const trimmedDesc = description?.trim() || null;
   let updated: FolderResponse | null = null;
   updateGuestState((current) => {
     const folders = current.folders.map((folder) =>
-      folder.id === folderId
-        ? { ...folder, name: trimmedName, description: trimmedDesc }
-        : folder,
+      folder.id === folderId ? { ...folder, name: trimmedName } : folder,
     );
     const ids = current.bookmarks
       .filter((b) => b.folderId === folderId)
@@ -231,7 +221,6 @@ export function renameGuestFolder(
       id: folderId,
       user_id: 0,
       name: trimmedName,
-      description: trimmedDesc,
       parent_id: null,
       feed_item_ids: ids,
       created_at: '',

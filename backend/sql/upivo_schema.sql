@@ -279,7 +279,6 @@ CREATE TABLE folders (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id),
     name VARCHAR(255) NOT NULL,
-    description TEXT,
     parent_id BIGINT REFERENCES folders(id),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP
