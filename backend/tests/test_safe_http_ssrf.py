@@ -821,3 +821,118 @@ def test_telegram_headers_send_en_us_accept_language_and_ssrf_maps_to_unavailabl
     assert len(seen_headers) == 1
     assert seen_headers[0].get("accept-language") == "en-US,en;q=0.9"
     assert seen_headers[0].get("accept-encoding") == "identity"
+
+
+# --- 8. ALLOW_FAKE_IP_IN_DEV (TUN/Fake-IP VPN только в dev) ---
+
+
+@pytest.mark.parametrize("fake_ip", ["240.0.0.207", "198.18.0.1"])
+def test_fake_ip_blocked_by_default(fake_ip: str) -> None:
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    safe_http = _safe_http()
+    assert safe_http.is_public_ip(fake_ip) is False
+
+    inner = _FakeNetworkBackend()
+    backend = safe_http.PinnedPublicIPNetworkBackend(
+        allowed_hosts=TELEGRAM_WEB_HOSTS,
+        dns_resolver=lambda _host, _port: [fake_ip],
+        inner_backend=inner,
+    )
+    with pytest.raises(safe_http.SSRFBlockedError):
+        backend.connect_tcp("t.me", 443)
+    assert inner.tcp_calls == []
+
+
+@pytest.mark.parametrize("env_name", ["production", "prod", "staging"])
+@pytest.mark.parametrize("fake_ip", ["240.0.0.207", "198.18.0.1"])
+def test_allow_fake_ip_in_dev_has_zero_effect_outside_dev(
+    monkeypatch: pytest.MonkeyPatch, env_name: str, fake_ip: str
+) -> None:
+    from app.core.config import get_settings
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    monkeypatch.setenv("APP_ENV", env_name)
+    monkeypatch.setenv("ALLOW_FAKE_IP_IN_DEV", "true")
+    get_settings.cache_clear()
+
+    safe_http = _safe_http()
+    assert get_settings().effective_allow_fake_ip is False
+    assert safe_http.is_public_ip(fake_ip) is False
+
+    inner = _FakeNetworkBackend()
+    backend = safe_http.PinnedPublicIPNetworkBackend(
+        allowed_hosts=TELEGRAM_WEB_HOSTS,
+        dns_resolver=lambda _host, _port: [fake_ip],
+        inner_backend=inner,
+    )
+    with pytest.raises(safe_http.SSRFBlockedError):
+        backend.connect_tcp("t.me", 443)
+    assert inner.tcp_calls == []
+
+
+@pytest.mark.parametrize("fake_ip", ["240.0.0.207", "198.18.0.1"])
+def test_allow_fake_ip_in_dev_allows_only_fake_ip_ranges_in_development(
+    monkeypatch: pytest.MonkeyPatch, fake_ip: str
+) -> None:
+    from app.core.config import get_settings
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("ALLOW_FAKE_IP_IN_DEV", "true")
+    get_settings.cache_clear()
+
+    safe_http = _safe_http()
+    assert get_settings().effective_allow_fake_ip is True
+    assert safe_http.is_public_ip(fake_ip) is True
+
+    inner = _FakeNetworkBackend()
+    backend = safe_http.PinnedPublicIPNetworkBackend(
+        allowed_hosts=TELEGRAM_WEB_HOSTS,
+        dns_resolver=lambda _host, _port: [fake_ip],
+        inner_backend=inner,
+    )
+    backend.connect_tcp("t.me", 443)
+    assert inner.tcp_calls == [(fake_ip, 443)]
+
+
+@pytest.mark.parametrize(
+    "blocked_ip",
+    [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "100.64.0.1",
+        "::1",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:240.0.0.207",
+    ],
+)
+def test_allow_fake_ip_in_dev_still_blocks_private_and_metadata_ips(
+    monkeypatch: pytest.MonkeyPatch, blocked_ip: str
+) -> None:
+    from app.core.config import get_settings
+    from app.services.source_verification import TELEGRAM_WEB_HOSTS
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("ALLOW_FAKE_IP_IN_DEV", "true")
+    get_settings.cache_clear()
+
+    safe_http = _safe_http()
+    assert safe_http.is_public_ip(blocked_ip) is False
+
+    inner = _FakeNetworkBackend()
+    backend = safe_http.PinnedPublicIPNetworkBackend(
+        allowed_hosts=TELEGRAM_WEB_HOSTS,
+        dns_resolver=lambda _host, _port: [blocked_ip],
+        inner_backend=inner,
+    )
+    with pytest.raises(safe_http.SSRFBlockedError):
+        backend.connect_tcp("t.me", 443)
+    assert inner.tcp_calls == []

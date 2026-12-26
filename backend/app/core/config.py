@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     source_verify_guest_ip_rate_limit_per_min: int = Field(default=8, gt=0)
     source_preview_guest_ip_rate_limit_per_min: int = Field(default=30, gt=0)
     source_verification_proxy_url: SecretStr = SecretStr("")
+    allow_fake_ip_in_dev: bool = False
     trusted_proxy_cidrs: str = ""
     _media_dir_fallback_warned: bool = PrivateAttr(default=False)
 
@@ -190,6 +191,15 @@ class Settings(BaseSettings):
         if self.auth_cookie_secure is not None:
             return self.auth_cookie_secure
         return self.app_env.strip().lower() != "development"
+
+    @property
+    def effective_allow_fake_ip(self) -> bool:
+        """Разрешает VPN Fake-IP (240.0.0.0/4, 198.18.0.0/15) только в локальном dev-окружении."""
+        return self.allow_fake_ip_in_dev and self.app_env.strip().lower() in {
+            "development",
+            "dev",
+            "local",
+        }
 
     @property
     def resolved_cors_allow_origins(self) -> list[str]:

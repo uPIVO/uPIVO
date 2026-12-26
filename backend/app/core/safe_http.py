@@ -20,6 +20,11 @@ from app.core.config import get_settings
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_LIMITED_BROADCAST_IPV4 = ipaddress.IPv4Address("255.255.255.255")
+_DEV_FAKE_IP_NETWORKS = (
+    ipaddress.IPv4Network("240.0.0.0/4"),  # TUN Fake-IP (например, Incy / Sing-box)
+    ipaddress.IPv4Network("198.18.0.0/15"),  # TUN Fake-IP (Clash / Mihomo, RFC 2544)
+)
 _BLOCKED_IPV6_NETWORKS = (
     ipaddress.IPv6Network("2002::/16"),  # 6to4
     ipaddress.IPv6Network("2001::/32"),  # Teredo
@@ -69,7 +74,15 @@ def _is_ip_literal(host: str) -> bool:
     return True
 
 
-def _is_public_ipv4(addr: ipaddress.IPv4Address) -> bool:
+def _is_dev_fake_ipv4(addr: ipaddress.IPv4Address) -> bool:
+    if addr == _LIMITED_BROADCAST_IPV4:
+        return False
+    return any(addr in network for network in _DEV_FAKE_IP_NETWORKS)
+
+
+def _is_public_ipv4(addr: ipaddress.IPv4Address, *, allow_fake_ip: bool = False) -> bool:
+    if allow_fake_ip and _is_dev_fake_ipv4(addr):
+        return True
     if addr in _CGNAT_NETWORK:
         return False
     return (
@@ -83,8 +96,12 @@ def _is_public_ipv4(addr: ipaddress.IPv4Address) -> bool:
     )
 
 
-def is_public_ip(raw_ip: str) -> bool:
-    """Возвращает True только для глобально маршрутизируемых публичных unicast IP."""
+def is_public_ip(raw_ip: str, *, allow_fake_ip: bool | None = None) -> bool:
+    """Возвращает True только для глобально маршрутизируемых публичных unicast IP.
+
+    При ``ALLOW_FAKE_IP_IN_DEV=true`` в локальном dev-окружении дополнительно
+    разрешает только диапазоны TUN Fake-IP (240.0.0.0/4, 198.18.0.0/15).
+    """
     if not raw_ip or not isinstance(raw_ip, str):
         return False
     text = raw_ip.strip()
@@ -95,11 +112,14 @@ def is_public_ip(raw_ip: str) -> bool:
     except ValueError:
         return False
 
+    effective_allow_fake_ip = (
+        get_settings().effective_allow_fake_ip if allow_fake_ip is None else allow_fake_ip
+    )
     if isinstance(addr, ipaddress.IPv4Address):
-        return _is_public_ipv4(addr)
+        return _is_public_ipv4(addr, allow_fake_ip=effective_allow_fake_ip)
 
     if addr.ipv4_mapped is not None:
-        return _is_public_ipv4(addr.ipv4_mapped)
+        return _is_public_ipv4(addr.ipv4_mapped, allow_fake_ip=False)
     if addr.sixtofour is not None or addr.teredo is not None:
         return False
     for blocked in _BLOCKED_IPV6_NETWORKS:
