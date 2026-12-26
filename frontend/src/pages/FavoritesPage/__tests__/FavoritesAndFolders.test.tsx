@@ -61,10 +61,13 @@ describe('Favorites and Folders flows', () => {
     );
 
     expect(await screen.findByText('Базы данных')).toBeInTheDocument();
+    expect(screen.getByText('2 материала')).toBeInTheDocument();
+    expect(screen.queryByText(/PostgreSQL/)).not.toBeInTheDocument();
     expect(screen.getByText('Без папки')).toBeInTheDocument();
 
-    // Create a new folder
+    // Create a new folder (no description field in CreateFolderSheet)
     await user.click(screen.getByRole('button', { name: 'Создать папку' }));
+    expect(screen.queryByLabelText(/Описание/i)).not.toBeInTheDocument();
     await user.type(screen.getByLabelText('Название папки'), 'Фронтенд');
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', {
@@ -161,14 +164,183 @@ describe('Favorites and Folders flows', () => {
       screen.queryByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
     ).toBeNull();
 
-    // Unbookmark digest and undo
+    // Unbookmark digest via FolderPickerSheet and undo
     await user.click(
-      screen.getByRole('button', { name: 'Убрать из избранного' }),
+      screen.getByRole('button', {
+        name: 'Изменить папку или убрать из избранного',
+      }),
+    );
+    const pickerDialog = screen.getByRole('dialog');
+    expect(within(pickerDialog).getByText('В избранном')).toBeInTheDocument();
+    await user.click(
+      within(pickerDialog).getByRole('button', {
+        name: 'Убрать из избранного',
+      }),
     );
     expect(screen.queryByText('Вечерний дайджест')).toBeNull();
     expect(screen.getByText('Материал убран из избранного')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Отменить' }));
     expect(await screen.findByText('Вечерний дайджест')).toBeInTheDocument();
+  });
+
+  it('moves an article from Folder A to Folder B and to Без папки on FolderDetailPage with Undo', async () => {
+    const user = userEvent.setup();
+    const guest = createDefaultGuestState();
+    guest.demoMode = true;
+    guest.folders = [
+      { id: -1, name: 'Папка А', description: null },
+      { id: -2, name: 'Папка Б', description: null },
+    ];
+    guest.bookmarks = [
+      {
+        targetType: 'feed_item',
+        targetId: 9003,
+        folderId: -1,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    saveGuestState(guest);
+
+    const store = createAppStore();
+    store.dispatch(enterDemoMode());
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/favorites/folders/-1']}>
+          <Routes>
+            <Route
+              path="/favorites/folders/:folderId"
+              element={<FolderDetailPage />}
+            />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      screen.getByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+
+    // Open picker for article in Folder A -> move to Folder B
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Изменить папку или убрать из избранного',
+      }),
+    );
+    const sheet = screen.getByRole('dialog');
+    expect(
+      within(sheet).getByRole('button', { name: /Папка А/i }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(within(sheet).getByRole('button', { name: /Папка Б/i }));
+    await user.click(within(sheet).getByRole('button', { name: 'Сохранить' }));
+
+    // Item immediately leaves Folder A and shows Undo toast
+    expect(
+      screen.queryByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeNull();
+    expect(screen.getByText('Перенесено в «Папка Б»')).toBeInTheDocument();
+    expect(loadGuestState().bookmarks[0]?.folderId).toBe(-2);
+
+    // Undo moves item back to Folder A
+    await user.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(
+      await screen.findByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+    expect(loadGuestState().bookmarks[0]?.folderId).toBe(-1);
+
+    // Move to "Без папки"
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Изменить папку или убрать из избранного',
+      }),
+    );
+    const sheet2 = screen.getByRole('dialog');
+    await user.click(within(sheet2).getByRole('button', { name: /Без папки/i }));
+    await user.click(within(sheet2).getByRole('button', { name: 'Сохранить' }));
+
+    expect(screen.getByText('Перенесено в «Без папки»')).toBeInTheDocument();
+    expect(loadGuestState().bookmarks[0]?.folderId).toBeNull();
+  });
+
+  it('creates a new folder directly from FolderPickerSheet when moving an article on FolderDetailPage with Undo', async () => {
+    const user = userEvent.setup();
+    const guest = createDefaultGuestState();
+    guest.demoMode = true;
+    guest.folders = [{ id: -1, name: 'Папка А', description: null }];
+    guest.bookmarks = [
+      {
+        targetType: 'feed_item',
+        targetId: 9003,
+        folderId: -1,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    saveGuestState(guest);
+
+    const store = createAppStore();
+    store.dispatch(enterDemoMode());
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/favorites/folders/-1']}>
+          <Routes>
+            <Route
+              path="/favorites/folders/:folderId"
+              element={<FolderDetailPage />}
+            />
+          </Routes>
+          <Toast />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      screen.getByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Изменить папку или убрать из избранного',
+      }),
+    );
+    const picker = screen.getByRole('dialog');
+    await user.click(
+      within(picker).getByRole('button', { name: 'Новая папка' }),
+    );
+
+    const createDialog = screen.getByRole('dialog');
+    expect(
+      within(createDialog).getByRole('heading', { name: 'Создание папки' }),
+    ).toBeInTheDocument();
+    await user.type(
+      within(createDialog).getByLabelText('Название папки'),
+      'БД и хранилища',
+    );
+    await user.click(
+      within(createDialog).getByRole('button', { name: 'Создать папку' }),
+    );
+
+    expect(
+      await screen.findByText('Перенесено в «БД и хранилища»'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeNull();
+    const stateAfterMove = loadGuestState();
+    const createdFolder = stateAfterMove.folders.find(
+      (f) => f.name === 'БД и хранилища',
+    );
+    expect(createdFolder).toBeDefined();
+    expect(stateAfterMove.bookmarks[0]?.folderId).toBe(createdFolder?.id);
+
+    // Undo restores article back to Папка А
+    await user.click(screen.getByRole('button', { name: 'Отменить' }));
+    expect(
+      await screen.findByText('PostgreSQL 18: асинхронный ввод-вывод на практике'),
+    ).toBeInTheDocument();
+    expect(loadGuestState().bookmarks[0]?.folderId).toBe(-1);
   });
 });

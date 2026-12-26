@@ -660,8 +660,24 @@ export function BreakdownPage() {
         onClose={bookmarkFlow.closePicker}
         folders={bookmarkFlow.folders}
         selectedFolderId={bookmarkFlow.selectedFolderId}
+        title={bookmarkFlow.isEditMode ? 'В избранном' : 'Выбор папки'}
+        subtitle={
+          bookmarkFlow.isEditMode
+            ? 'Выберите папку или уберите материал из избранного'
+            : 'Выберите папку для сохранения материала'
+        }
         saving={bookmarkFlow.savingFolder}
-        onSelect={(folderId) => void bookmarkFlow.handleSelectFolder(folderId)}
+        removing={bookmarkFlow.removingBookmark}
+        loadingSelection={bookmarkFlow.loadingSelection}
+        onSelect={(folderId, folderName) =>
+          bookmarkFlow.handleSelectFolder(folderId, folderName)
+        }
+        onCreateFolder={bookmarkFlow.handleCreateFolder}
+        onRemove={
+          bookmarkFlow.isEditMode
+            ? () => void bookmarkFlow.handleRemoveBookmark()
+            : undefined
+        }
       />
     </>
   );

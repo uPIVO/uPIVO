@@ -6,48 +6,37 @@ import { EmptyState } from '@/components/EmptyState/EmptyState';
 import { FeedCard } from '@/components/FeedCard/FeedCard';
 import { InfoBanner } from '@/components/InfoBanner/InfoBanner';
 import { MobileShell } from '@/components/MobileShell/MobileShell';
+import { FolderPickerSheet } from '@/components/overlays';
 import { SearchBar } from '@/components/SearchBar/SearchBar';
 import { SegmentedControl } from '@/components/SegmentedControl/SegmentedControl';
 import { FeedSkeleton } from '@/components/Skeleton/Skeleton';
 import { TopBar } from '@/components/TopBar/TopBar';
 import { Button } from '@/components/ui/button';
-import {
-  removeGuestBookmark,
-  setGuestReaction,
-  upsertGuestBookmark,
-} from '@/guest/guestFeedHelpers';
+import { setGuestReaction } from '@/guest/guestFeedHelpers';
 import {
   deleteGuestFolder,
   getGuestFavoriteDigests,
   getGuestFavoritesList,
   getGuestFoldersList,
   renameGuestFolder,
-  toggleGuestDigestFavorite,
 } from '@/guest/guestSandboxHelpers';
+import { useSavedBookmarkPicker } from '@/hooks/useSavedBookmarkPicker';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   loadDigestsThunk,
-  restoreFavoriteDigestLocal,
   setFavoriteDigests,
-  toggleDigestFavoriteThunk,
-  updateDigestFavoriteLocal,
 } from '@/store/digestsSlice';
 import {
-  createFavoriteThunk,
-  deleteFavoriteThunk,
   deleteFolderThunk,
   loadFavoritesThunk,
   loadFoldersThunk,
-  removeFavoriteLocal,
   removeFolderLocal,
   renameFolderThunk,
-  restoreFavoriteLocal,
   setFavorites,
   setFolders,
 } from '@/store/favoritesSlice';
 import {
   loadReactionsForTargets,
-  setBookmarkedKey,
   setReactionKey,
   toggleReaction,
 } from '@/store/feedSlice';
@@ -65,10 +54,9 @@ import {
   selectIsDemoMode,
   selectReactionsByKey,
 } from '@/store/selectors';
-import { registerUndoCallback, showToast } from '@/store/uiSlice';
+import { showToast } from '@/store/uiSlice';
 import {
   getTargetRef,
-  type DigestListItem,
   type FavoriteItemResponse,
   type FeedbackType,
 } from '@/types/api';
@@ -99,6 +87,7 @@ export function FolderDetailPage() {
       parsedFolderId !== 0);
 
   const isGuest = useAppSelector(selectIsDemoMode);
+  const bookmarkPicker = useSavedBookmarkPicker(isGuest);
   const folders = useAppSelector(selectFavoritesFolders);
   const foldersLoading = useAppSelector(selectFoldersLoading);
   const foldersError = useAppSelector(selectFoldersError);
@@ -230,147 +219,6 @@ export function FolderDetailPage() {
     });
   }, [filter, folderDigests, normalizedQuery]);
 
-  const handleUnbookmarkArticle = async (fav: FavoriteItemResponse) => {
-    const targetKey = `${fav.target_type}:${fav.target_id}`;
-    dispatch(removeFavoriteLocal(fav.id));
-    dispatch(setBookmarkedKey({ key: targetKey, value: false }));
-
-    if (isGuest) {
-      const prevFolderId = removeGuestBookmark(fav.target_type, fav.target_id);
-      const undoKey = registerUndoCallback(() => {
-        upsertGuestBookmark(fav.target_type, fav.target_id, prevFolderId);
-        dispatch(restoreFavoriteLocal(fav));
-        dispatch(setBookmarkedKey({ key: targetKey, value: true }));
-      });
-      dispatch(
-        showToast({
-          message: 'Материал убран из избранного',
-          tone: 'undo',
-          undoLabel: 'Отменить',
-          undoKey,
-        }),
-      );
-      return;
-    }
-
-    const result = await dispatch(deleteFavoriteThunk(fav.id));
-    if (deleteFavoriteThunk.rejected.match(result)) {
-      if (!result.meta.aborted) {
-        dispatch(restoreFavoriteLocal(fav));
-        dispatch(setBookmarkedKey({ key: targetKey, value: true }));
-        dispatch(
-          showToast({
-            message: result.payload ?? 'Не удалось убрать материал',
-            tone: 'error',
-          }),
-        );
-      }
-      return;
-    }
-
-    const undoKey = registerUndoCallback(() => {
-      dispatch(setBookmarkedKey({ key: targetKey, value: true }));
-      void dispatch(
-        createFavoriteThunk({
-          target_type: fav.target_type,
-          target_id: fav.target_id,
-          folder_id: fav.folder_id ?? null,
-        }),
-      );
-    });
-    dispatch(
-      showToast({
-        message: 'Материал убран из избранного',
-        tone: 'undo',
-        undoLabel: 'Отменить',
-        undoKey,
-      }),
-    );
-  };
-
-  const handleUnbookmarkDigest = async (digest: DigestListItem) => {
-    const prevFolderId = digest.folder_id ?? null;
-    dispatch(
-      updateDigestFavoriteLocal({
-        id: digest.id,
-        isFavorite: false,
-        folderId: null,
-      }),
-    );
-
-    if (isGuest) {
-      toggleGuestDigestFavorite(digest.id, false, null);
-      const undoKey = registerUndoCallback(() => {
-        toggleGuestDigestFavorite(digest.id, true, prevFolderId);
-        dispatch(
-          restoreFavoriteDigestLocal({
-            ...digest,
-            is_favorite: true,
-            folder_id: prevFolderId,
-          }),
-        );
-      });
-      dispatch(
-        showToast({
-          message: 'Материал убран из избранного',
-          tone: 'undo',
-          undoLabel: 'Отменить',
-          undoKey,
-        }),
-      );
-      return;
-    }
-
-    const result = await dispatch(
-      toggleDigestFavoriteThunk({
-        digestId: digest.id,
-        body: { is_favorite: false, folder_id: null },
-      }),
-    );
-    if (toggleDigestFavoriteThunk.rejected.match(result)) {
-      if (!result.meta.aborted) {
-        dispatch(
-          restoreFavoriteDigestLocal({
-            ...digest,
-            is_favorite: true,
-            folder_id: prevFolderId,
-          }),
-        );
-        dispatch(
-          showToast({
-            message: result.payload ?? 'Не удалось убрать дайджест',
-            tone: 'error',
-          }),
-        );
-      }
-      return;
-    }
-
-    const undoKey = registerUndoCallback(() => {
-      dispatch(
-        restoreFavoriteDigestLocal({
-          ...digest,
-          is_favorite: true,
-          folder_id: prevFolderId,
-        }),
-      );
-      void dispatch(
-        toggleDigestFavoriteThunk({
-          digestId: digest.id,
-          body: { is_favorite: true, folder_id: prevFolderId },
-        }),
-      );
-    });
-    dispatch(
-      showToast({
-        message: 'Материал убран из избранного',
-        tone: 'undo',
-        undoLabel: 'Отменить',
-        undoKey,
-      }),
-    );
-  };
-
   const handleReactArticle = (
     fav: FavoriteItemResponse,
     nextReaction: FeedbackType,
@@ -392,15 +240,12 @@ export function FolderDetailPage() {
     );
   };
 
-  const handleRename = async (payload: {
-    name: string;
-    description: string | null;
-  }) => {
+  const handleRename = async (payload: { name: string }) => {
     if (!currentFolder) return;
     setRenameError(null);
 
     if (isGuest) {
-      renameGuestFolder(currentFolder.id, payload.name, payload.description);
+      renameGuestFolder(currentFolder.id, payload.name, null);
       dispatch(setFolders(getGuestFoldersList()));
       setRenameOpen(false);
       dispatch(showToast({ message: 'Папка переименована', tone: 'success' }));
@@ -414,7 +259,6 @@ export function FolderDetailPage() {
           folderId: currentFolder.id,
           payload: {
             name: payload.name,
-            description: payload.description,
           },
         }),
       );
@@ -601,7 +445,7 @@ export function FolderDetailPage() {
                 digest={digest}
                 onOpen={(digestId) => navigate(`/digests/${digestId}`)}
                 onRemoveBookmark={() => {
-                  void handleUnbookmarkDigest(digest);
+                  bookmarkPicker.openDigestPicker(digest);
                 }}
               />
             ))}
@@ -621,7 +465,7 @@ export function FolderDetailPage() {
                     })
                   }
                   onToggleBookmark={() => {
-                    void handleUnbookmarkArticle(fav);
+                    bookmarkPicker.openArticlePicker(fav);
                   }}
                   onReact={(reaction) => handleReactArticle(fav, reaction)}
                 />
@@ -648,13 +492,10 @@ export function FolderDetailPage() {
             open={renameOpen}
             mode="rename"
             initialName={currentFolder.name}
-            initialDescription={currentFolder.description}
             saving={renaming}
             error={renameError}
             onClose={() => setRenameOpen(false)}
-            onSubmit={(payload) => {
-              void handleRename(payload);
-            }}
+            onSubmit={handleRename}
           />
 
           <ConfirmDialog
@@ -672,6 +513,22 @@ export function FolderDetailPage() {
           />
         </>
       )}
+
+      <FolderPickerSheet
+        open={bookmarkPicker.pickerOpen}
+        onClose={bookmarkPicker.closePicker}
+        folders={bookmarkPicker.folders}
+        selectedFolderId={bookmarkPicker.selectedFolderId}
+        title="В избранном"
+        subtitle="Выберите папку или уберите материал из избранного"
+        saving={bookmarkPicker.saving}
+        removing={bookmarkPicker.removing}
+        onSelect={(folderId, folderName) =>
+          bookmarkPicker.handleSelectFolder(folderId, folderName)
+        }
+        onCreateFolder={bookmarkPicker.handleCreateFolder}
+        onRemove={() => void bookmarkPicker.handleRemove()}
+      />
     </MobileShell>
   );
 }

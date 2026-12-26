@@ -217,6 +217,26 @@ export const toggleDigestFavoriteThunk = createAsyncThunk<
   },
 );
 
+function digestDetailToListItem(detail: DigestDetailResponse): DigestListItem {
+  return {
+    id: detail.id,
+    user_id: detail.user_id,
+    type: detail.type,
+    title: detail.title,
+    display_title: detail.display_title,
+    topic: detail.topic,
+    preview: detail.summary_text,
+    teaser: detail.summary_text,
+    reading_time_minutes: detail.reading_time_minutes,
+    period_start: detail.period_start,
+    period_end: detail.period_end,
+    items_count: detail.items_count,
+    is_favorite: detail.is_favorite,
+    folder_id: detail.folder_id ?? null,
+    created_at: detail.created_at,
+  };
+}
+
 const digestsSlice = createSlice({
   name: 'digests',
   initialState,
@@ -312,11 +332,17 @@ const digestsSlice = createSlice({
           );
         } else {
           const fromList = state.items.find((item) => item.id === id);
-          if (fromList) {
+          const detailFallback =
+            state.detailsById[id] ??
+            (state.activeDigest?.id === id ? state.activeDigest : undefined);
+          const base =
+            fromList ??
+            (detailFallback ? digestDetailToListItem(detailFallback) : null);
+          if (base) {
             state.favoriteItems.unshift({
-              ...fromList,
+              ...base,
               is_favorite: true,
-              folder_id: folderId !== undefined ? folderId : fromList.folder_id,
+              folder_id: folderId !== undefined ? folderId : base.folder_id,
             });
           }
         }
@@ -405,23 +431,7 @@ const digestsSlice = createSlice({
         state.generating = false;
         state.activeDigest = action.payload;
         state.detailsById[action.payload.id] = action.payload;
-        const listItem: DigestListItem = {
-          id: action.payload.id,
-          user_id: action.payload.user_id,
-          type: action.payload.type,
-          title: action.payload.title,
-          display_title: action.payload.display_title,
-          topic: action.payload.topic,
-          preview: action.payload.summary_text,
-          teaser: action.payload.summary_text,
-          reading_time_minutes: action.payload.reading_time_minutes,
-          period_start: action.payload.period_start,
-          period_end: action.payload.period_end,
-          items_count: action.payload.items_count,
-          is_favorite: action.payload.is_favorite,
-          folder_id: action.payload.folder_id ?? null,
-          created_at: action.payload.created_at,
-        };
+        const listItem = digestDetailToListItem(action.payload);
         state.items = [
           listItem,
           ...state.items.filter((item) => item.id !== listItem.id),
@@ -463,9 +473,15 @@ const digestsSlice = createSlice({
             );
           } else {
             const fromList = state.items.find((item) => item.id === id);
-            if (fromList) {
+            const detailFallback =
+              state.detailsById[id] ??
+              (state.activeDigest?.id === id ? state.activeDigest : undefined);
+            const base =
+              fromList ??
+              (detailFallback ? digestDetailToListItem(detailFallback) : null);
+            if (base) {
               state.favoriteItems.unshift({
-                ...fromList,
+                ...base,
                 is_favorite,
                 folder_id,
               });
