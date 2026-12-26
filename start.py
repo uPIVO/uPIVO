@@ -157,7 +157,7 @@ def ensure_frontend_dependencies(npm):
         run([npm, "install"], cwd=FRONTEND)
 
 
-def serve(*, with_frontend=True):
+def serve(*, with_frontend=True, with_worker=True):
     # Достаём настройки тем же способом, что и приложение (env процесса имеет приоритет).
     result = subprocess.run(
         [
@@ -184,6 +184,8 @@ def serve(*, with_frontend=True):
     print(f"\nSwagger:  http://localhost:{port}/docs", flush=True)
     if npm:
         print("Frontend: http://localhost:5173", flush=True)
+    if with_worker:
+        print("Celery:   worker запущен (фоновый сбор и пересчёт интересов)", flush=True)
     print("Остановка сервисов: Ctrl+C.", flush=True)
     print("Остановка БД и Redis: python start.py --stop", flush=True)
 
@@ -198,21 +200,41 @@ def serve(*, with_frontend=True):
         "--port",
         port,
     ]
-    if not npm:
+    worker_cmd = [
+        str(PYTHON),
+        "-m",
+        "celery",
+        "-A",
+        "app.workers.celery_app:celery_app",
+        "worker",
+        "--loglevel=INFO",
+        "--pool=solo" if os.name == "nt" else "--concurrency=2",
+    ]
+    if not npm and not with_worker:
         run(api_cmd, cwd=BACKEND)
         return
 
     print(f"\n> {shlex.join(api_cmd)}", flush=True)
-    print(f"> {shlex.join([npm, 'run', 'dev'])}", flush=True)
-    api_proc = subprocess.Popen(api_cmd, cwd=BACKEND)
-    fe_proc = subprocess.Popen([npm, "run", "dev"], cwd=FRONTEND)
+    if with_worker:
+        print(f"> {shlex.join(worker_cmd)}", flush=True)
+    if npm:
+        print(f"> {shlex.join([npm, 'run', 'dev'])}", flush=True)
+
+    procs: list[subprocess.Popen] = []
     try:
+        api_proc = subprocess.Popen(api_cmd, cwd=BACKEND)
+        procs.append(api_proc)
+        if with_worker:
+            procs.append(subprocess.Popen(worker_cmd, cwd=BACKEND))
+        if npm:
+            procs.append(subprocess.Popen([npm, "run", "dev"], cwd=FRONTEND))
         api_proc.wait()
     finally:
-        for proc in (fe_proc, api_proc):
+        shutdown_order = list(reversed(procs))
+        for proc in shutdown_order:
             if proc.poll() is None:
                 proc.terminate()
-        for proc in (fe_proc, api_proc):
+        for proc in shutdown_order:
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -236,6 +258,11 @@ def main():
     )
     mode.add_argument(
         "--stop", action="store_true", help="Остановить БД и Redis, сохранив данные"
+    )
+    parser.add_argument(
+        "--no-worker",
+        action="store_true",
+        help="Не запускать фоновый Celery worker вместе с API",
     )
     args = parser.parse_args()
 
@@ -289,7 +316,10 @@ def main():
         if args.setup:
             print("\nОкружение готово. Запуск API: python start.py", flush=True)
             return 0
-        serve(with_frontend=not (args.api_only or args.backend_only))
+        serve(
+            with_frontend=not (args.api_only or args.backend_only),
+            with_worker=not (args.api_only or args.no_worker),
+        )
         return 0
     except KeyboardInterrupt:
         print("\nAPI остановлен. Остановка контейнеров: python start.py --stop")
