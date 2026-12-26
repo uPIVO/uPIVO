@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -162,7 +163,7 @@ def enforce_catalog_rate_limit(
         raise SourceRateLimitError(retry_after_seconds=result.retry_after_seconds)
 
 
-def enforce_search_rate_limit(
+async def enforce_search_rate_limit(
     *,
     user_id: int | None,
     client_ip: str,
@@ -171,14 +172,16 @@ def enforce_search_rate_limit(
     """Проверяет rate limit для публичного поиска (20/min auth, 10/min guest IP)."""
     conf = settings or get_settings()
     if user_id is not None:
-        result = check_rate_limit(
+        result = await asyncio.to_thread(
+            check_rate_limit,
             f"rl:discovery:search:user:{user_id}",
             limit=conf.source_discovery_search_user_rate_limit_per_min,
             window_seconds=60,
         )
     else:
         safe_ip = (client_ip or "unknown").strip()[:64]
-        result = check_rate_limit(
+        result = await asyncio.to_thread(
+            check_rate_limit,
             f"rl:discovery:search:ip:{safe_ip}",
             limit=conf.source_discovery_search_guest_ip_rate_limit_per_min,
             window_seconds=60,
@@ -187,14 +190,15 @@ def enforce_search_rate_limit(
         raise SourceRateLimitError(retry_after_seconds=result.retry_after_seconds)
 
 
-def enforce_folder_rate_limit(
+async def enforce_folder_rate_limit(
     *,
     user_id: int,
     settings: Settings | None = None,
 ) -> None:
     """Проверяет rate limit для импорта папок Telegram (5/min на пользователя)."""
     conf = settings or get_settings()
-    result = check_rate_limit(
+    result = await asyncio.to_thread(
+        check_rate_limit,
         f"rl:discovery:tg_folder:user:{user_id}",
         limit=conf.source_discovery_folder_user_rate_limit_per_min,
         window_seconds=60,

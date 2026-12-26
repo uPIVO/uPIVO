@@ -177,7 +177,7 @@ class Settings(BaseSettings):
     reddit_oauth_client_secret: SecretStr = SecretStr("")
     reddit_oauth_redirect_uri: str = ""
     reddit_oauth_user_agent: str = "Upivo/1.0"
-    telegram_user_import_enabled: bool = False
+    telegram_user_import_enabled: bool = True
     source_import_oauth_rate_limit_per_hour: int = Field(default=10, gt=0)
     source_import_telegram_rate_limit_per_hour: int = Field(default=3, gt=0)
     trusted_proxy_cidrs: str = ""

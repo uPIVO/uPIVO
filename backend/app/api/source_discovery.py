@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_auth_secret, get_current_user, get_optional_current_user
+from app.core.auth import get_auth_secret, get_optional_current_user, require_registered_user
 from app.core.client_ip import extract_client_ip
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
@@ -105,7 +105,7 @@ async def search_source_discovery(
     user_id = current_user.id if current_user is not None else None
     client_ip = extract_client_ip(request, settings.resolved_trusted_proxy_cidrs)
     try:
-        enforce_search_rate_limit(user_id=user_id, client_ip=client_ip, settings=settings)
+        await enforce_search_rate_limit(user_id=user_id, client_ip=client_ip, settings=settings)
     except SourceRateLimitError as exc:
         return _rate_limit_response(exc)
 
@@ -131,13 +131,13 @@ async def search_source_discovery(
 )
 async def post_telegram_folder_import(
     payload: TelegramFolderRequest,
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(require_registered_user)],
     session: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ):
     secret = get_auth_secret()
     try:
-        enforce_folder_rate_limit(user_id=current_user.id, settings=settings)
+        await enforce_folder_rate_limit(user_id=current_user.id, settings=settings)
     except SourceRateLimitError as exc:
         return _rate_limit_response(exc)
 

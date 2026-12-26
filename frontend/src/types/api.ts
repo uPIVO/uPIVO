@@ -221,6 +221,7 @@ export type TelegramImportVerifyResponse =
       import_session_id: string;
       channels_count: number;
       skipped_non_channel_count: number;
+      session_logged_out?: boolean | null;
     }
   | {
       status: 'password_required';

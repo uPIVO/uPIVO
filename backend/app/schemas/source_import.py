@@ -100,6 +100,7 @@ class TelegramImportVerifyResponse(BaseModel):
     channels_count: int | None = Field(default=None, ge=0)
     skipped_non_channel_count: int | None = Field(default=None, ge=0)
     password_hint: str | None = None
+    session_logged_out: bool | None = None
 
 
 class ImportSessionResponse(BaseModel):

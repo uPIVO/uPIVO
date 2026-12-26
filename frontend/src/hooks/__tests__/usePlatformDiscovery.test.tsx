@@ -136,7 +136,7 @@ describe('usePlatformDiscovery', () => {
     expect(result.current.selectedIds).toHaveLength(2);
   });
 
-  it('does not fetch /api/source-import/capabilities for live guests (isUnregisteredGuest=true)', async () => {
+  it('fetches /api/source-import/capabilities for live guests (isUnregisteredGuest=true)', async () => {
     const store = createAppStore();
     const wrapper = ({ children }: { children: ReactNode }) => (
       <Provider store={store}>{children}</Provider>
@@ -144,9 +144,20 @@ describe('usePlatformDiscovery', () => {
 
     const requestSpy = vi
       .spyOn(httpClient, 'request')
-      .mockResolvedValue(axiosResponse({}));
+      .mockImplementation((config) => {
+        if (config.url === '/api/source-import/capabilities') {
+          return Promise.resolve(
+            axiosResponse({
+              youtube_oauth: true,
+              reddit_oauth: false,
+              telegram_mtproto: true,
+            }),
+          );
+        }
+        return Promise.resolve(axiosResponse({}));
+      });
 
-    renderHook(
+    const { result } = renderHook(
       () =>
         usePlatformDiscovery({
           isGuest: false,
@@ -158,13 +169,17 @@ describe('usePlatformDiscovery', () => {
       { wrapper },
     );
 
-    await act(async () => {
-      await Promise.resolve();
+    await waitFor(() => {
+      expect(result.current.capabilities).toEqual({
+        youtube_oauth: true,
+        reddit_oauth: false,
+        telegram_mtproto: true,
+      });
     });
 
     const capabilitiesCalls = requestSpy.mock.calls.filter(
       ([cfg]) => cfg.url === '/api/source-import/capabilities',
     );
-    expect(capabilitiesCalls).toHaveLength(0);
+    expect(capabilitiesCalls).toHaveLength(1);
   });
 });

@@ -40,10 +40,15 @@ class FakeAsyncRedis:
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
 
-    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+    async def set(
+        self, key: str, value: str, ex: int | None = None, nx: bool = False
+    ) -> bool:
+        if nx and key in self.store:
+            return False
         self.store[key] = value
         if ex is not None:
             self.ttls[key] = ex
+        return True
 
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
@@ -160,7 +165,6 @@ def test_oauth_start_rejects_open_redirect_return_to(fake_redis, bad_return_to):
 @pytest.mark.parametrize(
     "method,path,body",
     [
-        ("GET", "/api/source-import/capabilities", None),
         ("POST", "/api/source-import/youtube/oauth/start", {"return_to": "/sources"}),
         (
             "POST",
@@ -188,6 +192,41 @@ def test_guest_user_is_blocked_with_403_guest_not_allowed(fake_redis, method, pa
     resp = client.request(method, path, json=body)
     assert resp.status_code == 403
     assert resp.json()["detail"]["code"] == "GUEST_NOT_ALLOWED"
+
+
+def test_capabilities_accessible_for_guest_and_anonymous(fake_redis):
+    """GET /api/source-import/capabilities доступен гостям и неавторизованным пользователям."""
+    guest_client = _make_client(user_id=7, is_guest=True)
+    guest_resp = guest_client.get("/api/source-import/capabilities")
+    assert guest_resp.status_code == 200
+    assert guest_resp.json() == {
+        "youtube_oauth": True,
+        "reddit_oauth": True,
+        "telegram_mtproto": True,
+    }
+
+    conf = Settings(
+        auth_token_secret="test-secret-013-minimum-32-characters-long",
+        youtube_oauth_client_id="",
+        youtube_oauth_client_secret="",
+        youtube_oauth_redirect_uri="",
+        reddit_oauth_client_id="",
+        reddit_oauth_client_secret="",
+        reddit_oauth_redirect_uri="",
+        telegram_user_import_enabled=False,
+        telegram_api_id="12345",
+        telegram_api_hash="tg-hash",
+    )
+    anon_app = create_app(conf)
+    anon_app.dependency_overrides[get_settings] = lambda: conf
+    anon_client = TestClient(anon_app)
+    anon_resp = anon_client.get("/api/source-import/capabilities")
+    assert anon_resp.status_code == 200
+    assert anon_resp.json() == {
+        "youtube_oauth": False,
+        "reddit_oauth": False,
+        "telegram_mtproto": False,
+    }
 
 
 def test_cross_user_import_session_isolation(fake_redis):

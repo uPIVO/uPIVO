@@ -247,3 +247,44 @@ def test_telegram_folder_requires_auth_and_works_when_authenticated(
     assert len(data["candidates"]) == 1
     assert data["candidates"][0]["external_id"] == "durov"
     assert data["candidates"][0]["candidate_token"]
+
+
+def test_telegram_folder_blocks_guest_user_with_403(discovery_api, monkeypatch) -> None:
+    """Регрессия HIGH #1: live-гость (is_guest=True) получает 403 GUEST_NOT_ALLOWED."""
+    client, _headers = discovery_api
+
+    from app.db.session import get_db as _get_db
+
+    db_gen = app.dependency_overrides[_get_db]()
+    db = next(db_gen)
+    try:
+        db.execute(text("INSERT INTO users (id, email, is_guest) VALUES (2, NULL, 1)"))
+        db.commit()
+    finally:
+        db.close()
+
+    guest_token = issue_token(
+        user_id=2,
+        secret=get_settings().auth_token_secret.get_secret_value(),
+        ttl_seconds=3600,
+    )
+    called = False
+
+    async def _should_not_run(self, _url: str) -> TelegramFolderImportResult:
+        nonlocal called
+        called = True
+        raise AssertionError("import_telegram_folder не должен вызываться для гостя")
+
+    monkeypatch.setattr(
+        "app.services.source_discovery.telegram_provider.TelegramDiscoveryProvider."
+        "import_telegram_folder",
+        _should_not_run,
+    )
+    resp = client.post(
+        "/api/source-discovery/telegram/folder",
+        json={"url": "https://t.me/addlist/techpack"},
+        headers={"Authorization": f"Bearer {guest_token}"},
+    )
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["code"] == "GUEST_NOT_ALLOWED"
+    assert called is False

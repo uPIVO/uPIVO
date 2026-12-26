@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
@@ -115,5 +116,37 @@ describe('OAuthCallbackPage', () => {
       screen.getByRole('button', { name: 'Вернуться к источникам' }),
     );
     expect(screen.getByTestId('sources-page')).toBeInTheDocument();
+  });
+
+  it('preserves /onboarding/sources return_to under React StrictMode', async () => {
+    const completeOAuth = vi.fn();
+    window.sessionStorage.setItem('upivo_oauth_return_to', '/onboarding/sources');
+
+    render(
+      <StrictMode>
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/oauth/callback/youtube?error=access_denied']}>
+            <Routes>
+              <Route
+                path="/oauth/callback/:platform"
+                element={<OAuthCallbackPage completeOAuth={completeOAuth} />}
+              />
+              <Route
+                path="/sources"
+                element={<LocationEcho testId="sources-page" />}
+              />
+              <Route
+                path="/onboarding/sources"
+                element={<LocationEcho testId="onboarding-sources-page" />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </Provider>
+      </StrictMode>,
+    );
+
+    const target = await screen.findByTestId('onboarding-sources-page');
+    expect(target).toHaveTextContent('/onboarding/sources?oauth_cancelled=1');
+    expect(window.sessionStorage.getItem('upivo_oauth_return_to')).toBeNull();
   });
 });

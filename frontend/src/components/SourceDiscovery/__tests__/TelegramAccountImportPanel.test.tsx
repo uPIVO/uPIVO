@@ -157,4 +157,132 @@ describe('TelegramAccountImportPanel', () => {
     });
     expect(screen.getByLabelText('Номер телефона')).toBeInTheDocument();
   });
+
+  it('shows warning banner when session_logged_out is false', async () => {
+    const onStart = vi.fn().mockResolvedValue({ handshake_id: 'hs-warn' });
+    const onVerifyCode = vi.fn().mockResolvedValue({
+      status: 'completed',
+      import_session_id: 'sess-warn',
+      channels_count: 7,
+      skipped_non_channel_count: 2,
+      session_logged_out: false,
+    });
+
+    render(
+      <TelegramAccountImportPanel
+        onStart={onStart}
+        onVerifyCode={onVerifyCode}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '+79991112233' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код' }));
+
+    const codeInput = await screen.findByLabelText('Код из Telegram');
+    fireEvent.change(codeInput, { target: { value: '54321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+    expect(
+      await screen.findByText('Список каналов загружен, но сессия не закрылась'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Telegram → Настройки → Устройства/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Временная сессия Telegram закрыта/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('calls onCancel with handshake_id on unmount during code step and ignores rejection', async () => {
+    const onStart = vi.fn().mockResolvedValue({ handshake_id: 'hs-unmount-code' });
+    const onCancel = vi.fn().mockRejectedValue(new Error('network error'));
+
+    const { unmount } = render(
+      <TelegramAccountImportPanel
+        onStart={onStart}
+        onVerifyCode={vi.fn()}
+        onCancel={onCancel}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '+79992223344' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код' }));
+    await screen.findByLabelText('Код из Telegram');
+
+    unmount();
+
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledWith('hs-unmount-code');
+  });
+
+  it('calls onCancel with handshake_id on unmount during password step', async () => {
+    const onStart = vi.fn().mockResolvedValue({ handshake_id: 'hs-unmount-2fa' });
+    const onVerifyCode = vi.fn().mockResolvedValue({
+      status: 'password_required',
+      password_hint: null,
+    });
+    const onCancel = vi.fn();
+
+    const { unmount } = render(
+      <TelegramAccountImportPanel
+        onStart={onStart}
+        onVerifyCode={onVerifyCode}
+        onVerifyPassword={vi.fn()}
+        onCancel={onCancel}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '+79993334455' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код' }));
+
+    const codeInput = await screen.findByLabelText('Код из Telegram');
+    fireEvent.change(codeInput, { target: { value: '12345' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+    await screen.findByLabelText('Облачный пароль 2FA');
+    unmount();
+
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledWith('hs-unmount-2fa');
+  });
+
+  it('does not call onCancel on unmount after import is completed', async () => {
+    const onStart = vi.fn().mockResolvedValue({ handshake_id: 'hs-done' });
+    const onVerifyCode = vi.fn().mockResolvedValue({
+      status: 'completed',
+      import_session_id: 'sess-done',
+      channels_count: 3,
+      skipped_non_channel_count: 0,
+      session_logged_out: true,
+    });
+    const onCancel = vi.fn();
+
+    const { unmount } = render(
+      <TelegramAccountImportPanel
+        onStart={onStart}
+        onVerifyCode={onVerifyCode}
+        onCancel={onCancel}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '+79994445566' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код' }));
+
+    const codeInput = await screen.findByLabelText('Код из Telegram');
+    fireEvent.change(codeInput, { target: { value: '12345' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+    await screen.findByText(/Временная сессия Telegram закрыта/i);
+    unmount();
+
+    expect(onCancel).not.toHaveBeenCalled();
+  });
 });

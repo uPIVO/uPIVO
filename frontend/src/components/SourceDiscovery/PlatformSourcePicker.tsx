@@ -356,21 +356,19 @@ export function PlatformSourcePicker({
 
   const isOAuthPlatform = isAccountImportPlatform(platform);
   const oauthEnabled = isOAuthPlatform
-    ? isGuest
-      ? true
-      : capabilities !== null
-        ? platform === 'youtube'
-          ? capabilities.youtube_oauth
-          : capabilities.reddit_oauth
+    ? capabilities !== null
+      ? platform === 'youtube'
+        ? capabilities.youtube_oauth
+        : capabilities.reddit_oauth
+      : isGuest
+        ? false
         : Boolean(onStartOAuth)
     : false;
   const showOAuthCard = isOAuthPlatform && oauthEnabled && !importSession;
 
-  const telegramAccountEnabled = isGuest
-    ? true
-    : capabilities
-      ? capabilities.telegram_mtproto
-      : true;
+  const telegramAccountEnabled = capabilities
+    ? capabilities.telegram_mtproto
+    : !isGuest;
 
   const filteredImportCandidates = useMemo(() => {
     if (!importSession) {

@@ -222,11 +222,6 @@ export function usePlatformDiscovery({
   }, []);
 
   useEffect(() => {
-    if (isAccountImportGuest || !userId) {
-      setCapabilities(GUEST_CAPABILITIES);
-      return;
-    }
-
     const controller = new AbortController();
     void fetchSourceImportCapabilities(controller.signal)
       .then((res) => {

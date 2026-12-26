@@ -370,4 +370,98 @@ describe('PlatformSourcePicker', () => {
       screen.getByRole('button', { name: 'Готово (выбрано 1)' }),
     ).toBeInTheDocument();
   });
+
+  it('hides YouTube OAuth card for guests when capability is disabled', () => {
+    render(
+      <PlatformSourcePicker
+        open
+        platform="youtube"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={[]}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        isGuest
+        onRequestAuth={vi.fn()}
+        capabilities={{
+          youtube_oauth: false,
+          reddit_oauth: false,
+          telegram_mtproto: false,
+        }}
+      />,
+    );
+
+    expect(
+      screen.queryByRole('button', {
+        name: /Загрузить мои подписки YouTube/i,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows YouTube OAuth card for guests when capability is enabled and triggers auth', () => {
+    const onRequestAuth = vi.fn();
+
+    render(
+      <PlatformSourcePicker
+        open
+        platform="youtube"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={[]}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        isGuest
+        onRequestAuth={onRequestAuth}
+        capabilities={{
+          youtube_oauth: true,
+          reddit_oauth: false,
+          telegram_mtproto: false,
+        }}
+      />,
+    );
+
+    const oauthButton = screen.getByRole('button', {
+      name: /Загрузить мои подписки YouTube/i,
+    });
+    fireEvent.click(oauthButton);
+    expect(onRequestAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides Telegram account auth prompt for guests when telegram_mtproto is disabled', () => {
+    render(
+      <PlatformSourcePicker
+        open
+        platform="telegram"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        onSearchQueryChange={vi.fn()}
+        candidates={[]}
+        selectedIds={[]}
+        onToggleCandidate={vi.fn()}
+        totalSelectedCount={0}
+        maxActive={20}
+        isGuest
+        onRequestAuth={vi.fn()}
+        capabilities={{
+          youtube_oauth: false,
+          reddit_oauth: false,
+          telegram_mtproto: false,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Из моих подписок' }));
+    expect(
+      screen.getByText('Импорт через аккаунт недоступен'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Создать аккаунт' }),
+    ).not.toBeInTheDocument();
+  });
 });

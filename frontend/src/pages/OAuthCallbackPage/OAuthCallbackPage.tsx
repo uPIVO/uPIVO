@@ -39,13 +39,20 @@ function getSafeReturnTo(
   return fallback;
 }
 
-function consumeStoredReturnTo(fallback: OAuthReturnTo): OAuthReturnTo {
+function readStoredReturnTo(fallback: OAuthReturnTo): OAuthReturnTo {
   try {
     const stored = window.sessionStorage.getItem(OAUTH_RETURN_TO_STORAGE_KEY);
-    window.sessionStorage.removeItem(OAUTH_RETURN_TO_STORAGE_KEY);
     return getSafeReturnTo(stored, fallback);
   } catch {
     return fallback;
+  }
+}
+
+function clearStoredReturnTo(): void {
+  try {
+    window.sessionStorage.removeItem(OAUTH_RETURN_TO_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable in restricted contexts.
   }
 }
 
@@ -71,11 +78,9 @@ export function OAuthCallbackPage({
   const navigate = useNavigate();
 
   const didStartRef = useRef(false);
-  const resolvedReturnToRef = useRef<OAuthReturnTo | null>(null);
-  if (resolvedReturnToRef.current === null) {
-    resolvedReturnToRef.current = consumeStoredReturnTo(fallbackReturnTo);
-  }
-  const safeFallbackReturnTo = resolvedReturnToRef.current;
+  const [safeFallbackReturnTo] = useState<OAuthReturnTo>(() =>
+    readStoredReturnTo(fallbackReturnTo),
+  );
 
   const platform = isAccountImportPlatform(rawPlatform) ? rawPlatform : null;
   const oauthError = searchParams.get('error');
@@ -108,6 +113,7 @@ export function OAuthCallbackPage({
 
     if (oauthError) {
       didStartRef.current = true;
+      clearStoredReturnTo();
       navigate(`${safeFallbackReturnTo}?oauth_cancelled=1`, { replace: true });
       return;
     }
@@ -136,6 +142,7 @@ export function OAuthCallbackPage({
           import_session: res.import_session_id,
           platform,
         });
+        clearStoredReturnTo();
         navigate(`${safeReturnTo}?${query.toString()}`, { replace: true });
       })
       .catch((err: unknown) => {
@@ -157,6 +164,7 @@ export function OAuthCallbackPage({
     : 'Подключение аккаунта';
 
   const handleReturn = () => {
+    clearStoredReturnTo();
     navigate(safeFallbackReturnTo, { replace: true });
   };
 

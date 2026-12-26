@@ -12,12 +12,15 @@ from telethon.tl.types import User as TgUser
 
 from app.core.config import Settings
 from app.core.redis import set_async_redis_client_override
-from app.services.source_import.sessions import TG_HANDSHAKE_PREFIX
+from app.services.source_import.sessions import TG_HANDSHAKE_LOCK_PREFIX, TG_HANDSHAKE_PREFIX
 from app.services.source_import.telegram_import import (
     TelegramImportAuthError,
+    TelegramImportDisabledError,
     TelegramImportFloodWaitError,
     TelegramImportHandshakeError,
+    _default_client_factory,
     cancel_telegram_import,
+    is_telegram_user_import_configured,
     start_telegram_import,
     verify_telegram_code,
     verify_telegram_password,
@@ -28,8 +31,13 @@ class FakeAsyncRedis:
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
 
-    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+    async def set(
+        self, key: str, value: str, ex: int | None = None, nx: bool = False
+    ) -> bool:
+        if nx and key in self.store:
+            return False
         self.store[key] = value
+        return True
 
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
@@ -69,6 +77,7 @@ class FakeTelegramClient:
         password_sign_in_exc: Exception | None = None,
         iter_dialogs_exc: Exception | None = None,
         log_out_fail_once: bool = False,
+        log_out_always_fail: bool = False,
     ) -> None:
         self.session = _FakeSession()
         self.dialogs = dialogs or []
@@ -76,6 +85,7 @@ class FakeTelegramClient:
         self.password_sign_in_exc = password_sign_in_exc
         self.iter_dialogs_exc = iter_dialogs_exc
         self.log_out_fail_once = log_out_fail_once
+        self.log_out_always_fail = log_out_always_fail
         self.connected = False
         self.disconnected = False
         self.log_out_calls = 0
@@ -106,6 +116,8 @@ class FakeTelegramClient:
 
     async def log_out(self) -> None:
         self.log_out_calls += 1
+        if self.log_out_always_fail:
+            raise ConnectionError("persistent logout failure")
         if self.log_out_fail_once and self.log_out_calls == 1:
             raise ConnectionError("transient glitch")
 
@@ -201,6 +213,7 @@ def test_telegram_import_filters_non_channels_and_logs_out(tg_env, caplog):
 
     hid, res = asyncio.run(run())
     assert res.status == "completed"
+    assert res.session_logged_out is True
     assert res.items is not None and len(res.items) == 1
     assert res.items[0].external_id == "tech_news_ru"
     assert res.skipped_non_channel_count == 4
@@ -270,6 +283,7 @@ def test_telegram_2fa_flow_and_cancel(tg_env):
         )
         assert res1.status == "password_required"
         assert res1.password_hint == "my-2fa-hint"
+        assert res1.session_logged_out is None
         assert step1_client.log_out_calls == 0
 
         res2 = await verify_telegram_password(
@@ -281,6 +295,7 @@ def test_telegram_2fa_flow_and_cancel(tg_env):
             client_factory=lambda *_a: step2_client,
         )
         assert res2.status == "completed"
+        assert res2.session_logged_out is True
         assert res2.items is not None and len(res2.items) == 1
         assert step2_client.log_out_calls == 1
         assert f"{TG_HANDSHAKE_PREFIX}{hid}" not in redis.store
@@ -496,3 +511,203 @@ def test_telegram_import_caps_scanned_dialogs_at_limit(tg_env, monkeypatch):
     assert res.status == "completed"
     assert res.truncated is True
     assert res.skipped_non_channel_count == 5
+
+
+def test_telegram_double_logout_failure_returns_session_logged_out_false(tg_env):
+    """Регрессия HIGH #2: при двойном сбое log_out возвращается session_logged_out=False."""
+    from app.services.source_import.service import handle_telegram_verify_code
+
+    redis, settings, secret = tg_env
+    dialogs = [_make_public_channel(1, "tech_news_ru", "Tech News")]
+    fake_client = FakeTelegramClient(dialogs=dialogs, log_out_always_fail=True)
+    factory = lambda *_args: fake_client  # noqa: E731
+    fake_db = SimpleNamespace(execute=lambda *a, **kw: SimpleNamespace(all=lambda: []))
+
+    async def run():
+        hid = await start_telegram_import(
+            phone="+79991234567",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=factory,
+        )
+        resp = await handle_telegram_verify_code(
+            handshake_id=hid,
+            phone="+79991234567",
+            code="54321",
+            user_id=10,
+            session=fake_db,  # type: ignore[arg-type]
+            secret=secret,
+            settings=settings,
+            client_factory=factory,
+        )
+        return hid, resp
+
+    hid, resp = asyncio.run(run())
+    assert resp.status == "completed"
+    assert resp.channels_count == 1
+    assert resp.import_session_id is not None
+    assert resp.session_logged_out is False
+    assert fake_client.log_out_calls == 2
+    assert fake_client.disconnected is True
+    assert f"{TG_HANDSHAKE_PREFIX}{hid}" not in redis.store
+
+
+def test_telegram_concurrent_verify_code_and_password_rejected_by_lock(tg_env):
+    """Регрессия HIGH #3: параллельный verify с тем же handshake_id отклоняется по lock."""
+    redis, settings, secret = tg_env
+
+    async def run_all():
+        entered_sign_in = asyncio.Event()
+        release_sign_in = asyncio.Event()
+        sign_in_calls = 0
+
+        class _BlockingSignInClient(FakeTelegramClient):
+            async def sign_in(self, *, phone=None, code=None, phone_code_hash=None, password=None):
+                nonlocal sign_in_calls
+                sign_in_calls += 1
+                entered_sign_in.set()
+                await release_sign_in.wait()
+                return await super().sign_in(
+                    phone=phone, code=code, phone_code_hash=phone_code_hash, password=password
+                )
+
+        # Гонка двух verify_telegram_code
+        start_client = FakeTelegramClient()
+        hid = await start_telegram_import(
+            phone="+79991234567",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=lambda *_a: start_client,
+        )
+        blocking_client = _BlockingSignInClient(
+            dialogs=[_make_public_channel(1, "tech_news_ru", "Tech News")]
+        )
+        first = asyncio.create_task(
+            verify_telegram_code(
+                handshake_id=hid,
+                phone="+79991234567",
+                code="12345",
+                user_id=10,
+                secret=secret,
+                settings=settings,
+                client_factory=lambda *_a: blocking_client,
+            )
+        )
+        await entered_sign_in.wait()
+        with pytest.raises(TelegramImportHandshakeError, match="уже выполняется"):
+            await verify_telegram_code(
+                handshake_id=hid,
+                phone="+79991234567",
+                code="12345",
+                user_id=10,
+                secret=secret,
+                settings=settings,
+                client_factory=lambda *_a: blocking_client,
+            )
+        release_sign_in.set()
+        res = await first
+        assert res.status == "completed"
+        assert sign_in_calls == 1
+        assert f"{TG_HANDSHAKE_LOCK_PREFIX}{hid}" not in redis.store
+
+        # Гонка двух verify_telegram_password
+        sign_in_calls = 0
+        entered_sign_in.clear()
+        release_sign_in.clear()
+        hid2 = await start_telegram_import(
+            phone="+79991234567",
+            user_id=10,
+            secret=secret,
+            settings=settings,
+            client_factory=lambda *_a: start_client,
+        )
+        blocking_pw_client = _BlockingSignInClient(
+            dialogs=[_make_public_channel(2, "python_ru", "Python RU")]
+        )
+        first_pw = asyncio.create_task(
+            verify_telegram_password(
+                handshake_id=hid2,
+                password="secret-2fa-password",
+                user_id=10,
+                secret=secret,
+                settings=settings,
+                client_factory=lambda *_a: blocking_pw_client,
+            )
+        )
+        await entered_sign_in.wait()
+        with pytest.raises(TelegramImportHandshakeError, match="уже выполняется"):
+            await verify_telegram_password(
+                handshake_id=hid2,
+                password="secret-2fa-password",
+                user_id=10,
+                secret=secret,
+                settings=settings,
+                client_factory=lambda *_a: blocking_pw_client,
+            )
+        release_sign_in.set()
+        res_pw = await first_pw
+        assert res_pw.status == "completed"
+        assert sign_in_calls == 1
+        assert f"{TG_HANDSHAKE_LOCK_PREFIX}{hid2}" not in redis.store
+
+    asyncio.run(run_all())
+
+
+def test_telegram_default_client_factory_sets_device_metadata(monkeypatch):
+    """Регрессия MEDIUM #8: Telethon получает device_model/system_version/app_version."""
+    import telethon
+
+    captured: dict[str, object] = {}
+
+    class _FakeTelethonClient:
+        def __init__(self, session, api_id, api_hash, **kwargs):
+            captured["session"] = session
+            captured["api_id"] = api_id
+            captured["api_hash"] = api_hash
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setattr(telethon, "TelegramClient", _FakeTelethonClient)
+    _default_client_factory(12345, "hash-abc", "")
+    assert captured["api_id"] == 12345
+    assert captured["api_hash"] == "hash-abc"
+    assert captured["kwargs"] == {
+        "device_model": "Upivo (temporary import)",
+        "system_version": "Upivo Cloud",
+        "app_version": "1.0",
+    }
+
+
+def test_telegram_user_import_enabled_default_true_and_explicit_false(tg_env):
+    """Флаг telegram_user_import_enabled=True по умолчанию; при False импорт отключён."""
+    from app.services.source_import.service import get_capabilities
+
+    _redis, _settings, secret = tg_env
+
+    default_settings = Settings(
+        auth_token_secret=secret,
+        telegram_api_id="12345",
+        telegram_api_hash="api-hash-secret",
+    )
+    assert default_settings.telegram_user_import_enabled is True
+    assert is_telegram_user_import_configured(default_settings) is True
+    assert get_capabilities(default_settings).telegram_mtproto is True
+
+    disabled_settings = Settings(
+        auth_token_secret=secret,
+        telegram_user_import_enabled=False,
+        telegram_api_id="12345",
+        telegram_api_hash="api-hash-secret",
+    )
+    assert is_telegram_user_import_configured(disabled_settings) is False
+    assert get_capabilities(disabled_settings).telegram_mtproto is False
+    with pytest.raises(TelegramImportDisabledError):
+        asyncio.run(
+            start_telegram_import(
+                phone="+79991234567",
+                user_id=10,
+                secret=secret,
+                settings=disabled_settings,
+            )
+        )

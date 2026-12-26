@@ -75,7 +75,6 @@ def _rate_limit_response(
     summary="Доступные провайдеры эфемерного импорта подписок",
 )
 def get_source_import_capabilities(
-    _current_user: Annotated[User, Depends(require_registered_user)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> SourceImportCapabilities:
     return get_capabilities(settings)
@@ -93,7 +92,7 @@ async def post_oauth_start(
     settings: Annotated[Settings, Depends(get_settings)],
 ):
     try:
-        enforce_oauth_start_rate_limit(user_id=current_user.id, settings=settings)
+        await enforce_oauth_start_rate_limit(user_id=current_user.id, settings=settings)
     except SourceRateLimitError as exc:
         return _rate_limit_response(exc)
 
@@ -175,7 +174,7 @@ async def post_telegram_start(
 ):
     secret = get_auth_secret()
     try:
-        enforce_telegram_start_rate_limit(user_id=current_user.id, settings=settings)
+        await enforce_telegram_start_rate_limit(user_id=current_user.id, settings=settings)
     except SourceRateLimitError as exc:
         return _rate_limit_response(exc)
 

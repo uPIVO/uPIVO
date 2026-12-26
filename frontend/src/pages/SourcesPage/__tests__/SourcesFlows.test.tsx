@@ -993,7 +993,7 @@ describe('Sources and BrokenSource flows', () => {
     expect(await screen.findByText(quotaMessage)).toBeInTheDocument();
   });
 
-  it('treats guest_live session as unregistered guest: skips /capabilities and opens GuestRegisterPromptDialog on OAuth card click', async () => {
+  it('treats guest_live session as unregistered guest: fetches /capabilities and opens GuestRegisterPromptDialog on OAuth card click', async () => {
     const user = userEvent.setup();
     const requestSpy = vi
       .spyOn(httpClient, 'request')
@@ -1007,6 +1007,18 @@ describe('Sources and BrokenSource flows', () => {
         ) {
           return Promise.resolve(
             axiosResponse({ active_count: 0, max_active: 20, remaining: 20 }),
+          );
+        }
+        if (
+          config.method === 'GET' &&
+          config.url === '/api/source-import/capabilities'
+        ) {
+          return Promise.resolve(
+            axiosResponse({
+              youtube_oauth: true,
+              reddit_oauth: false,
+              telegram_mtproto: false,
+            }),
           );
         }
         if (
@@ -1057,10 +1069,10 @@ describe('Sources and BrokenSource flows', () => {
     await user.click(oauthCard);
     expect(await screen.findByText('Нужен аккаунт Upivo')).toBeInTheDocument();
 
-    // Must NOT call /api/source-import/capabilities
+    // Must call /api/source-import/capabilities even for guest_live
     const capabilitiesCalls = requestSpy.mock.calls.filter(
       ([cfg]) => cfg.url === '/api/source-import/capabilities',
     );
-    expect(capabilitiesCalls).toHaveLength(0);
+    expect(capabilitiesCalls).toHaveLength(1);
   });
 });

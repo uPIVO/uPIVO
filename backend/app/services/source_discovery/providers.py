@@ -104,7 +104,7 @@ class HabrDiscoveryProvider:
             return DiscoverySearchResult(items=catalog_hits)
 
         cache_key = build_search_cache_key(self.platform, norm, limit)
-        cached = cache_get_json(cache_key)
+        cached = await asyncio.to_thread(cache_get_json, cache_key)
         if isinstance(cached, dict):
             return DiscoverySearchResult(
                 items=deserialize_entries(cached.get("items"))[:limit],
@@ -122,7 +122,8 @@ class HabrDiscoveryProvider:
 
         merged = _dedupe_entries([*catalog_hits, *live_hits], limit=limit)
         if not degraded:
-            cache_set_json(
+            await asyncio.to_thread(
+                cache_set_json,
                 cache_key,
                 {"items": serialize_entries(merged), "degraded": False, "message": None},
                 ttl_seconds=_search_cache_ttl(conf, merged),
@@ -235,7 +236,7 @@ class RedditDiscoveryProvider:
             return DiscoverySearchResult(items=catalog_hits)
 
         cache_key = build_search_cache_key(self.platform, norm, limit)
-        cached = cache_get_json(cache_key)
+        cached = await asyncio.to_thread(cache_get_json, cache_key)
         if isinstance(cached, dict):
             return DiscoverySearchResult(
                 items=deserialize_entries(cached.get("items"))[:limit],
@@ -253,7 +254,8 @@ class RedditDiscoveryProvider:
 
         merged = _dedupe_entries([*catalog_hits, *live_hits], limit=limit)
         if not degraded:
-            cache_set_json(
+            await asyncio.to_thread(
+                cache_set_json,
                 cache_key,
                 {"items": serialize_entries(merged), "degraded": False, "message": None},
                 ttl_seconds=_search_cache_ttl(conf, merged),
@@ -355,7 +357,7 @@ class YouTubeDiscoveryProvider:
             return DiscoverySearchResult(items=catalog_hits)
 
         cache_key = build_search_cache_key(self.platform, norm, limit)
-        cached = cache_get_json(cache_key)
+        cached = await asyncio.to_thread(cache_get_json, cache_key)
         if isinstance(cached, dict):
             return DiscoverySearchResult(
                 items=deserialize_entries(cached.get("items"))[:limit],
@@ -397,7 +399,8 @@ class YouTubeDiscoveryProvider:
 
         merged = _dedupe_entries([*catalog_hits, *live_hits], limit=limit)
         if not degraded and (live_hits or api_key):
-            cache_set_json(
+            await asyncio.to_thread(
+                cache_set_json,
                 cache_key,
                 {"items": serialize_entries(merged), "degraded": False, "message": None},
                 ttl_seconds=_search_cache_ttl(conf, merged),

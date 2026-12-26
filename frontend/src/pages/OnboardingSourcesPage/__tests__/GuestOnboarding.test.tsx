@@ -128,7 +128,11 @@ describe('Guest onboarding flow', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       SOURCE_ERROR_MESSAGES.UNSUPPORTED_DOMAIN,
     );
-    expect(requestSpy).not.toHaveBeenCalled();
+    expect(
+      requestSpy.mock.calls.filter(
+        ([cfg]) => cfg.url !== '/api/source-import/capabilities',
+      ),
+    ).toHaveLength(0);
 
     await user.clear(urlInput);
     await user.type(urlInput, 'https://t.me/pg_news');
@@ -190,7 +194,7 @@ describe('Guest onboarding flow', () => {
     expect(store.getState().onboarding.run?.status).toBe('queued');
   });
 
-  it('enables Demo Mode button at 0 sources, skips interests with zero API calls, and hides it for authenticated users', async () => {
+  it('enables Demo Mode button at 0 sources, skips interests with zero onboarding API calls, and hides it for authenticated users', async () => {
     const user = userEvent.setup();
     const requestSpy = vi.spyOn(httpClient, 'request');
     const store = createAppStore();
@@ -216,7 +220,11 @@ describe('Guest onboarding flow', () => {
     expect(await screen.findByText('DEMO_FEED')).toBeInTheDocument();
     expect(store.getState().auth.mode).toBe('demo');
     expect(loadGuestState().demoMode).toBe(true);
-    expect(requestSpy).not.toHaveBeenCalled();
+    expect(
+      requestSpy.mock.calls.filter(
+        ([cfg]) => cfg.url !== '/api/source-import/capabilities',
+      ),
+    ).toHaveLength(0);
     guestView.unmount();
 
     const authedStore = createAppStore();

@@ -105,6 +105,7 @@ export function TelegramAccountImportPanel({
   const [completedSummary, setCompletedSummary] = useState<{
     channelsCount: number;
     skippedCount: number;
+    sessionLoggedOut: boolean;
   } | null>(null);
 
   const phoneInputId = useId();
@@ -112,6 +113,32 @@ export function TelegramAccountImportPanel({
   const passwordInputId = useId();
   const codeInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const handshakeIdRef = useRef<string | null>(null);
+  const stepRef = useRef<TelegramAccountImportStep>('phone');
+  const onCancelRef = useRef(onCancel);
+
+  useEffect(() => {
+    handshakeIdRef.current = handshakeId;
+  }, [handshakeId]);
+
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+
+  useEffect(() => {
+    onCancelRef.current = onCancel;
+  }, [onCancel]);
+
+  useEffect(() => {
+    return () => {
+      const activeHandshake = handshakeIdRef.current;
+      if (activeHandshake && stepRef.current !== 'done' && onCancelRef.current) {
+        void Promise.resolve(onCancelRef.current(activeHandshake)).catch(() => {
+          // Best-effort cancellation on unmount; avoid unhandled rejections.
+        });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (step === 'code') {
@@ -122,6 +149,8 @@ export function TelegramAccountImportPanel({
   }, [step]);
 
   const resetToPhone = () => {
+    handshakeIdRef.current = null;
+    stepRef.current = 'phone';
     setStep('phone');
     setCode('');
     setPassword('');
@@ -166,6 +195,8 @@ export function TelegramAccountImportPanel({
     setLoading(true);
     try {
       const response = await onStart(cleanedPhone);
+      handshakeIdRef.current = response.handshake_id;
+      stepRef.current = 'code';
       setPhone(cleanedPhone);
       setHandshakeId(response.handshake_id);
       setCode('');
@@ -186,6 +217,7 @@ export function TelegramAccountImportPanel({
 
   const handleVerifyResult = (result: TelegramImportVerifyResponse) => {
     if (result.status === 'password_required') {
+      stepRef.current = 'password';
       setCode('');
       setPassword('');
       setPasswordHint(result.password_hint);
@@ -194,6 +226,8 @@ export function TelegramAccountImportPanel({
     }
 
     // Clear sensitive inputs immediately after successful import.
+    handshakeIdRef.current = null;
+    stepRef.current = 'done';
     setCode('');
     setPassword('');
     setHandshakeId(null);
@@ -201,6 +235,7 @@ export function TelegramAccountImportPanel({
     setCompletedSummary({
       channelsCount: result.channels_count,
       skippedCount: result.skipped_non_channel_count,
+      sessionLoggedOut: result.session_logged_out !== false,
     });
     setStep('done');
     onCompleted?.(result);
@@ -535,31 +570,58 @@ export function TelegramAccountImportPanel({
       )}
 
       {step === 'done' && completedSummary && (
-        <InfoBanner
-          tone="success"
-          icon={<CheckCircle2 className="size-[18px]" strokeWidth={1.9} />}
-          title="Список каналов загружен"
-          description={
-            <span className="tabular-nums">
-              Найдено публичных каналов: {completedSummary.channelsCount}.
-              {completedSummary.skippedCount > 0
-                ? ` Пропущено чатов и закрытых групп: ${completedSummary.skippedCount}.`
-                : ''}{' '}
-              Временная сессия Telegram закрыта.
-            </span>
-          }
-          action={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={resetToPhone}
-              className="h-10 min-h-10 rounded-input border-border-success bg-surface-elevated text-caption-semibold text-status-success hover:bg-surface-success"
-            >
-              Загрузить снова
-            </Button>
-          }
-        />
+        completedSummary.sessionLoggedOut ? (
+          <InfoBanner
+            tone="success"
+            icon={<CheckCircle2 className="size-[18px]" strokeWidth={1.9} />}
+            title="Список каналов загружен"
+            description={
+              <span className="tabular-nums">
+                Найдено публичных каналов: {completedSummary.channelsCount}.
+                {completedSummary.skippedCount > 0
+                  ? ` Пропущено чатов и закрытых групп: ${completedSummary.skippedCount}.`
+                  : ''}{' '}
+                Временная сессия Telegram закрыта.
+              </span>
+            }
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={resetToPhone}
+                className="h-10 min-h-10 rounded-input border-border-success bg-surface-elevated text-caption-semibold text-status-success hover:bg-surface-success"
+              >
+                Загрузить снова
+              </Button>
+            }
+          />
+        ) : (
+          <InfoBanner
+            tone="warning"
+            title="Список каналов загружен, но сессия не закрылась"
+            description={
+              <span className="tabular-nums">
+                Найдено публичных каналов: {completedSummary.channelsCount}.
+                {completedSummary.skippedCount > 0
+                  ? ` Пропущено чатов и закрытых групп: ${completedSummary.skippedCount}.`
+                  : ''}{' '}
+                Автоматически закрыть временную сессию не удалось — рекомендуем завершить её вручную в «Telegram → Настройки → Устройства».
+              </span>
+            }
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={resetToPhone}
+                className="h-10 min-h-10 rounded-input border-border-warning bg-surface-elevated text-caption-semibold text-status-warning hover:bg-surface-warning"
+              >
+                Загрузить снова
+              </Button>
+            }
+          />
+        )
       )}
     </section>
   );

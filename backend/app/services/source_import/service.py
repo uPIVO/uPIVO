@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.rate_limit import check_rate_limit
+from app.core.rate_limit import check_rate_limit_async
 from app.models.enums import SourceType
 from app.schemas.source_discovery import ImportCandidate
 from app.schemas.source_import import (
@@ -61,10 +61,10 @@ def get_capabilities(settings: Settings | None = None) -> SourceImportCapabiliti
     )
 
 
-def enforce_oauth_start_rate_limit(*, user_id: int, settings: Settings | None = None) -> None:
+async def enforce_oauth_start_rate_limit(*, user_id: int, settings: Settings | None = None) -> None:
     """Проверяет лимит OAuth start (по умолчанию 10/час на пользователя)."""
     conf = settings or get_settings()
-    result = check_rate_limit(
+    result = await check_rate_limit_async(
         f"rl:source_import:oauth:user:{user_id}",
         limit=conf.source_import_oauth_rate_limit_per_hour,
         window_seconds=3600,
@@ -73,10 +73,12 @@ def enforce_oauth_start_rate_limit(*, user_id: int, settings: Settings | None = 
         raise SourceRateLimitError(retry_after_seconds=result.retry_after_seconds)
 
 
-def enforce_telegram_start_rate_limit(*, user_id: int, settings: Settings | None = None) -> None:
+async def enforce_telegram_start_rate_limit(
+    *, user_id: int, settings: Settings | None = None
+) -> None:
     """Проверяет лимит Telegram start (по умолчанию 3/час на пользователя)."""
     conf = settings or get_settings()
-    result = check_rate_limit(
+    result = await check_rate_limit_async(
         f"rl:source_import:telegram:user:{user_id}",
         limit=conf.source_import_telegram_rate_limit_per_hour,
         window_seconds=3600,
@@ -243,6 +245,7 @@ async def handle_telegram_verify_code(
         return TelegramImportVerifyResponse(
             status="password_required",
             password_hint=result.password_hint,
+            session_logged_out=None,
         )
 
     entries = result.items or []
@@ -265,6 +268,7 @@ async def handle_telegram_verify_code(
         import_session_id=import_session_id,
         channels_count=len(entries),
         skipped_non_channel_count=result.skipped_non_channel_count,
+        session_logged_out=result.session_logged_out,
     )
 
 
@@ -306,6 +310,7 @@ async def handle_telegram_verify_password(
         import_session_id=import_session_id,
         channels_count=len(entries),
         skipped_non_channel_count=result.skipped_non_channel_count,
+        session_logged_out=result.session_logged_out,
     )
 
 

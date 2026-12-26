@@ -399,7 +399,7 @@ export function OnboardingSourcesPage() {
           telegramFolderLoading={discovery.folderLoading}
           telegramFolderError={discovery.folderError}
           telegramFolderResult={discovery.folderResult}
-          capabilities={isUnregisteredGuest ? null : discovery.capabilities}
+          capabilities={discovery.capabilities}
           oauthStarting={discovery.oauthStarting}
           onStartOAuth={(platform) => {
             void discovery.startOAuth(platform, '/onboarding/sources');

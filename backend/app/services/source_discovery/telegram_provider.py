@@ -162,8 +162,8 @@ def _flood_wait_seconds(exc: BaseException) -> int:
         return 60
 
 
-def _get_flood_wait_retry_after() -> int | None:
-    cached = cache_get_json(TG_FLOOD_WAIT_CACHE_KEY)
+async def _get_flood_wait_retry_after() -> int | None:
+    cached = await asyncio.to_thread(cache_get_json, TG_FLOOD_WAIT_CACHE_KEY)
     if isinstance(cached, dict):
         try:
             return max(1, int(cached.get("retry_after_seconds") or 60))
@@ -172,9 +172,10 @@ def _get_flood_wait_retry_after() -> int | None:
     return None
 
 
-def _set_flood_wait(retry_after_seconds: int) -> None:
+async def _set_flood_wait(retry_after_seconds: int) -> None:
     ttl = max(1, int(retry_after_seconds))
-    cache_set_json(
+    await asyncio.to_thread(
+        cache_set_json,
         TG_FLOOD_WAIT_CACHE_KEY,
         {"retry_after_seconds": ttl},
         ttl_seconds=ttl,
@@ -248,7 +249,7 @@ class TelegramDiscoveryProvider:
             return DiscoverySearchResult(items=catalog_hits)
 
         cache_key = build_search_cache_key(self.platform, norm, limit)
-        cached = cache_get_json(cache_key)
+        cached = await asyncio.to_thread(cache_get_json, cache_key)
         if isinstance(cached, dict):
             return DiscoverySearchResult(
                 items=deserialize_entries(cached.get("items"))[:limit],
@@ -264,14 +265,15 @@ class TelegramDiscoveryProvider:
                 message=MSG_TELEGRAM_CATALOG_FALLBACK,
             )
 
-        if _get_flood_wait_retry_after() is not None:
+        if await _get_flood_wait_retry_after() is not None:
             return DiscoverySearchResult(
                 items=catalog_hits,
                 degraded=True,
                 message=MSG_TELEGRAM_FLOOD_WAIT,
             )
 
-        rl = check_rate_limit(
+        rl = await asyncio.to_thread(
+            check_rate_limit,
             TG_LIVE_SEARCH_RATE_LIMIT_KEY,
             limit=TG_LIVE_SEARCH_GLOBAL_RATE_LIMIT_PER_MIN,
             window_seconds=60,
@@ -300,7 +302,8 @@ class TelegramDiscoveryProvider:
             )
 
         merged = _dedupe_entries([*catalog_hits, *live_hits], limit=limit)
-        cache_set_json(
+        await asyncio.to_thread(
+            cache_set_json,
             cache_key,
             {"items": serialize_entries(merged), "degraded": False, "message": None},
             ttl_seconds=conf.source_discovery_cache_ttl_seconds,
@@ -316,7 +319,7 @@ class TelegramDiscoveryProvider:
     ) -> list[RawCatalogEntry]:
         from telethon.tl.functions.contacts import SearchRequest
 
-        retry_after = _get_flood_wait_retry_after()
+        retry_after = await _get_flood_wait_retry_after()
         if retry_after is not None:
             raise TelegramDiscoveryFloodWaitError(
                 MSG_TELEGRAM_FLOOD_WAIT,
@@ -338,7 +341,7 @@ class TelegramDiscoveryProvider:
             except Exception as exc:
                 if _is_flood_wait_error(exc):
                     wait_seconds = _flood_wait_seconds(exc)
-                    _set_flood_wait(wait_seconds)
+                    await _set_flood_wait(wait_seconds)
                     raise TelegramDiscoveryFloodWaitError(
                         MSG_TELEGRAM_FLOOD_WAIT,
                         retry_after_seconds=wait_seconds,
@@ -369,7 +372,7 @@ class TelegramDiscoveryProvider:
         slug = parse_telegram_folder_slug(url)
 
         cache_key = build_folder_cache_key(slug)
-        cached = cache_get_json(cache_key)
+        cached = await asyncio.to_thread(cache_get_json, cache_key)
         if isinstance(cached, dict):
             return TelegramFolderImportResult(
                 folder_title=str(cached.get("folder_title") or "Папка Telegram"),
@@ -382,7 +385,8 @@ class TelegramDiscoveryProvider:
             raise TelegramDiscoveryUnavailableError(MSG_TELEGRAM_DISCOVERY_UNAVAILABLE)
 
         result = await self._fetch_folder_telethon(creds, slug)
-        cache_set_json(
+        await asyncio.to_thread(
+            cache_set_json,
             cache_key,
             {
                 "folder_title": result.folder_title,
@@ -400,7 +404,7 @@ class TelegramDiscoveryProvider:
     ) -> TelegramFolderImportResult:
         from telethon.tl.functions.chatlists import CheckChatlistInviteRequest
 
-        retry_after = _get_flood_wait_retry_after()
+        retry_after = await _get_flood_wait_retry_after()
         if retry_after is not None:
             raise TelegramDiscoveryFloodWaitError(
                 MSG_TELEGRAM_FLOOD_WAIT,
@@ -422,7 +426,7 @@ class TelegramDiscoveryProvider:
             except Exception as exc:
                 if _is_flood_wait_error(exc):
                     wait_seconds = _flood_wait_seconds(exc)
-                    _set_flood_wait(wait_seconds)
+                    await _set_flood_wait(wait_seconds)
                     raise TelegramDiscoveryFloodWaitError(
                         MSG_TELEGRAM_FLOOD_WAIT,
                         retry_after_seconds=wait_seconds,

@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 IMPORT_CANDIDATES_TTL_SECONDS = 900  # 15 минут
 OAUTH_STATE_TTL_SECONDS = 600  # 10 минут
 TG_HANDSHAKE_TTL_SECONDS = 300  # 5 минут
+TG_HANDSHAKE_LOCK_TTL_SECONDS = 60  # 1 минута на выполнение verify-code / verify-password
 TG_MAX_ATTEMPTS = 3
 
 IMPORT_CANDIDATES_PREFIX = "upivo:import_candidates:"
@@ -25,6 +26,7 @@ OAUTH_STATE_PREFIX = "upivo:oauth_state:"
 TG_HANDSHAKE_PREFIX = "upivo:tg_handshake:"
 TG_HANDSHAKE_ATTEMPTS_PREFIX = "upivo:tg_handshake_attempts:"
 TG_HANDSHAKE_PW_ATTEMPTS_PREFIX = "upivo:tg_handshake_pw_attempts:"
+TG_HANDSHAKE_LOCK_PREFIX = "upivo:tg_handshake_lock:"
 
 _GETDEL_LUA = """
 local val = redis.call("GET", KEYS[1])
@@ -40,6 +42,13 @@ if count == 1 then
     redis.call("EXPIRE", KEYS[1], ARGV[1])
 end
 return count
+"""
+
+_RELEASE_LOCK_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
 """
 
 
@@ -73,6 +82,10 @@ def tg_handshake_key(handshake_id: str) -> str:
 def tg_handshake_attempts_key(handshake_id: str, *, is_password: bool = False) -> str:
     prefix = TG_HANDSHAKE_PW_ATTEMPTS_PREFIX if is_password else TG_HANDSHAKE_ATTEMPTS_PREFIX
     return f"{prefix}{handshake_id}"
+
+
+def tg_handshake_lock_key(handshake_id: str) -> str:
+    return f"{TG_HANDSHAKE_LOCK_PREFIX}{handshake_id}"
 
 
 async def _atomic_getdel(client: Any, key: str) -> str | None:
@@ -375,3 +388,43 @@ async def delete_tg_handshake(
         return True
     except (RedisError, OSError):
         return False
+
+
+async def acquire_tg_handshake_lock(
+    *,
+    handshake_id: str,
+    ttl_seconds: int = TG_HANDSHAKE_LOCK_TTL_SECONDS,
+) -> str | None:
+    """Атомарно захватывает per-handshake lock (SET NX EX); возвращает токен или None."""
+    if not handshake_id or len(handshake_id) > 128:
+        return None
+    token = secrets.token_urlsafe(24)
+    key = tg_handshake_lock_key(handshake_id)
+    try:
+        client = get_async_redis_client()
+        acquired = await client.set(key, token, ex=int(ttl_seconds), nx=True)
+    except (RedisError, OSError) as exc:
+        logger.warning("Не удалось захватить lock Telegram handshake: %s", type(exc).__name__)
+        raise ImportSessionUnavailableError(
+            "Временное хранилище недоступно. Попробуйте снова через минуту."
+        ) from exc
+    return token if acquired else None
+
+
+async def release_tg_handshake_lock(*, handshake_id: str, token: str) -> None:
+    """Освобождает per-handshake lock только если токен владельца совпадает."""
+    if not handshake_id or not token:
+        return
+    key = tg_handshake_lock_key(handshake_id)
+    try:
+        client = get_async_redis_client()
+        eval_fn = getattr(client, "eval", None)
+        if callable(eval_fn):
+            await eval_fn(_RELEASE_LOCK_LUA, 1, key, token)
+            return
+        raw = await client.get(key)
+        current = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        if current == token:
+            await client.delete(key)
+    except (RedisError, OSError):
+        logger.debug("Не удалось освободить lock Telegram handshake", exc_info=True)
